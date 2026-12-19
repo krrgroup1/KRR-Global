@@ -1,0 +1,271 @@
+import 'dotenv/config';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import {
+  initializeDatabase,
+  getActiveEngine,
+  dbQueryAll,
+  dbQueryOne,
+} from './server/db.ts';
+import { seedDatabaseIfEmpty } from './server/seed.ts';
+import { buildCoreRouter } from './server/routes.ts';
+import { buildDomainsRouter } from './server/routesDomains.ts';
+import { buildOperationsRouter } from './server/routesOperations.ts';
+import { buildInfrastructureRouter } from './server/routesInfrastructure.ts';
+import { buildParentServicesRouter } from './server/routesParentServices.ts';
+import { buildReportCardsRouter } from './server/routesReportCards.ts';
+import { buildAcademicEngineRouter } from './server/routesAcademicEngine.ts';
+import { getSupabaseCredentials } from './server/services/supabaseStorage.ts';
+import { getCloudinaryCredentials } from './server/services/cloudinaryService.ts';
+import { resolveSmtpConfig } from './server/services/emailService.ts';
+import { startReminderScheduler } from './server/services/reminderScheduler.ts';
+import { validateStartupEnvironment } from './server/services/envSecretsService.ts';
+import { enforceActiveSubscriptionMiddleware } from './server/services/subscriptionService.ts';
+import { buildDeveloperMarketplaceRouter } from './server/routesDeveloperMarketplace.ts';
+
+let appPromise: Promise<express.Express> | null = null;
+
+export async function createApp(): Promise<express.Express> {
+  const envCheck = validateStartupEnvironment();
+  if (envCheck.warnings.length > 0 && process.env.START_SERVER !== 'false') {
+    for (const w of envCheck.warnings) {
+      console.warn(`[ENV CHECK] ${w}`);
+    }
+  }
+  await initializeDatabase();
+  await seedDatabaseIfEmpty();
+
+  const app = express();
+  app.set('trust proxy', 1);
+
+  // Baseline security & CORS-friendly headers for krrglobal.online, Vercel & Netlify deployments
+  const extraCorsOrigins = (process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    const origin = req.headers.origin;
+    const isAllowedOrigin =
+      Boolean(origin) &&
+      (origin === 'https://krrglobal.online' ||
+        origin === 'https://www.krrglobal.online' ||
+        /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin!) ||
+        /^https:\/\/[a-z0-9-]+\.netlify\.app$/i.test(origin!) ||
+        extraCorsOrigins.includes(origin!) ||
+        origin!.startsWith('http://localhost:') ||
+        origin!.startsWith('http://127.0.0.1:'));
+
+    if (isAllowedOrigin && origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-API-Key, X-Krr-Signature, X-Webhook-Signature');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: '16mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+
+  // Live SEO & AdSense Compliance Endpoints (Root)
+  app.get('/robots.txt', async (_req, res) => {
+    const site = await dbQueryOne<{ domain: string }>(`SELECT domain FROM public_site_config WHERE id = 'default'`).catch(() => null);
+    const domain = (site?.domain || 'https://krrglobal.online').replace(/\/$/, '');
+    res.type('text/plain').send(
+      `User-agent: *\nAllow: /\nDisallow: /api/v1/\nDisallow: /api/\nSitemap: ${domain}/sitemap.xml\n`
+    );
+  });
+
+  app.get('/ads.txt', async (_req, res) => {
+    const site = await dbQueryOne<{ adsense_enabled: number; adsense_publisher_id: string; ads_txt_content: string }>(
+      `SELECT adsense_enabled, adsense_publisher_id, ads_txt_content FROM public_site_config WHERE id = 'default'`
+    ).catch(() => null);
+
+    if (site?.ads_txt_content && site.ads_txt_content.trim() && !site.ads_txt_content.startsWith('# Configure')) {
+      const normalized = site.ads_txt_content.replace(/google\.com,\s*ca-(pub-\d+)/gi, 'google.com, $1');
+      return res.type('text/plain').send(normalized.endsWith('\n') ? normalized : `${normalized}\n`);
+    }
+    if (site?.adsense_publisher_id && site.adsense_publisher_id.trim()) {
+      const pubId = site.adsense_publisher_id.trim().replace(/^ca-/i, '');
+      return res.type('text/plain').send(`google.com, ${pubId}, DIRECT, f08c47fec0942fa0\n`);
+    }
+    return res
+      .type('text/plain')
+      .send('# Authorized seller record not yet published. Add your Google AdSense Publisher ID in Super Admin settings.\n');
+  });
+
+  app.get('/sitemap.xml', async (_req, res) => {
+    try {
+      const site = await dbQueryOne<{ domain: string }>(`SELECT domain FROM public_site_config WHERE id = 'default'`);
+      const pages = await dbQueryAll<{ slug: string; updated_at: string }>(
+        `SELECT slug, updated_at FROM public_pages WHERE is_published = 1`
+      );
+      const articles = await dbQueryAll<{ slug: string; updated_at: string }>(
+        `SELECT slug, updated_at FROM public_articles WHERE is_published = 1`
+      );
+      const base = (site?.domain || 'https://krrglobal.online').replace(/\/$/, '');
+      const escapeXml = (s: string) =>
+        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+      const today = new Date().toISOString().slice(0, 10);
+      const urls = [
+        { loc: `${base}/`, lastmod: today, priority: '1.0' },
+        { loc: `${base}/features`, lastmod: today, priority: '0.9' },
+        { loc: `${base}/pricing`, lastmod: today, priority: '0.9' },
+        { loc: `${base}/resources`, lastmod: today, priority: '0.9' },
+        ...pages
+          .filter((p) => p.slug !== 'features')
+          .map((p) => ({
+            loc: `${base}/${p.slug}`,
+            lastmod: String(p.updated_at || today).slice(0, 10),
+            priority: '0.8',
+          })),
+        ...articles.map((a) => ({
+          loc: `${base}/resources/${a.slug}`,
+          lastmod: String(a.updated_at || today).slice(0, 10),
+          priority: '0.7',
+        })),
+      ];
+      const xml =
+        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+        urls
+          .map((u) => `  <url><loc>${escapeXml(u.loc)}</loc><lastmod>${escapeXml(u.lastmod)}</lastmod><priority>${u.priority}</priority></url>`)
+          .join('\n') +
+        `\n</urlset>`;
+      res.type('application/xml').send(xml);
+    } catch {
+      res.status(500).type('text/plain').send('Error generating sitemap');
+    }
+  });
+
+  // Mount versioned & primary API routers
+  const apiRouter = express.Router();
+
+  const healthHandler = async (_req: Request, res: Response) => {
+    try {
+      await dbQueryOne('SELECT 1 as ok');
+      const engine = getActiveEngine();
+      const supa = getSupabaseCredentials();
+      const cloud = getCloudinaryCredentials();
+      const smtp = await resolveSmtpConfig();
+
+      res.json({
+        status: 'ok',
+        service: 'krr-global-smis',
+        domain: 'https://krrglobal.online',
+        database: {
+          engine,
+          connected: true,
+        },
+        storage: {
+          supabaseConfigured: supa.configured,
+          cloudinaryConfigured: cloud.configured,
+        },
+        smtp: {
+          configured: smtp.configured,
+        },
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      res.status(503).json({
+        status: 'unhealthy',
+        service: 'krr-global-smis',
+        error: err?.message || 'Database check failed',
+        timestamp: new Date().toISOString(),
+      });
+    }
+  };
+
+  apiRouter.get('/health', healthHandler);
+  apiRouter.get('/healthz', healthHandler);
+
+  // Enforce tenant subscription active status globally before protected tenant routes
+  apiRouter.use(enforceActiveSubscriptionMiddleware);
+
+  apiRouter.use(buildCoreRouter());
+  apiRouter.use(buildDeveloperMarketplaceRouter());
+  apiRouter.use(buildParentServicesRouter());
+  apiRouter.use(buildReportCardsRouter());
+  apiRouter.use(buildAcademicEngineRouter());
+  apiRouter.use(buildInfrastructureRouter());
+  apiRouter.use(buildDomainsRouter());
+  apiRouter.use(buildOperationsRouter());
+
+  app.use('/api/v1', apiRouter);
+  app.use('/api', apiRouter);
+
+  startReminderScheduler();
+
+  // API 404 fallback (prevent HTML fallback on missing /api routes)
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // JSON error handler for API routes
+  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('Server API error:', err?.message || err);
+    res.status(err?.status || 500).json({
+      error: err?.message || 'Internal server error.',
+    });
+  });
+
+  const isProd = process.env.NODE_ENV === 'production';
+  const isVercel = process.env.VERCEL === '1';
+  const distDir = path.resolve(process.cwd(), 'dist');
+
+  if (!isProd && !isVercel) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else if (!isVercel && fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  return app;
+}
+
+export async function getInitializedApp(): Promise<express.Express> {
+  if (!appPromise) {
+    appPromise = createApp();
+  }
+  return appPromise;
+}
+
+// Start server when run directly (ignored under Vercel serverless or when START_SERVER=false)
+const currentFile = fileURLToPath(import.meta.url);
+const isMainModule =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(currentFile);
+if (isMainModule && process.env.VERCEL !== '1' && process.env.START_SERVER !== 'false') {
+  const portFlagIdx = process.argv.indexOf('--port');
+  const hostFlagIdx = process.argv.indexOf('--host');
+  const cliPort = portFlagIdx !== -1 ? Number(process.argv[portFlagIdx + 1]) : NaN;
+  const cliHost = hostFlagIdx !== -1 ? process.argv[hostFlagIdx + 1] : undefined;
+  const PORT = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT) || 3000;
+  const HOST = cliHost || process.env.HOST || '0.0.0.0';
+  getInitializedApp()
+    .then((app) => {
+      app.listen(PORT, HOST, () => {
+        console.log(`KRR Global SMIS server listening on http://${HOST}:${PORT} (engine=${getActiveEngine()})`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start server:', err);
+      process.exit(1);
+    });
+}

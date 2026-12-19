@@ -1,0 +1,70 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+# Proxy API and dynamic SEO endpoints to your production KRR Global backend
+[[redirects]]
+  from = "/api/*"
+  to = "https://krrglobal.online/api/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/robots.txt"
+  to = "https://krrglobal.online/robots.txt"
+  status = 200
+  force = false
+
+[[redirects]]
+  from = "/sitemap.xml"
+  to = "https://krrglobal.online/sitemap.xml"
+  status = 200
+  force = false
+
+[[redirects]]
+  from = "/ads.txt"
+  to = "https://krrglobal.online/ads.txt"
+  status = 200
+  force = false
+
+# Explicit pass-through for static PWA assets before SPA fallback
+[[redirects]]
+  from = "/sw.js"
+  to = "/sw.js"
+  status = 200
+
+[[redirects]]
+  from = "/manifest.webmanifest"
+  to = "/manifest.webmanifest"
+  status = 200
+
+# SPA fallback (never forces over existing static files)
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+  force = false
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "SAMEORIGIN"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Service-Worker-Allowed = "/"
+
+[[headers]]
+  for = "/manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json; charset=utf-8"
+    Cache-Control = "public, max-age=3600"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"

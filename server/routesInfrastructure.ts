@@ -1,0 +1,1927 @@
+import { Router } from 'express';
+import crypto from 'crypto';
+import {
+  dbQueryAll,
+  dbQueryOne,
+  dbExecute,
+  runInTransaction,
+  getDatabaseDiagnostics,
+  getTableCounts,
+  testNeonConnection,
+} from './db.ts';
+import {
+  encryptSecret,
+  generateOpaqueToken,
+  hashToken,
+  hashPassword,
+  verifyPassword,
+  writeAuditLog,
+  checkRateLimit,
+} from './security.ts';
+import { ensureSchoolGradingAndBankSeeds } from './seed.ts';
+import {
+  testSupabaseConnection,
+  ensureSupabaseBuckets,
+  getSupabaseCredentials,
+  ORGANIZED_STORAGE_BUCKETS,
+} from './services/supabaseStorage.ts';
+import {
+  testCloudinaryConnection,
+  getCloudinaryCredentials,
+} from './services/cloudinaryService.ts';
+import {
+  testSmtpConnection,
+  sendTransactionalEmail,
+} from './services/emailService.ts';
+import { runSqliteToNeonMigration } from './migrateSqliteToNeon.ts';
+import { getRedactedSecretsAudit } from './services/envSecretsService.ts';
+import {
+  expireOverdueSubscriptions,
+  getSubscriptionReminderConfig,
+  runSubscriptionExpirationAndReminderSweep,
+  syncAndGetSchoolSubscriptionState,
+} from './services/subscriptionService.ts';
+import {
+  requireAuth,
+  requirePasswordChanged,
+  requirePlatformSuperAdmin,
+  getAuthPolicy,
+  getInstitutionalGovernance,
+} from './routes.ts';
+
+function sanitizeInfraValue(key: string, val: any) {
+  if (key !== 'smtp' || !val || typeof val !== 'object') return val;
+  const { encryptedPass, pass, ...rest } = val;
+  return {
+    ...rest,
+    hasPassword: Boolean(encryptedPass || process.env.SMTP_PASS),
+  };
+}
+
+export function buildInfrastructureRouter(): Router {
+  const router = Router();
+
+  // ============================================================================
+  // PUBLIC WEBSITE, SEO, ADSENSE & SAAS ONBOARDING ENDPOINTS (UNAUTHENTICATED)
+  // ============================================================================
+  router.get('/public/site', async (_req, res, next) => {
+    try {
+      const [siteConfig, pages, articles, plans, paymentMethods] = await Promise.all([
+        dbQueryOne<any>(`SELECT * FROM public_site_config WHERE id = 'default'`),
+        dbQueryAll<any>(`SELECT slug, title, meta_description, category, body_markdown, is_published, updated_at FROM public_pages WHERE is_published = 1 ORDER BY category ASC, slug ASC`),
+        dbQueryAll<any>(`SELECT id, slug, title, category, summary, content_body, author_name, read_minutes, cover_image_url, published_at, updated_at FROM public_articles WHERE is_published = 1 ORDER BY published_at DESC`),
+        dbQueryAll<any>(`SELECT * FROM saas_plans WHERE is_active = 1 ORDER BY sort_order ASC, monthly_price ASC`),
+        dbQueryAll<any>(`SELECT id, code, name, provider_type, account_name, account_number, ussd_code, instructions, currency, display_order FROM payment_methods WHERE is_enabled = 1 ORDER BY display_order ASC, name ASC`),
+      ]);
+
+      res.json({
+        siteConfig: siteConfig
+          ? {
+              brandName: siteConfig.brand_name,
+              tagline: siteConfig.tagline,
+              domain: siteConfig.domain,
+              supportEmail: siteConfig.support_email,
+              supportPhone: siteConfig.support_phone,
+              headquartersAddress: siteConfig.headquarters_address,
+              seoTitle: siteConfig.seo_title,
+              seoDescription: siteConfig.seo_description,
+              seoKeywords: siteConfig.seo_keywords,
+              adsenseEnabled: Boolean(siteConfig.adsense_enabled),
+              adsensePublisherId: siteConfig.adsense_publisher_id || '',
+              heroTitle: siteConfig.hero_title,
+              heroSubtitle: siteConfig.hero_subtitle,
+              heroCtaLabel: siteConfig.hero_cta_label,
+              updatedAt: siteConfig.updated_at,
+            }
+          : null,
+        pages: pages.map((p) => ({
+          slug: p.slug,
+          title: p.title,
+          metaDescription: p.meta_description,
+          category: p.category,
+          bodyMarkdown: p.body_markdown,
+          updatedAt: p.updated_at,
+        })),
+        articles: articles.map((a) => ({
+          id: a.id,
+          slug: a.slug,
+          title: a.title,
+          category: a.category,
+          summary: a.summary,
+          contentBody: a.content_body,
+          authorName: a.author_name,
+          readMinutes: a.read_minutes,
+          coverImageUrl: a.cover_image_url,
+          publishedAt: a.published_at,
+        })),
+        plans: plans.map((pl) => ({
+          id: pl.id,
+          code: pl.code,
+          name: pl.name,
+          tagline: pl.tagline,
+          targetAudience: pl.target_audience,
+          monthlyPrice: Number(pl.monthly_price),
+          quarterlyPrice: Number(pl.quarterly_price || Number(pl.monthly_price) * 3),
+          annualPrice: Number(pl.annual_price),
+          currency: pl.currency,
+          trialDays: Number(pl.trial_days ?? 14),
+          maxStudents: pl.max_students,
+          maxStaff: pl.max_staff,
+          storageLimitGb: pl.storage_limit_gb,
+          features: JSON.parse(pl.features_json || '[]'),
+          isFeatured: Boolean(pl.is_featured),
+        })),
+        paymentMethods: paymentMethods.map((pm) => ({
+          id: pm.id,
+          code: pm.code,
+          name: pm.name,
+          providerType: pm.provider_type,
+          accountName: pm.account_name,
+          accountNumber: pm.account_number,
+          ussdCode: pm.ussd_code,
+          instructions: pm.instructions,
+          currency: pm.currency,
+        })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/public/contact', async (req, res, next) => {
+    try {
+      const ip = req.ip || req.socket.remoteAddress || '';
+      if (!checkRateLimit(`public_contact:${ip}`, 8, 60_000)) {
+        return res.status(429).json({ error: 'Too many inquiries submitted. Please wait a minute.' });
+      }
+      const { fullName, email, schoolName, subject, message } = req.body || {};
+      if (!fullName || !email || !subject || !message) {
+        return res.status(400).json({ error: 'Full name, email, subject, and message are required.' });
+      }
+      const cleanEmail = String(email).trim().toLowerCase();
+      if (!cleanEmail.includes('@')) {
+        return res.status(400).json({ error: 'Please provide a valid email address.' });
+      }
+      const id = `inq_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      const now = new Date().toISOString();
+      await dbExecute(
+        `INSERT INTO contact_inquiries (id, full_name, email, school_name, subject, message, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'new', ?)`,
+        [id, String(fullName).trim(), cleanEmail, String(schoolName || '').trim(), String(subject).trim(), String(message).trim(), now]
+      );
+
+      const site = await dbQueryOne<any>(`SELECT support_email FROM public_site_config WHERE id = 'default'`);
+      if (site?.support_email) {
+        await sendTransactionalEmail({
+          to: site.support_email,
+          subject: `[KRR Global Contact] ${subject}`,
+          text: `From: ${fullName} <${cleanEmail}>\nSchool: ${schoolName || 'N/A'}\n\n${message}`,
+        }).catch(() => {});
+      }
+
+      res.status(201).json({ ok: true, inquiryId: id, message: 'Thank you. Your inquiry has been recorded by KRR Global Support.' });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/public/saas/subscribe', async (req, res, next) => {
+    try {
+      const ip = req.ip || req.socket.remoteAddress || '';
+      if (!checkRateLimit(`saas_sub:${ip}`, 10, 60_000)) {
+        return res.status(429).json({ error: 'Too many subscription attempts. Please wait a moment.' });
+      }
+      const {
+        schoolId,
+        schoolName,
+        contactEmail,
+        contactPhone,
+        planId,
+        billingCycle,
+        paymentMethodCode,
+        transactionRef,
+        payerPhone,
+        payerName,
+        proofNotes,
+      } = req.body || {};
+
+      if (!schoolName || !contactEmail || !planId || !paymentMethodCode || !transactionRef || !payerPhone) {
+        return res.status(400).json({
+          error: 'School name, contact email, plan, payment method (MoMo/OM), transaction reference, and payer phone are required.',
+        });
+      }
+
+      const plan = await dbQueryOne<any>(`SELECT * FROM saas_plans WHERE id = ? AND is_active = 1`, [planId]);
+      if (!plan) {
+        return res.status(404).json({ error: 'Selected SaaS subscription plan is not available.' });
+      }
+
+      const method = await dbQueryOne<any>(
+        `SELECT * FROM payment_methods WHERE LOWER(code) = ? AND is_enabled = 1 LIMIT 1`,
+        [String(paymentMethodCode).trim().toLowerCase()]
+      );
+      if (!method) {
+        return res.status(400).json({
+          error: `Payment channel '${paymentMethodCode}' is currently disabled. Please select an active MoMo, OM, or Admin-enabled method.`,
+        });
+      }
+
+      const allowedCycles = ['monthly', 'quarterly', 'annual', 'trial', 'custom'];
+      const cycle = allowedCycles.includes(String(billingCycle)) ? String(billingCycle) : 'monthly';
+      const customDays = req.body?.customDurationDays ? Math.max(1, Number(req.body.customDurationDays)) : null;
+      const amount =
+        cycle === 'trial'
+          ? 0
+          : cycle === 'annual'
+          ? Number(plan.annual_price)
+          : cycle === 'quarterly'
+          ? Number(plan.quarterly_price || Number(plan.monthly_price) * 3)
+          : Number(plan.monthly_price);
+      const id = `sub_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const invoiceNumber = `KRR-INV-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 89999)}`;
+      const now = new Date().toISOString();
+
+      await dbExecute(
+        `INSERT INTO saas_subscriptions (
+          id, school_id, school_name, contact_email, contact_phone,
+          plan_id, plan_name, billing_cycle, custom_duration_days, amount, currency,
+          invoice_number, receipt_number, verification_code,
+          payment_method_code, payment_method_name, transaction_ref, payer_phone, payer_name, proof_notes,
+          status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, 'pending_verification', ?, ?)`,
+        [
+          id,
+          schoolId || null,
+          String(schoolName).trim(),
+          String(contactEmail).trim().toLowerCase(),
+          String(contactPhone || payerPhone).trim(),
+          plan.id,
+          plan.name,
+          cycle,
+          customDays,
+          amount,
+          plan.currency,
+          invoiceNumber,
+          method.code,
+          method.name,
+          String(transactionRef).trim(),
+          String(payerPhone).trim(),
+          String(payerName || schoolName).trim(),
+          String(proofNotes || '').trim(),
+          now,
+          now,
+        ]
+      );
+
+      // Notify Super Admin in primary workspace
+      await dbExecute(
+        `INSERT INTO notifications (id, school_id, target_user_id, target_role, title, message, category, is_read, created_at)
+         VALUES (?, 'sch_oakridge', NULL, 'super_admin', ?, ?, 'saas_billing', 0, ?)`,
+        [
+          `ntf_sub_${Date.now()}`,
+          `New SaaS Payment Submitted: ${schoolName}`,
+          `${schoolName} submitted ${plan.name} (${cycle}) invoice ${invoiceNumber} for ${plan.currency} ${amount.toLocaleString()} via ${method.name}. Ref: ${transactionRef}.`,
+          now,
+        ]
+      );
+
+      res.status(201).json({
+        ok: true,
+        subscriptionId: id,
+        invoiceNumber,
+        status: 'pending_verification',
+        amount,
+        currency: plan.currency,
+        paymentMethod: method.name,
+        message: 'Subscription payment submitted for manual Super Admin verification.',
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Public verification for KRR Global Platform Subscription Receipts
+  router.get('/public/saas/receipts/verify/:code', async (req, res, next) => {
+    try {
+      const code = String(req.params.code || '').trim();
+      const sub = await dbQueryOne<any>(
+        `SELECT id, school_id, school_name, plan_name, billing_cycle, amount, currency, invoice_number, receipt_number, verification_code, payment_method_name, status, verified_by, verified_at, starts_at, expires_at
+         FROM saas_subscriptions WHERE verification_code = ? OR receipt_number = ? LIMIT 1`,
+        [code, code]
+      );
+      if (!sub) {
+        return res.status(404).json({ valid: false, error: 'Platform subscription receipt not found.' });
+      }
+      res.json({
+        valid: sub.status === 'active' && Boolean(sub.receipt_number),
+        receiptType: 'KRR_GLOBAL_PLATFORM_SUBSCRIPTION',
+        subscription: sub,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ============================================================================
+  // AUTHENTICATED SCHOOL SAAS SUBSCRIPTION CHECKS & RENEWALS
+  // ============================================================================
+  router.get('/saas/my-subscription', requireAuth, requirePasswordChanged, async (req, res, next) => {
+    try {
+      const subscriptionState = await syncAndGetSchoolSubscriptionState(req.auth!.schoolId);
+      const subs = await dbQueryAll(
+        `SELECT * FROM saas_subscriptions WHERE school_id = ? ORDER BY created_at DESC`,
+        [req.auth!.schoolId]
+      );
+      const plans = await dbQueryAll(`SELECT * FROM saas_plans WHERE is_active = 1 ORDER BY sort_order ASC`);
+      const methods = await dbQueryAll(`SELECT * FROM payment_methods WHERE is_enabled = 1 ORDER BY display_order ASC`);
+      res.json({
+        subscriptionState,
+        subscriptions: subs,
+        plans: plans.map((p: any) => ({ ...p, features: JSON.parse(p.features_json || '[]') })),
+        paymentMethods: methods,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/saas/my-subscription/renew', requireAuth, requirePasswordChanged, async (req, res, next) => {
+    try {
+      const u = req.auth!.user;
+      if (!['super_admin', 'principal', 'school_admin', 'bursar'].includes(u.dutyPostCode) && u.role !== 'super_admin') {
+        return res.status(403).json({ error: 'Only School Leadership may submit platform subscription renewals.' });
+      }
+      const { planId, billingCycle, paymentMethodCode, transactionRef, payerPhone, payerName, proofNotes } = req.body || {};
+      if (!planId || !paymentMethodCode || !transactionRef || !payerPhone) {
+        return res.status(400).json({ error: 'Plan, payment method, transaction reference, and payer phone are required.' });
+      }
+      const [school, plan, method] = await Promise.all([
+        dbQueryOne<any>(`SELECT id, name, email, phone FROM schools WHERE id = ?`, [req.auth!.schoolId]),
+        dbQueryOne<any>(`SELECT * FROM saas_plans WHERE id = ? AND is_active = 1`, [planId]),
+        dbQueryOne<any>(`SELECT * FROM payment_methods WHERE LOWER(code) = ? AND is_enabled = 1 LIMIT 1`, [
+          String(paymentMethodCode).trim().toLowerCase(),
+        ]),
+      ]);
+      if (!school || !plan) return res.status(404).json({ error: 'School or subscription plan not found.' });
+      if (!method) return res.status(400).json({ error: `Payment channel '${paymentMethodCode}' is currently disabled.` });
+
+      const cycle = ['monthly', 'quarterly', 'annual', 'trial', 'custom'].includes(String(billingCycle)) ? String(billingCycle) : 'monthly';
+      const amount =
+        cycle === 'trial'
+          ? 0
+          : cycle === 'annual'
+          ? Number(plan.annual_price)
+          : cycle === 'quarterly'
+          ? Number(plan.quarterly_price || Number(plan.monthly_price) * 3)
+          : Number(plan.monthly_price);
+      const id = `sub_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const invoiceNumber = `KRR-INV-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 89999)}`;
+      const now = new Date().toISOString();
+
+      await dbExecute(
+        `INSERT INTO saas_subscriptions (
+          id, school_id, school_name, contact_email, contact_phone,
+          plan_id, plan_name, billing_cycle, custom_duration_days, amount, currency,
+          invoice_number, receipt_number, verification_code,
+          payment_method_code, payment_method_name, transaction_ref, payer_phone, payer_name, proof_notes,
+          status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, 'pending_verification', ?, ?)`,
+        [
+          id,
+          school.id,
+          school.name,
+          school.email || u.email,
+          school.phone || payerPhone,
+          plan.id,
+          plan.name,
+          cycle,
+          amount,
+          plan.currency,
+          invoiceNumber,
+          method.code,
+          method.name,
+          String(transactionRef).trim(),
+          String(payerPhone).trim(),
+          String(payerName || u.displayName).trim(),
+          String(proofNotes || 'School renewal request').trim(),
+          now,
+          now,
+        ]
+      );
+
+      res.status(201).json({
+        ok: true,
+        subscription: await dbQueryOne(`SELECT * FROM saas_subscriptions WHERE id = ?`, [id]),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ============================================================================
+  // PLATFORM SUPER ADMIN INFRASTRUCTURE, MIGRATION, SAAS & CMS CONTROLS
+  // ============================================================================
+  router.use('/infrastructure', requireAuth, requirePasswordChanged, requirePlatformSuperAdmin);
+  router.use('/super-admins', requireAuth, requirePasswordChanged, requirePlatformSuperAdmin);
+  router.use('/admin', requireAuth, requirePasswordChanged, requirePlatformSuperAdmin);
+
+  router.get('/infrastructure/status', async (_req, res, next) => {
+    try {
+      const [dbDiag, tableCounts, supaStatus, cloudStatus, smtpStatus, settingsRows, migrationRuns, cloudBackups, filesStats] =
+        await Promise.all([
+          getDatabaseDiagnostics(),
+          getTableCounts(),
+          testSupabaseConnection(),
+          testCloudinaryConnection(),
+          testSmtpConnection(),
+          dbQueryAll<any>(`SELECT * FROM infrastructure_settings`),
+          dbQueryAll<any>(`SELECT * FROM migration_runs ORDER BY started_at DESC LIMIT 15`),
+          dbQueryAll<any>(`SELECT * FROM cloud_backups ORDER BY created_at DESC LIMIT 15`),
+          dbQueryAll<any>(
+            `SELECT storage_provider, CAST(COUNT(*) AS INTEGER) as file_count, COALESCE(SUM(file_size),0) as total_bytes
+             FROM files WHERE retention_status = 'active' GROUP BY storage_provider`
+          ),
+        ]);
+
+      const settings: Record<string, any> = {};
+      for (const r of settingsRows) {
+        const parsed = JSON.parse(r.value_json || '{}');
+        settings[r.key] = sanitizeInfraValue(r.key, parsed);
+      }
+
+      res.json({
+        database: {
+          ...dbDiag,
+          tableCounts,
+        },
+        supabase: {
+          ...supaStatus,
+          configuredBuckets: ORGANIZED_STORAGE_BUCKETS,
+        },
+        cloudinary: cloudStatus,
+        smtp: smtpStatus,
+        settings,
+        migrationRuns: migrationRuns.map((m) => ({
+          ...m,
+          reconciliation: JSON.parse(m.reconciliation_json || '[]'),
+        })),
+        cloudBackups,
+        filesStats,
+        environment: {
+          domain: 'https://krrglobal.online',
+          apiBase: '/api',
+          nodeVersion: process.version,
+          uptimeSeconds: Math.round(process.uptime()),
+          hasSupabaseEnv: getSupabaseCredentials().configured,
+          hasCloudinaryEnv: getCloudinaryCredentials().configured,
+          hasNeonEnv: dbDiag.neonConfigured,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/infrastructure/database/test', async (req, res, next) => {
+    try {
+      const { connectionString } = req.body || {};
+      const result = await testNeonConnection(connectionString);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/infrastructure/database/migrate', async (req, res, next) => {
+    try {
+      const { targetNeonUrl } = req.body || {};
+      const report = await runSqliteToNeonMigration(targetNeonUrl, req.auth!.user.email);
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId,
+        action: 'SQLITE_TO_NEON_MIGRATION',
+        entityType: 'migration_run',
+        entityId: report.runId,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Migrated ${report.totalSqliteRows} rows across ${report.tables.length} tables to Neon PostgreSQL (reconciled=${report.reconciled}).`,
+      });
+      res.json(report);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'SQLite to Neon migration failed.' });
+    }
+  });
+
+  router.post('/infrastructure/storage/test', async (_req, res, next) => {
+    try {
+      const [supabase, cloudinary] = await Promise.all([testSupabaseConnection(), testCloudinaryConnection()]);
+      res.json({ supabase, cloudinary });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/infrastructure/storage/buckets/init', async (req, res, next) => {
+    try {
+      const result = await ensureSupabaseBuckets();
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId,
+        action: 'SUPABASE_BUCKETS_PROVISIONED',
+        entityType: 'storage',
+        entityId: 'supabase',
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Supabase bucket initialization: created=${result.created.length}, existing=${result.existing.length}, errors=${result.errors.length}.`,
+      });
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Unable to provision Supabase buckets.' });
+    }
+  });
+
+  router.get('/infrastructure/storage/files', async (_req, res, next) => {
+    try {
+      const files = await dbQueryAll(
+        `SELECT * FROM files WHERE retention_status = 'active' ORDER BY created_at DESC LIMIT 250`
+      );
+      res.json({ files });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/infrastructure/smtp/test', async (_req, res, next) => {
+    try {
+      const result = await testSmtpConnection();
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/infrastructure/smtp/send-test', async (req, res, next) => {
+    try {
+      const to = String(req.body?.to || req.auth!.user.email).trim();
+      const result = await sendTransactionalEmail({
+        to,
+        subject: 'KRR Global Platform – SMTP Health Verification',
+        text: `This is an automated verification email from KRR Global (https://krrglobal.online) triggered by ${req.auth!.user.email} at ${new Date().toISOString()}.`,
+      });
+      if (!result.delivered) {
+        return res.status(400).json({ error: result.reason || 'SMTP not configured.' });
+      }
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to dispatch test email.' });
+    }
+  });
+
+  router.get('/infrastructure/secrets-audit', async (_req, res, next) => {
+    try {
+      const audit = await getRedactedSecretsAudit();
+      res.json(audit);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/infrastructure/settings/:key', async (req, res, next) => {
+    try {
+      const { key } = req.params;
+      if (!['database', 'storage', 'auth_policy', 'smtp', 'api', 'subscription_reminders', 'institutional_governance'].includes(key)) {
+        return res.status(400).json({ error: 'Unknown infrastructure settings key.' });
+      }
+      const existingRow = await dbQueryOne<any>(`SELECT value_json FROM infrastructure_settings WHERE key = ?`, [key]);
+      const existingVal = existingRow ? JSON.parse(existingRow.value_json || '{}') : {};
+      const payload = { ...(req.body || {}) };
+
+      if (key === 'smtp') {
+        if (payload.pass && String(payload.pass).trim().length > 0) {
+          payload.encryptedPass = encryptSecret(String(payload.pass).trim());
+        } else if (existingVal.encryptedPass) {
+          payload.encryptedPass = existingVal.encryptedPass;
+        }
+        delete payload.pass;
+      }
+
+      const merged = { ...existingVal, ...payload };
+      const now = new Date().toISOString();
+      await dbExecute(
+        `INSERT INTO infrastructure_settings (key, value_json, updated_by, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+        [key, JSON.stringify(merged), req.auth!.user.email, now]
+      );
+
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId,
+        action: 'INFRASTRUCTURE_SETTING_UPDATED',
+        entityType: 'infrastructure_setting',
+        entityId: key,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Updated platform infrastructure configuration section '${key}'.`,
+      });
+
+      res.json({ ok: true, key, value: sanitizeInfraValue(key, merged) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ============================================================================
+  // PLATFORM SUPER ADMIN DEVELOPER EMAILS ALLOWLIST CRUD
+  // ============================================================================
+  router.get('/super-admins', async (_req, res, next) => {
+    try {
+      const rows = await dbQueryAll<any>(
+        `SELECT psa.*, u.id as user_id, u.status as user_status, u.must_change_password,
+                u.email_verified as user_email_verified, u.last_login_at as user_last_login_at
+         FROM platform_super_admins psa
+         LEFT JOIN users u ON LOWER(u.email) = LOWER(psa.email)
+         ORDER BY psa.created_at ASC`
+      );
+      res.json({
+        superAdmins: rows.map((r) => ({
+          ...r,
+          has_user_account: Boolean(r.user_id),
+          email_verified: Number(r.email_verified ?? r.user_email_verified ?? 0),
+          last_login_at: r.last_login_at || r.user_last_login_at || null,
+        })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/super-admins', async (req, res, next) => {
+    try {
+      const { email, fullName, designation } = req.body || {};
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      if (!cleanEmail || !cleanEmail.includes('@') || !fullName) {
+        return res.status(400).json({ error: 'Valid email and full name are required.' });
+      }
+      const existing = await dbQueryOne(`SELECT id FROM platform_super_admins WHERE LOWER(email) = ?`, [cleanEmail]);
+      if (existing) {
+        return res.status(409).json({ error: 'This email is already registered in Platform Super Admins.' });
+      }
+
+      const id = `psa_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      const now = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      let rawActivationToken: string | null = null;
+      let createdUserId: string | null = null;
+
+      await runInTransaction(async (tx) => {
+        const existingUser = await tx.queryOne<any>(`SELECT id, email_verified, must_change_password FROM users WHERE LOWER(email) = ?`, [cleanEmail]);
+        const isAlreadyVerified = Boolean(existingUser && Number(existingUser.email_verified) === 1 && Number(existingUser.must_change_password) === 0);
+
+        await tx.execute(
+          `INSERT INTO platform_super_admins (id, email, full_name, designation, status, email_verified, is_initialized, activated_at, added_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            cleanEmail,
+            String(fullName).trim(),
+            String(designation || 'Platform Super Admin').trim(),
+            isAlreadyVerified ? 1 : 0,
+            isAlreadyVerified ? 1 : 0,
+            isAlreadyVerified ? now : null,
+            req.auth!.user.email,
+            now,
+            now,
+          ]
+        );
+
+        if (existingUser) {
+          await tx.execute(
+            `UPDATE users SET role = 'super_admin', duty_post_code = 'super_admin', status = 'active', updated_at = ? WHERE id = ?`,
+            [now, existingUser.id]
+          );
+        } else {
+          createdUserId = `usr_${id}`;
+          const unguessableSecret = crypto.randomBytes(24).toString('base64url');
+          rawActivationToken = generateOpaqueToken(24);
+          await tx.execute(
+            `INSERT INTO users (id, school_id, email, username, display_name, password_hash, role, duty_post_code, status, must_change_password, email_verified, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'super_admin', 'super_admin', 'active', 1, 0, ?, ?)`,
+            [
+              createdUserId,
+              req.auth!.schoolId,
+              cleanEmail,
+              cleanEmail.split('@')[0],
+              String(fullName).trim(),
+              hashPassword(unguessableSecret),
+              now,
+              now,
+            ]
+          );
+          await tx.execute(
+            `INSERT INTO password_reset_tokens (id, user_id, school_id, token_hash, expires_at, requested_by, purpose, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'account_activation', ?)`,
+            [`act_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`, createdUserId, req.auth!.schoolId, hashToken(rawActivationToken), expiresAt, req.auth!.user.email, now]
+          );
+        }
+      });
+
+      let emailDelivered = false;
+      if (rawActivationToken) {
+        const siteCfg = await dbQueryOne<{ domain: string }>(`SELECT domain FROM public_site_config WHERE id = 'default'`).catch(() => null);
+        const baseDomain = (siteCfg?.domain || 'https://krrglobal.online').replace(/\/$/, '');
+        const activationUrl = `${baseDomain}/activate?token=${encodeURIComponent(rawActivationToken)}`;
+        const mailRes = await sendTransactionalEmail({
+          to: cleanEmail,
+          subject: 'KRR Global Platform Super Admin Activation',
+          text: `Hello ${String(fullName).trim()},\n\nYou have been authorized as a Platform Super Admin on KRR Global.\nActivate your account and set your password via this single-use link (valid 24 hours):\n${activationUrl}`,
+        }).catch(() => ({ delivered: false }));
+        emailDelivered = Boolean((mailRes as any)?.delivered);
+      }
+
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId,
+        action: 'PLATFORM_SUPER_ADMIN_ADDED',
+        entityType: 'platform_super_admin',
+        entityId: id,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Added ${cleanEmail} to Platform Super Admin developer allowlist.`,
+      });
+
+      res.status(201).json({
+        superAdmin: await dbQueryOne(`SELECT * FROM platform_super_admins WHERE id = ?`, [id]),
+        activationSent: Boolean(rawActivationToken),
+        emailDelivered,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/super-admins/:id', async (req, res, next) => {
+    try {
+      const { status, designation, fullName, email, confirmPassword } = req.body || {};
+      const row = await dbQueryOne<any>(`SELECT * FROM platform_super_admins WHERE id = ?`, [req.params.id]);
+      if (!row) return res.status(404).json({ error: 'Super Admin record not found.' });
+
+      const nextEmail = email ? String(email).trim().toLowerCase() : row.email.toLowerCase();
+      if (email && (!nextEmail || !nextEmail.includes('@'))) {
+        return res.status(400).json({ error: 'Valid email address is required.' });
+      }
+      const isStatusChangingToInactive = status && status !== 'active' && row.status === 'active';
+      const isEmailChanging = nextEmail !== row.email.toLowerCase();
+
+      if (isStatusChangingToInactive || isEmailChanging) {
+        if (!confirmPassword) {
+          return res.status(400).json({ error: 'Current Super Admin password confirmation is required for this security action.' });
+        }
+        const actorRow = await dbQueryOne<{ password_hash: string }>(`SELECT password_hash FROM users WHERE id = ?`, [req.auth!.user.id]);
+        if (!actorRow || !verifyPassword(String(confirmPassword), actorRow.password_hash)) {
+          return res.status(403).json({ error: 'Password confirmation failed. Super Admin allowlist not modified.' });
+        }
+      }
+
+      if (status && status !== 'active') {
+        if (row.email.toLowerCase() === req.auth!.user.email.toLowerCase()) {
+          return res.status(400).json({ error: 'Cannot deactivate your own active Super Admin email.' });
+        }
+        const activeCountRow = await dbQueryOne<{ c: any }>(
+          `SELECT CAST(COUNT(*) AS INTEGER) as c FROM platform_super_admins WHERE status = 'active'`
+        );
+        if (Number(activeCountRow?.c || 0) <= 1) {
+          return res.status(400).json({ error: 'At least one active Platform Super Admin email must remain.' });
+        }
+      }
+
+      if (isEmailChanging) {
+        const dup = await dbQueryOne(`SELECT id FROM platform_super_admins WHERE LOWER(email) = ? AND id != ?`, [nextEmail, row.id]);
+        if (dup) {
+          return res.status(409).json({ error: 'Another Super Admin record already uses this email.' });
+        }
+      }
+
+      const now = new Date().toISOString();
+      await runInTransaction(async (tx) => {
+        await tx.execute(
+          `UPDATE platform_super_admins SET email = ?, status = ?, designation = ?, full_name = ?, updated_at = ? WHERE id = ?`,
+          [nextEmail, status ?? row.status, designation ?? row.designation, fullName ?? row.full_name, now, row.id]
+        );
+
+        const linkedUser = await tx.queryOne<any>(`SELECT id FROM users WHERE LOWER(email) = ?`, [row.email.toLowerCase()]);
+        if (linkedUser) {
+          if (isEmailChanging) {
+            await tx.execute(`UPDATE users SET email = ?, username = ?, updated_at = ? WHERE id = ?`, [
+              nextEmail,
+              nextEmail.split('@')[0],
+              now,
+              linkedUser.id,
+            ]);
+          }
+          if (status && status !== 'active') {
+            await tx.execute(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, [now, linkedUser.id]);
+          }
+        }
+      });
+
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId,
+        action: 'PLATFORM_SUPER_ADMIN_UPDATED',
+        entityType: 'platform_super_admin',
+        entityId: row.id,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Updated Platform Super Admin ${row.email} -> ${nextEmail} (status=${status ?? row.status}).`,
+      });
+
+      res.json({ superAdmin: await dbQueryOne(`SELECT * FROM platform_super_admins WHERE id = ?`, [row.id]) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/super-admins/:id', async (req, res, next) => {
+    try {
+      const confirmPassword = String(req.body?.confirmPassword || '');
+      const row = await dbQueryOne<any>(`SELECT * FROM platform_super_admins WHERE id = ?`, [req.params.id]);
+      if (!row) return res.status(404).json({ error: 'Super Admin record not found.' });
+
+      if (row.email.toLowerCase() === req.auth!.user.email.toLowerCase()) {
+        return res.status(400).json({ error: 'You cannot remove your own active Super Admin allowlist entry.' });
+      }
+      if (row.status === 'active') {
+        const activeCountRow = await dbQueryOne<{ c: any }>(
+          `SELECT CAST(COUNT(*) AS INTEGER) as c FROM platform_super_admins WHERE status = 'active'`
+        );
+        if (Number(activeCountRow?.c || 0) <= 1) {
+          return res.status(400).json({ error: 'Cannot remove the final active Platform Super Admin.' });
+        }
+      }
+
+      if (!confirmPassword) {
+        return res.status(400).json({ error: 'Password confirmation is required to delete a Super Admin email.' });
+      }
+      const actorRow = await dbQueryOne<{ password_hash: string }>(`SELECT password_hash FROM users WHERE id = ?`, [req.auth!.user.id]);
+      if (!actorRow || !verifyPassword(confirmPassword, actorRow.password_hash)) {
+        return res.status(403).json({ error: 'Password confirmation failed.' });
+      }
+
+      const now = new Date().toISOString();
+      await runInTransaction(async (tx) => {
+        await tx.execute(`DELETE FROM platform_super_admins WHERE id = ?`, [row.id]);
+        const linkedUser = await tx.queryOne<any>(`SELECT id, role FROM users WHERE LOWER(email) = ?`, [row.email.toLowerCase()]);
+        if (linkedUser) {
+          await tx.execute(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, [now, linkedUser.id]);
+          if (linkedUser.role === 'super_admin') {
+            await tx.execute(
+              `UPDATE users SET role = 'staff', duty_post_code = 'staff', status = 'suspended', updated_at = ? WHERE id = ?`,
+              [now, linkedUser.id]
+            );
+          }
+        }
+      });
+
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId,
+        action: 'PLATFORM_SUPER_ADMIN_DELETED',
+        entityType: 'platform_super_admin',
+        entityId: row.id,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Removed ${row.email} from Platform Super Admin allowlist and revoked active sessions.`,
+      });
+
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ============================================================================
+  // INSTITUTIONAL AUTH GOVERNANCE, PORTAL INITIALIZATION & SECURITY AUDIT LOGS
+  // ============================================================================
+  router.get('/admin/institution/governance', async (req, res, next) => {
+    try {
+      const schoolId = String(req.query.schoolId || req.auth!.schoolId || 'sch_oakridge');
+      const [gov, authPolicy, parentCfg, schools] = await Promise.all([
+        getInstitutionalGovernance(schoolId),
+        getAuthPolicy(),
+        dbQueryOne<any>(`SELECT * FROM parent_portal_configs WHERE school_id = ?`, [schoolId]),
+        dbQueryAll<any>(`SELECT id, tenant_code, name, short_name, is_initialized, status FROM schools ORDER BY name ASC`),
+      ]);
+      res.json({
+        governance: gov,
+        authPolicy,
+        parentPortalConfig: parentCfg,
+        schools,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/admin/institution/governance', async (req, res, next) => {
+    try {
+      const schoolId = String(req.body?.schoolId || req.auth!.schoolId || 'sch_oakridge');
+      const now = new Date().toISOString();
+      const b = req.body || {};
+
+      const existingGovRow = await dbQueryOne<{ value_json: string }>(
+        `SELECT value_json FROM infrastructure_settings WHERE key = 'institutional_governance'`
+      );
+      const existingGov = existingGovRow ? JSON.parse(existingGovRow.value_json || '{}') : {};
+      const mergedTemplates = b.emailTemplates
+        ? { ...(existingGov.emailTemplates || {}) }
+        : undefined;
+      if (mergedTemplates && b.emailTemplates) {
+        for (const [k, v] of Object.entries<any>(b.emailTemplates)) {
+          if (v && typeof v === 'object') {
+            mergedTemplates[k] = {
+              en: {
+                subject: v.en?.subject ?? v.enSubject ?? mergedTemplates[k]?.en?.subject ?? '',
+                body: v.en?.body ?? v.enBody ?? mergedTemplates[k]?.en?.body ?? '',
+              },
+              fr: {
+                subject: v.fr?.subject ?? v.frSubject ?? mergedTemplates[k]?.fr?.subject ?? '',
+                body: v.fr?.body ?? v.frBody ?? mergedTemplates[k]?.fr?.body ?? '',
+              },
+            };
+          }
+        }
+      }
+      const nextGov = {
+        ...existingGov,
+        ...(b.isInitialized !== undefined ? { isInitialized: Boolean(b.isInitialized) } : {}),
+        ...(b.portalAccessMode !== undefined ? { portalAccessMode: b.portalAccessMode } : {}),
+        ...(b.welcomeTitle !== undefined ? { welcomeTitle: String(b.welcomeTitle) } : {}),
+        ...(b.welcomeSubtitle !== undefined ? { welcomeSubtitle: String(b.welcomeSubtitle) } : {}),
+        ...(b.admissionContactEmail !== undefined ? { admissionContactEmail: String(b.admissionContactEmail) } : {}),
+        ...(b.admissionContactPhone !== undefined ? { admissionContactPhone: String(b.admissionContactPhone) } : {}),
+        ...(mergedTemplates ? { emailTemplates: mergedTemplates } : {}),
+      };
+
+      if (b.isInitialized === true && !nextGov.initializedAt) {
+        nextGov.initializedAt = now;
+        nextGov.initializedBy = req.auth!.user.email;
+      }
+
+      await dbExecute(
+        `INSERT INTO infrastructure_settings (key, value_json, updated_by, updated_at)
+         VALUES ('institutional_governance', ?, ?, ?)
+         ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+        [JSON.stringify(nextGov), req.auth!.user.email, now]
+      );
+
+      if (b.isSchoolInitialized !== undefined || b.isInitialized !== undefined) {
+        const schoolInit = b.isSchoolInitialized !== undefined ? Boolean(b.isSchoolInitialized) : Boolean(b.isInitialized);
+        await dbExecute(`UPDATE schools SET is_initialized = ?, updated_at = ? WHERE id = ?`, [
+          schoolInit ? 1 : 0,
+          now,
+          schoolId,
+        ]);
+      }
+
+      if (b.authPolicy && typeof b.authPolicy === 'object') {
+        const existingAuthRow = await dbQueryOne<{ value_json: string }>(
+          `SELECT value_json FROM infrastructure_settings WHERE key = 'auth_policy'`
+        );
+        const existingAuth = existingAuthRow ? JSON.parse(existingAuthRow.value_json || '{}') : {};
+        const mergedAuth = { ...existingAuth, ...b.authPolicy };
+        await dbExecute(
+          `INSERT INTO infrastructure_settings (key, value_json, updated_by, updated_at)
+           VALUES ('auth_policy', ?, ?, ?)
+           ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+          [JSON.stringify(mergedAuth), req.auth!.user.email, now]
+        );
+        if (b.authPolicy.allowSelfRegistration !== undefined || b.authPolicy.requireManualParentApproval !== undefined) {
+          await dbExecute(
+            `UPDATE parent_portal_configs
+             SET allow_self_registration = COALESCE(?, allow_self_registration),
+                 require_manual_link_approval = COALESCE(?, require_manual_link_approval),
+                 updated_by = ?, updated_at = ?
+             WHERE school_id = ?`,
+            [
+              b.authPolicy.allowSelfRegistration !== undefined ? (b.authPolicy.allowSelfRegistration ? 1 : 0) : null,
+              b.authPolicy.requireManualParentApproval !== undefined ? (b.authPolicy.requireManualParentApproval ? 1 : 0) : null,
+              req.auth!.user.email,
+              now,
+              schoolId,
+            ]
+          );
+        }
+      }
+
+      await writeAuditLog({
+        schoolId,
+        action: 'INSTITUTION_GOVERNANCE_UPDATED',
+        entityType: 'institutional_governance',
+        entityId: schoolId,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Updated institutional governance / auth policy (isInitialized=${nextGov.isInitialized}).`,
+      });
+
+      res.json({
+        governance: await getInstitutionalGovernance(schoolId),
+        authPolicy: await getAuthPolicy(),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/admin/institution/initialize', async (req, res, next) => {
+    try {
+      const schoolId = String(req.body?.schoolId || req.auth!.schoolId || 'sch_oakridge');
+      const enablePortals = Boolean(req.body?.enableStandardPortals);
+      const now = new Date().toISOString();
+
+      const existingGovRow = await dbQueryOne<{ value_json: string }>(
+        `SELECT value_json FROM infrastructure_settings WHERE key = 'institutional_governance'`
+      );
+      const existingGov = existingGovRow ? JSON.parse(existingGovRow.value_json || '{}') : {};
+      const nextGov = {
+        ...existingGov,
+        isInitialized: true,
+        initializedAt: now,
+        initializedBy: req.auth!.user.email,
+      };
+
+      await runInTransaction(async (tx) => {
+        await tx.execute(
+          `INSERT INTO infrastructure_settings (key, value_json, updated_by, updated_at)
+           VALUES ('institutional_governance', ?, ?, ?)
+           ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+          [JSON.stringify(nextGov), req.auth!.user.email, now]
+        );
+        await tx.execute(`UPDATE schools SET is_initialized = 1, updated_at = ? WHERE id = ?`, [now, schoolId]);
+        if (enablePortals) {
+          await tx.execute(`UPDATE duty_posts SET is_portal_enabled = 1, status = 'active', updated_at = ? WHERE school_id = ?`, [now, schoolId]);
+        }
+      });
+
+      await writeAuditLog({
+        schoolId,
+        action: 'INSTITUTION_INITIALIZED',
+        entityType: 'school',
+        entityId: schoolId,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Institution ${schoolId} formally initialized for institutional portal access.`,
+      });
+
+      res.json({ ok: true, governance: await getInstitutionalGovernance(schoolId) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/security/audit-logs', async (req, res, next) => {
+    try {
+      const limit = Math.min(200, Math.max(10, Number(req.query.limit || 80)));
+      const [auditLogs, loginHistory] = await Promise.all([
+        dbQueryAll<any>(`SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT ?`, [limit]),
+        dbQueryAll<any>(`SELECT * FROM login_history ORDER BY created_at DESC LIMIT ?`, [limit]),
+      ]);
+      res.json({ auditLogs, loginHistory });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ============================================================================
+  // CONFIGURABLE PAYMENT METHODS CRUD (MOMO, OM & FUTURE GATEWAYS)
+  // ============================================================================
+  router.get('/admin/payment-methods', async (_req, res, next) => {
+    try {
+      const rows = await dbQueryAll(`SELECT * FROM payment_methods ORDER BY display_order ASC, name ASC`);
+      res.json({ paymentMethods: rows });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/admin/payment-methods', async (req, res, next) => {
+    try {
+      const { code, name, providerType, accountName, accountNumber, ussdCode, instructions, currency, displayOrder } = req.body || {};
+      if (!code || !name) return res.status(400).json({ error: 'Code and name are required.' });
+
+      const cleanCode = String(code).trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+      const existing = await dbQueryOne(`SELECT id FROM payment_methods WHERE LOWER(code) = ?`, [cleanCode]);
+      if (existing) return res.status(409).json({ error: 'Payment method code already exists.' });
+
+      const id = `pm_${cleanCode}_${Date.now().toString(36)}`;
+      const now = new Date().toISOString();
+      await dbExecute(
+        `INSERT INTO payment_methods (id, school_id, code, name, provider_type, account_name, account_number, ussd_code, instructions, currency, is_enabled, is_system, display_order, created_at, updated_at)
+         VALUES (?, 'global', ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`,
+        [
+          id, cleanCode, String(name).trim(), providerType || 'custom_gateway',
+          accountName || '', accountNumber || '', ussdCode || '', instructions || '',
+          currency || 'XAF', Number(displayOrder) || 10, now, now,
+        ]
+      );
+
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId,
+        action: 'PAYMENT_METHOD_ADDED',
+        entityType: 'payment_method',
+        entityId: id,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Added configurable payment method '${name}' (${cleanCode}).`,
+      });
+
+      res.status(201).json({ paymentMethod: await dbQueryOne(`SELECT * FROM payment_methods WHERE id = ?`, [id]) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/admin/payment-methods/:id', async (req, res, next) => {
+    try {
+      const row = await dbQueryOne<any>(`SELECT * FROM payment_methods WHERE id = ?`, [req.params.id]);
+      if (!row) return res.status(404).json({ error: 'Payment method not found.' });
+
+      const { name, providerType, accountName, accountNumber, ussdCode, instructions, currency, isEnabled, displayOrder } = req.body || {};
+      const now = new Date().toISOString();
+
+      await dbExecute(
+        `UPDATE payment_methods SET name = ?, provider_type = ?, account_name = ?, account_number = ?, ussd_code = ?, instructions = ?, currency = ?, is_enabled = ?, display_order = ?, updated_at = ? WHERE id = ?`,
+        [
+          name ?? row.name,
+          providerType ?? row.provider_type,
+          accountName ?? row.account_name,
+          accountNumber ?? row.account_number,
+          ussdCode ?? row.ussd_code,
+          instructions ?? row.instructions,
+          currency ?? row.currency,
+          isEnabled !== undefined ? (isEnabled ? 1 : 0) : row.is_enabled,
+          displayOrder !== undefined ? Number(displayOrder) : row.display_order,
+          now,
+          row.id,
+        ]
+      );
+
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId,
+        action: 'PAYMENT_METHOD_UPDATED',
+        entityType: 'payment_method',
+        entityId: row.id,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Updated payment method '${name ?? row.name}' (enabled=${isEnabled ?? row.is_enabled}).`,
+      });
+
+      res.json({ paymentMethod: await dbQueryOne(`SELECT * FROM payment_methods WHERE id = ?`, [row.id]) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/admin/payment-methods/:id', async (req, res, next) => {
+    try {
+      const row = await dbQueryOne<any>(`SELECT * FROM payment_methods WHERE id = ?`, [req.params.id]);
+      if (!row) return res.status(404).json({ error: 'Payment method not found.' });
+      if (row.is_system) {
+        return res.status(400).json({ error: 'Core system payment methods (MoMo, OM) cannot be deleted; toggle isEnabled instead.' });
+      }
+      await dbExecute(`DELETE FROM payment_methods WHERE id = ?`, [row.id]);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ============================================================================
+  // SAAS SUBSCRIPTION PLANS & MANUAL PAYMENT VERIFICATION WORKFLOWS
+  // ============================================================================
+  router.get('/admin/saas/plans', async (_req, res, next) => {
+    try {
+      const rows = await dbQueryAll<any>(`SELECT * FROM saas_plans ORDER BY sort_order ASC, monthly_price ASC`);
+      res.json({
+        plans: rows.map((p) => ({ ...p, features: JSON.parse(p.features_json || '[]') })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/admin/saas/plans', async (req, res, next) => {
+    try {
+      const { code, name, tagline, targetAudience, monthlyPrice, quarterlyPrice, annualPrice, currency, trialDays, maxStudents, maxStaff, storageLimitGb, features, isFeatured } = req.body || {};
+      if (!code || !name) return res.status(400).json({ error: 'Plan code and name are required.' });
+
+      const cleanCode = String(code).trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+      const id = `plan_${cleanCode}_${Date.now().toString(36)}`;
+      const now = new Date().toISOString();
+      const monthlyNum = Number(monthlyPrice) || 0;
+      await dbExecute(
+        `INSERT INTO saas_plans (id, code, name, tagline, target_audience, monthly_price, quarterly_price, annual_price, currency, trial_days, max_students, max_staff, storage_limit_gb, features_json, is_featured, is_active, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 10, ?, ?)`,
+        [
+          id, cleanCode, name, tagline || '', targetAudience || 'All campuses',
+          monthlyNum, Number(quarterlyPrice) || monthlyNum * 3, Number(annualPrice) || 0, currency || 'XAF',
+          trialDays !== undefined ? Number(trialDays) : 14,
+          Number(maxStudents) || 500, Number(maxStaff) || 60, Number(storageLimitGb) || 25,
+          JSON.stringify(Array.isArray(features) ? features : []), isFeatured ? 1 : 0, now, now,
+        ]
+      );
+      res.status(201).json({ plan: await dbQueryOne(`SELECT * FROM saas_plans WHERE id = ?`, [id]) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/admin/saas/plans/:id', async (req, res, next) => {
+    try {
+      const row = await dbQueryOne<any>(`SELECT * FROM saas_plans WHERE id = ?`, [req.params.id]);
+      if (!row) return res.status(404).json({ error: 'Plan not found.' });
+      const b = req.body || {};
+      const now = new Date().toISOString();
+      await dbExecute(
+        `UPDATE saas_plans SET name = ?, tagline = ?, target_audience = ?, monthly_price = ?, quarterly_price = ?, annual_price = ?, currency = ?, trial_days = ?, max_students = ?, max_staff = ?, storage_limit_gb = ?, features_json = ?, is_featured = ?, is_active = ?, updated_at = ? WHERE id = ?`,
+        [
+          b.name ?? row.name,
+          b.tagline ?? row.tagline,
+          b.targetAudience ?? row.target_audience,
+          b.monthlyPrice !== undefined ? Number(b.monthlyPrice) : row.monthly_price,
+          b.quarterlyPrice !== undefined ? Number(b.quarterlyPrice) : row.quarterly_price,
+          b.annualPrice !== undefined ? Number(b.annualPrice) : row.annual_price,
+          b.currency ?? row.currency,
+          b.trialDays !== undefined ? Number(b.trialDays) : (row.trial_days ?? 14),
+          b.maxStudents !== undefined ? Number(b.maxStudents) : row.max_students,
+          b.maxStaff !== undefined ? Number(b.maxStaff) : row.max_staff,
+          b.storageLimitGb !== undefined ? Number(b.storageLimitGb) : row.storage_limit_gb,
+          b.features ? JSON.stringify(b.features) : row.features_json,
+          b.isFeatured !== undefined ? (b.isFeatured ? 1 : 0) : row.is_featured,
+          b.isActive !== undefined ? (b.isActive ? 1 : 0) : row.is_active,
+          now,
+          row.id,
+        ]
+      );
+      res.json({ plan: await dbQueryOne(`SELECT * FROM saas_plans WHERE id = ?`, [row.id]) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/saas/subscriptions', async (_req, res, next) => {
+    try {
+      await expireOverdueSubscriptions();
+      const rows = await dbQueryAll(`SELECT * FROM saas_subscriptions ORDER BY created_at DESC`);
+      res.json({ subscriptions: rows });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/saas/reminder-config', async (_req, res, next) => {
+    try {
+      const config = await getSubscriptionReminderConfig();
+      res.json({ config });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/admin/saas/reminder-config', async (req, res, next) => {
+    try {
+      const current = await getSubscriptionReminderConfig();
+      const b = req.body || {};
+      const nextCfg = {
+        offsetsDays: Array.isArray(b.offsetsDays)
+          ? b.offsetsDays.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n))
+          : current.offsetsDays,
+        emailEnabled: b.emailEnabled !== undefined ? Boolean(b.emailEnabled) : current.emailEnabled,
+        inAppEnabled: b.inAppEnabled !== undefined ? Boolean(b.inAppEnabled) : current.inAppEnabled,
+        maxRetryAttempts: b.maxRetryAttempts !== undefined ? Math.max(1, Number(b.maxRetryAttempts)) : current.maxRetryAttempts,
+        enSubjectTemplate: b.enSubjectTemplate ?? current.enSubjectTemplate,
+        frSubjectTemplate: b.frSubjectTemplate ?? current.frSubjectTemplate,
+        enBodyTemplate: b.enBodyTemplate ?? current.enBodyTemplate,
+        frBodyTemplate: b.frBodyTemplate ?? current.frBodyTemplate,
+      };
+      const now = new Date().toISOString();
+      await dbExecute(
+        `INSERT INTO infrastructure_settings (key, value_json, updated_by, updated_at)
+         VALUES ('subscription_reminders', ?, ?, ?)
+         ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+        [JSON.stringify(nextCfg), req.auth!.user.email, now]
+      );
+      res.json({ config: nextCfg });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/admin/saas/run-expiration-sweep', async (req, res, next) => {
+    try {
+      const summary = await runSubscriptionExpirationAndReminderSweep({
+        schoolId: req.body?.schoolId ? String(req.body.schoolId) : undefined,
+        actorEmail: req.auth!.user.email,
+      });
+      res.json({ ok: true, summary });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/saas/notifications', async (req, res, next) => {
+    try {
+      const limit = Math.min(200, Math.max(10, Number(req.query.limit || 100)));
+      const rows = await dbQueryAll(
+        `SELECT sn.*, sch.name as school_name
+         FROM subscription_notifications sn
+         LEFT JOIN schools sch ON sch.id = sn.school_id
+         ORDER BY sn.created_at DESC LIMIT ?`,
+        [limit]
+      );
+      res.json({ notifications: rows });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/admin/saas/subscriptions/:id/verify', async (req, res, next) => {
+    try {
+      const { decision, notes, customDurationDays } = req.body || {};
+      if (!['approve', 'reject', 'suspend', 'expire'].includes(decision)) {
+        return res.status(400).json({ error: 'Decision must be approve, reject, suspend, or expire.' });
+      }
+      const sub = await dbQueryOne<any>(`SELECT * FROM saas_subscriptions WHERE id = ?`, [req.params.id]);
+      if (!sub) return res.status(404).json({ error: 'Subscription request not found.' });
+
+      const plan = await dbQueryOne<any>(`SELECT trial_days FROM saas_plans WHERE id = ?`, [sub.plan_id]);
+      const now = new Date().toISOString();
+      const targetStatus =
+        decision === 'approve'
+          ? 'active'
+          : decision === 'suspend'
+          ? 'suspended'
+          : decision === 'expire'
+          ? 'expired'
+          : 'rejected';
+      const durationDays =
+        customDurationDays
+          ? Math.max(1, Number(customDurationDays))
+          : sub.custom_duration_days
+          ? Number(sub.custom_duration_days)
+          : sub.billing_cycle === 'annual'
+          ? 365
+          : sub.billing_cycle === 'quarterly'
+          ? 90
+          : sub.billing_cycle === 'trial'
+          ? Number(plan?.trial_days || 14)
+          : 30;
+      const expiresAt =
+        decision === 'approve'
+          ? new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000).toISOString()
+          : decision === 'expire'
+          ? new Date(Date.now() - 60_000).toISOString()
+          : sub.expires_at;
+      const invoiceNumber =
+        sub.invoice_number || `KRR-INV-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 89999)}`;
+      const receiptNumber =
+        decision === 'approve'
+          ? sub.receipt_number || `KRR-SUB-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 89999)}`
+          : sub.receipt_number || '';
+      const verificationCode =
+        decision === 'approve'
+          ? sub.verification_code || `KRR-VRF-${crypto.randomBytes(4).toString('hex').toUpperCase()}`
+          : sub.verification_code || '';
+
+      let provisionedSchoolId = sub.school_id;
+      let rawActivationToken: string | null = null;
+      const expiresActivationAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+      let newlyCreatedSchool = false;
+
+      await runInTransaction(async (tx) => {
+        if (decision === 'approve' && !provisionedSchoolId) {
+          newlyCreatedSchool = true;
+          provisionedSchoolId = `sch_${Date.now().toString(36)}`;
+          const tenantCode = `${sub.school_name.replace(/[^A-Za-z]/g, '').slice(0, 4).toUpperCase() || 'KRR'}-${Math.floor(100 + Math.random() * 899)}`;
+          const schoolObj = {
+            id: provisionedSchoolId,
+            schoolId: provisionedSchoolId,
+            tenantCode,
+            name: sub.school_name,
+            shortName: sub.school_name.split(' ').slice(0, 2).join(' '),
+            motto: 'Powered by KRR Global School Management Platform',
+            email: sub.contact_email,
+            phone: sub.contact_phone,
+            website: 'https://krrglobal.online',
+            country: 'CM',
+            defaultCurrency: 'XAF',
+            currencyDisplayFormat: 'FCFA',
+            defaultLanguage: 'en',
+            reportCardLanguageMode: 'bilingual',
+            status: 'active',
+            createdAt: now,
+            updatedAt: now,
+          };
+          await tx.execute(
+            `INSERT INTO schools (id, tenant_code, name, short_name, motto, email, phone, website, country, default_language, allowed_languages_json, report_card_language_mode, default_currency, currency_display_format, allowed_currencies_json, multi_currency_enabled, decimal_precision, locale, status, payload_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'https://krrglobal.online', 'CM', 'en', '["en","fr"]', 'bilingual', 'XAF', 'FCFA', '["XAF","USD","EUR"]', 0, 0, 'fr-CM', 'active', ?, ?, ?)`,
+            [
+              provisionedSchoolId, tenantCode, schoolObj.name, schoolObj.shortName, schoolObj.motto,
+              sub.contact_email, sub.contact_phone, JSON.stringify(schoolObj), now, now,
+            ]
+          );
+          await tx.execute(
+            `INSERT INTO school_configs (school_id, version, modules_json, complete_config_json, updated_at)
+             VALUES (?, 1, ?, ?, ?)`,
+            [
+              provisionedSchoolId,
+              JSON.stringify({ authentication: true, school: true, users: true, students: true, finance: true, results: true, settings: true, audit: true }),
+              JSON.stringify({ schoolId: provisionedSchoolId, version: 1 }),
+              now,
+            ]
+          );
+
+          const existingContactUser = await tx.queryOne(`SELECT id FROM users WHERE LOWER(email) = ?`, [
+            sub.contact_email.toLowerCase(),
+          ]);
+          if (!existingContactUser) {
+            const adminUserId = `usr_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+            const unguessableSecret = crypto.randomBytes(24).toString('base64url');
+            rawActivationToken = generateOpaqueToken(24);
+            await tx.execute(
+              `INSERT INTO users (id, school_id, email, username, display_name, password_hash, role, duty_post_code, status, must_change_password, email_verified, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'principal', 'principal', 'active', 1, 0, ?, ?)`,
+              [
+                adminUserId,
+                provisionedSchoolId,
+                sub.contact_email.toLowerCase(),
+                sub.contact_email.split('@')[0],
+                `${sub.payer_name || sub.school_name} Admin`,
+                hashPassword(unguessableSecret),
+                now,
+                now,
+              ]
+            );
+            await tx.execute(
+              `INSERT INTO password_reset_tokens (id, user_id, school_id, token_hash, expires_at, requested_by, purpose, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'account_activation', ?)`,
+              [`act_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`, adminUserId, provisionedSchoolId, hashToken(rawActivationToken), expiresActivationAt, req.auth!.user.email, now]
+            );
+          }
+        }
+
+        await tx.execute(
+          `UPDATE saas_subscriptions SET school_id = ?, invoice_number = ?, receipt_number = ?, verification_code = ?, status = ?, verified_by = ?, verified_at = ?, starts_at = ?, expires_at = ?, proof_notes = ?, updated_at = ? WHERE id = ?`,
+          [
+            provisionedSchoolId,
+            invoiceNumber,
+            receiptNumber,
+            verificationCode,
+            targetStatus,
+            req.auth!.user.email,
+            now,
+            decision === 'approve' ? now : sub.starts_at,
+            expiresAt,
+            notes ? `${sub.proof_notes ? sub.proof_notes + ' | ' : ''}[${req.auth!.user.email}]: ${notes}` : sub.proof_notes,
+            now,
+            sub.id,
+          ]
+        );
+
+        if (provisionedSchoolId) {
+          if (decision === 'approve') {
+            await tx.execute(`UPDATE schools SET status = 'active', updated_at = ? WHERE id = ?`, [now, provisionedSchoolId]);
+          } else if (decision === 'suspend') {
+            await tx.execute(`UPDATE schools SET status = 'suspended', updated_at = ? WHERE id = ?`, [now, provisionedSchoolId]);
+          }
+        }
+      });
+
+      if (newlyCreatedSchool && provisionedSchoolId) {
+        await ensureSchoolGradingAndBankSeeds(provisionedSchoolId, now).catch(() => {});
+      }
+
+      let emailDelivered = false;
+      if (rawActivationToken) {
+        const siteCfg = await dbQueryOne<{ domain: string }>(`SELECT domain FROM public_site_config WHERE id = 'default'`).catch(() => null);
+        const baseDomain = (siteCfg?.domain || 'https://krrglobal.online').replace(/\/$/, '');
+        const activationUrl = `${baseDomain}/activate?token=${encodeURIComponent(rawActivationToken)}`;
+        const mailRes = await sendTransactionalEmail({
+          to: sub.contact_email.toLowerCase(),
+          subject: `Activate ${sub.school_name} on KRR Global`,
+          text: `Congratulations! Your institutional subscription (${sub.plan_name}) for ${sub.school_name} is active.\n\nSet your Principal administrator password using this single-use link (valid 48 hours):\n${activationUrl}`,
+        }).catch(() => ({ delivered: false }));
+        emailDelivered = Boolean((mailRes as any)?.delivered);
+      }
+
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId,
+        action: `SAAS_SUBSCRIPTION_${targetStatus.toUpperCase()}`,
+        entityType: 'saas_subscription',
+        entityId: sub.id,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `${targetStatus.toUpperCase()} SaaS subscription ${sub.id} for '${sub.school_name}' (${sub.plan_name}, ref=${sub.transaction_ref}).`,
+      });
+
+      res.json({
+        subscription: await dbQueryOne(`SELECT * FROM saas_subscriptions WHERE id = ?`, [sub.id]),
+        provisionedSchoolId,
+        activationSent: Boolean(rawActivationToken),
+        emailDelivered,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ============================================================================
+  // PUBLIC WEBSITE CMS, SEO, ADSENSE & CONTACT INQUIRIES
+  // ============================================================================
+  const mapPublicSiteRow = (row: any) =>
+    row
+      ? {
+          brandName: row.brand_name,
+          tagline: row.tagline,
+          domain: row.domain,
+          supportEmail: row.support_email,
+          supportPhone: row.support_phone,
+          headquartersAddress: row.headquarters_address,
+          seoTitle: row.seo_title,
+          seoDescription: row.seo_description,
+          seoKeywords: row.seo_keywords,
+          adsenseEnabled: Boolean(row.adsense_enabled),
+          adsensePublisherId: row.adsense_publisher_id || '',
+          adsTxtContent: row.ads_txt_content || '',
+          heroTitle: row.hero_title,
+          heroSubtitle: row.hero_subtitle,
+          heroCtaLabel: row.hero_cta_label,
+          updatedAt: row.updated_at,
+        }
+      : null;
+
+  const normalizeAdsenseId = (raw: string): { caPub: string; pub: string; valid: boolean } => {
+    const cleaned = String(raw || '').trim().replace(/\s+/g, '');
+    if (!cleaned) return { caPub: '', pub: '', valid: true };
+    const match = cleaned.match(/^(?:ca-)?pub-(\d{10,20})$/i);
+    if (!match) return { caPub: cleaned, pub: cleaned.replace(/^ca-/i, ''), valid: false };
+    return { caPub: `ca-pub-${match[1]}`, pub: `pub-${match[1]}`, valid: true };
+  };
+
+  router.get('/admin/cms/site', async (_req, res, next) => {
+    try {
+      const existing = await dbQueryOne<any>(`SELECT * FROM public_site_config WHERE id = 'default'`);
+      res.json({ siteConfig: mapPublicSiteRow(existing) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/admin/cms/site', async (req, res, next) => {
+    try {
+      const b = req.body || {};
+      const existing = await dbQueryOne<any>(`SELECT * FROM public_site_config WHERE id = 'default'`);
+      if (!existing) return res.status(404).json({ error: 'Public site config missing.' });
+
+      const emailToSave = b.supportEmail !== undefined ? String(b.supportEmail).trim() : existing.support_email;
+      if (emailToSave && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailToSave)) {
+        return res.status(400).json({ error: 'Please enter a valid support email address.' });
+      }
+
+      const rawPub = b.adsensePublisherId !== undefined ? String(b.adsensePublisherId).trim() : existing.adsense_publisher_id || '';
+      const norm = normalizeAdsenseId(rawPub);
+      if (rawPub && !norm.valid) {
+        return res.status(400).json({
+          error: 'AdSense Publisher ID must follow the format ca-pub-XXXXXXXXXXXXXXXX (10 to 20 digits).',
+        });
+      }
+
+      const nextEnabled = b.adsenseEnabled !== undefined ? Boolean(b.adsenseEnabled) : Boolean(existing.adsense_enabled);
+      if (nextEnabled && !norm.caPub) {
+        return res.status(400).json({
+          error: 'Enter your Google AdSense Publisher ID (ca-pub-...) before enabling AdSense placements.',
+        });
+      }
+
+      // Auto-normalize ads.txt line so it ALWAYS uses pub-... (without ca- prefix) as required by Google
+      let nextAdsTxt = b.adsTxtContent !== undefined ? String(b.adsTxtContent) : existing.ads_txt_content || '';
+      if (nextAdsTxt.includes('google.com,')) {
+        nextAdsTxt = nextAdsTxt.replace(/google\.com,\s*ca-(pub-\d+)/gi, 'google.com, $1');
+      }
+      if (
+        norm.pub &&
+        (!nextAdsTxt.trim() ||
+          nextAdsTxt.startsWith('# Configure') ||
+          !nextAdsTxt.includes(norm.pub))
+      ) {
+        nextAdsTxt = `google.com, ${norm.pub}, DIRECT, f08c47fec0942fa0\n`;
+      }
+
+      const domainVal = b.domain !== undefined ? String(b.domain).trim().replace(/\/$/, '') : existing.domain;
+      const now = new Date().toISOString();
+      await dbExecute(
+        `UPDATE public_site_config SET
+          brand_name = ?, tagline = ?, domain = ?, support_email = ?, support_phone = ?,
+          headquarters_address = ?, seo_title = ?, seo_description = ?, seo_keywords = ?,
+          adsense_enabled = ?, adsense_publisher_id = ?, ads_txt_content = ?,
+          hero_title = ?, hero_subtitle = ?, hero_cta_label = ?, updated_at = ?
+         WHERE id = 'default'`,
+        [
+          b.brandName !== undefined ? String(b.brandName).trim() : existing.brand_name,
+          b.tagline !== undefined ? String(b.tagline).trim() : existing.tagline,
+          domainVal || existing.domain,
+          emailToSave,
+          b.supportPhone !== undefined ? String(b.supportPhone).trim() : existing.support_phone,
+          b.headquartersAddress !== undefined ? String(b.headquartersAddress).trim() : existing.headquarters_address,
+          b.seoTitle !== undefined ? String(b.seoTitle).trim() : existing.seo_title,
+          b.seoDescription !== undefined ? String(b.seoDescription).trim() : existing.seo_description,
+          b.seoKeywords !== undefined ? String(b.seoKeywords).trim() : existing.seo_keywords,
+          nextEnabled ? 1 : 0,
+          norm.caPub,
+          nextAdsTxt,
+          b.heroTitle !== undefined ? String(b.heroTitle).trim() : existing.hero_title,
+          b.heroSubtitle !== undefined ? String(b.heroSubtitle).trim() : existing.hero_subtitle,
+          b.heroCtaLabel !== undefined ? String(b.heroCtaLabel).trim() : existing.hero_cta_label,
+          now,
+        ]
+      );
+
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId,
+        action: 'PUBLIC_CMS_CONFIG_UPDATED',
+        entityType: 'public_site_config',
+        entityId: 'default',
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Updated KRR Global public site SEO/AdSense/Contact configuration (adsenseEnabled=${nextEnabled}, publisher=${norm.caPub || 'none'}).`,
+      });
+
+      const updated = await dbQueryOne<any>(`SELECT * FROM public_site_config WHERE id = 'default'`);
+      res.json({ ok: true, siteConfig: mapPublicSiteRow(updated) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/cms/pages', async (_req, res, next) => {
+    try {
+      res.json({ pages: await dbQueryAll(`SELECT * FROM public_pages ORDER BY category ASC, slug ASC`) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/admin/cms/pages/:slug', async (req, res, next) => {
+    try {
+      const slug = String(req.params.slug).trim().toLowerCase().replace(/[^a-z0-9-]/g, '-');
+      const { title, metaDescription, category, bodyMarkdown, isPublished } = req.body || {};
+      if (!title || !bodyMarkdown) return res.status(400).json({ error: 'Title and body content are required.' });
+      const now = new Date().toISOString();
+
+      await dbExecute(
+        `INSERT INTO public_pages (slug, title, meta_description, category, body_markdown, is_published, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (slug) DO UPDATE SET
+           title = excluded.title, meta_description = excluded.meta_description, category = excluded.category,
+           body_markdown = excluded.body_markdown, is_published = excluded.is_published,
+           updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+        [
+          slug, title, metaDescription || title, category || 'editorial',
+          bodyMarkdown, isPublished !== false ? 1 : 0, req.auth!.user.email, now,
+        ]
+      );
+
+      res.json({ page: await dbQueryOne(`SELECT * FROM public_pages WHERE slug = ?`, [slug]) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/cms/articles', async (_req, res, next) => {
+    try {
+      res.json({ articles: await dbQueryAll(`SELECT * FROM public_articles ORDER BY published_at DESC`) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/admin/cms/articles', async (req, res, next) => {
+    try {
+      const { slug, title, category, summary, contentBody, authorName, readMinutes, coverImageUrl } = req.body || {};
+      if (!title || !summary || !contentBody) {
+        return res.status(400).json({ error: 'Title, summary, and article content are required.' });
+      }
+      const cleanSlug = String(slug || title)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 80);
+      const id = `art_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      const now = new Date().toISOString();
+
+      await dbExecute(
+        `INSERT INTO public_articles (id, slug, title, category, summary, content_body, author_name, read_minutes, cover_image_url, is_published, published_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        [
+          id, cleanSlug, title, category || 'Education Governance', summary, contentBody,
+          authorName || req.auth!.user.displayName, Number(readMinutes) || 5,
+          coverImageUrl || '/assets/images/krr_classroom_analytics_1797348961372.jpg', now, now,
+        ]
+      );
+      res.status(201).json({ article: await dbQueryOne(`SELECT * FROM public_articles WHERE id = ?`, [id]) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/admin/cms/articles/:id', async (req, res, next) => {
+    try {
+      const row = await dbQueryOne<any>(`SELECT * FROM public_articles WHERE id = ?`, [req.params.id]);
+      if (!row) return res.status(404).json({ error: 'Article not found.' });
+      const b = req.body || {};
+      await dbExecute(
+        `UPDATE public_articles SET title = ?, category = ?, summary = ?, content_body = ?, author_name = ?, read_minutes = ?, cover_image_url = ?, is_published = ?, updated_at = ? WHERE id = ?`,
+        [
+          b.title ?? row.title,
+          b.category ?? row.category,
+          b.summary ?? row.summary,
+          b.contentBody ?? row.content_body,
+          b.authorName ?? row.author_name,
+          b.readMinutes !== undefined ? Number(b.readMinutes) : row.read_minutes,
+          b.coverImageUrl ?? row.cover_image_url,
+          b.isPublished !== undefined ? (b.isPublished ? 1 : 0) : row.is_published,
+          new Date().toISOString(),
+          row.id,
+        ]
+      );
+      res.json({ article: await dbQueryOne(`SELECT * FROM public_articles WHERE id = ?`, [row.id]) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/admin/cms/articles/:id', async (req, res, next) => {
+    try {
+      await dbExecute(`DELETE FROM public_articles WHERE id = ?`, [req.params.id]);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/cms/inquiries', async (_req, res, next) => {
+    try {
+      res.json({ inquiries: await dbQueryAll(`SELECT * FROM contact_inquiries ORDER BY created_at DESC LIMIT 100`) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/admin/cms/inquiries/:id', async (req, res, next) => {
+    try {
+      const { status } = req.body || {};
+      if (!['new', 'reviewed', 'resolved'].includes(status)) {
+        return res.status(400).json({ error: 'Invalid status.' });
+      }
+      await dbExecute(`UPDATE contact_inquiries SET status = ? WHERE id = ?`, [status, req.params.id]);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ============================================================================
+  // GLOBAL CURRENCY, EXCHANGE RATE & MULTI-TENANT LANGUAGE GOVERNANCE
+  // ============================================================================
+  router.get('/admin/governance/currencies', async (_req, res, next) => {
+    try {
+      const currencies = await dbQueryAll(`SELECT * FROM supported_currencies ORDER BY sort_order ASC`);
+      const exchangeRates = await dbQueryAll(`SELECT * FROM exchange_rates ORDER BY base_currency ASC, target_currency ASC`);
+      const languages = await dbQueryAll(`SELECT * FROM supported_languages ORDER BY is_default DESC, code ASC`);
+      res.json({ currencies, exchangeRates, languages });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/admin/governance/currencies/:code', async (req, res, next) => {
+    try {
+      const code = String(req.params.code || '').toUpperCase();
+      const row = await dbQueryOne<any>(`SELECT * FROM supported_currencies WHERE code = ?`, [code]);
+      if (!row) return res.status(404).json({ error: 'Currency not found.' });
+      const { displayFormat, decimalPrecision, isActive, symbol, name } = req.body || {};
+      await dbExecute(
+        `UPDATE supported_currencies SET name = ?, symbol = ?, display_format = ?, decimal_precision = ?, is_active = ? WHERE code = ?`,
+        [
+          name ?? row.name,
+          symbol ?? row.symbol,
+          displayFormat ?? row.display_format,
+          decimalPrecision !== undefined ? Number(decimalPrecision) : row.decimal_precision,
+          isActive !== undefined ? (isActive ? 1 : 0) : row.is_active,
+          code,
+        ]
+      );
+      res.json({ currency: await dbQueryOne(`SELECT * FROM supported_currencies WHERE code = ?`, [code]) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/admin/governance/exchange-rates', async (req, res, next) => {
+    try {
+      const { baseCurrency, targetCurrency, rate, effectiveDate } = req.body || {};
+      const base = String(baseCurrency || '').toUpperCase();
+      const target = String(targetCurrency || '').toUpperCase();
+      const numRate = Number(rate);
+      if (!base || !target || !Number.isFinite(numRate) || numRate <= 0) {
+        return res.status(400).json({ error: 'Valid baseCurrency, targetCurrency, and positive rate are required.' });
+      }
+      const now = new Date().toISOString();
+      const id = `fx_${base}_${target}`;
+      await dbExecute(
+        `INSERT INTO exchange_rates (id, base_currency, target_currency, rate, effective_date, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (base_currency, target_currency) DO UPDATE SET rate = excluded.rate, effective_date = excluded.effective_date, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+        [id, base, target, numRate, effectiveDate || now.slice(0, 10), req.auth!.user.email, now]
+      );
+      res.json({ exchangeRate: await dbQueryOne(`SELECT * FROM exchange_rates WHERE base_currency = ? AND target_currency = ?`, [base, target]) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/governance/schools', async (_req, res, next) => {
+    try {
+      const rows = await dbQueryAll(`SELECT id, tenant_code, name, short_name, country, region, division, default_language, allowed_languages_json, report_card_language_mode, default_currency, currency_display_format, allowed_currencies_json, multi_currency_enabled, decimal_precision, locale, status FROM schools ORDER BY name ASC`);
+      res.json({ schools: rows });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/admin/governance/schools/:id/policy', async (req, res, next) => {
+    try {
+      const row = await dbQueryOne<any>(`SELECT * FROM schools WHERE id = ?`, [req.params.id]);
+      if (!row) return res.status(404).json({ error: 'School not found.' });
+      const b = req.body || {};
+      const now = new Date().toISOString();
+      await dbExecute(
+        `UPDATE schools SET
+           country = ?, region = ?, division = ?, default_language = ?, allowed_languages_json = ?,
+           report_card_language_mode = ?, default_currency = ?, currency_display_format = ?,
+           allowed_currencies_json = ?, multi_currency_enabled = ?, decimal_precision = ?, locale = ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          b.country ?? row.country,
+          b.region ?? row.region,
+          b.division ?? row.division,
+          b.defaultLanguage ?? row.default_language,
+          b.allowedLanguages ? JSON.stringify(b.allowedLanguages) : row.allowed_languages_json,
+          b.reportCardLanguageMode ?? row.report_card_language_mode,
+          b.defaultCurrency ?? row.default_currency,
+          b.currencyDisplayFormat ?? row.currency_display_format,
+          b.allowedCurrencies ? JSON.stringify(b.allowedCurrencies) : row.allowed_currencies_json,
+          b.multiCurrencyEnabled !== undefined ? (b.multiCurrencyEnabled ? 1 : 0) : row.multi_currency_enabled,
+          b.decimalPrecision !== undefined ? Number(b.decimalPrecision) : row.decimal_precision,
+          b.locale ?? row.locale,
+          now,
+          row.id,
+        ]
+      );
+      await writeAuditLog({
+        schoolId: row.id,
+        action: 'SCHOOL_CURRENCY_LANGUAGE_POLICY_UPDATED',
+        entityType: 'school',
+        entityId: row.id,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Updated currency (${b.defaultCurrency ?? row.default_currency}, multi=${b.multiCurrencyEnabled ?? row.multi_currency_enabled}) and language (${b.defaultLanguage ?? row.default_language}, rcMode=${b.reportCardLanguageMode ?? row.report_card_language_mode}) policy.`,
+      });
+      res.json({ school: await dbQueryOne(`SELECT * FROM schools WHERE id = ?`, [row.id]) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  return router;
+}

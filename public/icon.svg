@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="KRR Global Crest">
+  <defs>
+    <linearGradient id="krrNavy" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#040d21" />
+      <stop offset="55%" stop-color="#0b2354" />
+      <stop offset="100%" stop-color="#102f70" />
+    </linearGradient>
+    <linearGradient id="krrGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#d8b970" />
+      <stop offset="100%" stop-color="#b49249" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#krrNavy)" />
+  <path d="M256 106 L376 142 V250 C376 324 328 380 256 410 C184 380 136 324 136 250 V142 Z" fill="none" stroke="#ffffff" stroke-width="24" stroke-linejoin="round" />
+  <path d="M204 166 L256 214 L308 166 L286 166 L256 192 L226 166 Z" fill="url(#krrGold)" />
+  <path d="M174 182 L202 206 V322 L174 294 Z" fill="#ffffff" />
+  <path d="M338 182 L310 206 V322 L338 294 Z" fill="#ffffff" />
+  <path d="M236 230 L256 248 L276 230 V260 L264 272 V372 H248 V272 L236 260 Z" fill="#ffffff" />
+</svg>

@@ -1,0 +1,12 @@
+export { FrontCover, type ReportCardDisplayLang, type ReportCardPageSharedProps } from './FrontCover';
+export { AcademicEvaluationPages } from './AcademicEvaluationPages';
+export { GradingReferencePage } from './GradingReferencePage';
+export { TeacherCommentsBank } from './TeacherCommentsBank';
+export { ConductEvaluationPage } from './ConductEvaluationPage';
+export { ApprovalAndSignatureSection } from './ApprovalAndSignatureSection';
+export { BackCover } from './BackCover';
+export { ReportCardDocument, type ReportCardDocumentProps } from './ReportCardDocument';
+export { ReportCardPrintLayout } from './ReportCardPrintLayout';
+export { ReportCardPDFGenerator } from './ReportCardPDFGenerator';
+export { VisualCoverDesigner } from './VisualCoverDesigner';
+export { ReportCardExportPanel } from './ReportCardExportPanel';

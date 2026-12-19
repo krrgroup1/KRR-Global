@@ -1,0 +1,204 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions for auth, tenant isolation, and RBAC
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/schoolUsers/$(request.auth.uid)).data;
+    }
+
+    function getUserRole() {
+      return getUserData().role;
+    }
+
+    function getUserSchoolId() {
+      return getUserData().schoolId;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.role == 'super_admin' || 
+        getUserRole() == 'super_admin'
+      );
+    }
+
+    function isSchoolAdmin(schoolId) {
+      return isAuthenticated() && (
+        isSuperAdmin() || 
+        (getUserSchoolId() == schoolId && (getUserRole() == 'school_admin' || getUserRole() == 'principal'))
+      );
+    }
+
+    function belongsToSchool(schoolId) {
+      return isAuthenticated() && (
+        isSuperAdmin() || 
+        getUserSchoolId() == schoolId || 
+        request.auth.token.schoolId == schoolId
+      );
+    }
+
+    // Root schools collection
+    match /schools/{schoolId} {
+      allow read: if true; // Public for domain lookup and white-label discovery
+      allow create, update, delete: if isSuperAdmin() || isSchoolAdmin(schoolId);
+    }
+
+    // Tenant configuration collections
+    match /schoolSettings/{settingId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /schoolBranding/{brandingId} {
+      allow read: if true; // Public branding access for theme rendering
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /schoolModules/{moduleId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /schoolFeatures/{featureId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSuperAdmin();
+    }
+
+    match /schoolAcademicSettings/{academicSettingId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /schoolGradingSystems/{gradingId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /schoolAssessmentRules/{assessmentRuleId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /schoolFeeStructures/{feeStructureId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /schoolForms/{formId} {
+      allow read: if true; // Allows published public admission forms
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /schoolCustomFields/{fieldId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /schoolTemplates/{templateId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /schoolWorkflows/{workflowId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /schoolNotificationTemplates/{templateId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /schoolReportTemplates/{templateId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    // User management and tenant profiles
+    match /schoolUsers/{userId} {
+      allow read: if isAuthenticated() && (
+        request.auth.uid == userId || 
+        belongsToSchool(resource.data.schoolId)
+      );
+      allow write: if isSuperAdmin() || isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    // Immutable Audit Logs
+    match /auditLogs/{logId} {
+      allow read: if isAuthenticated() && (
+        isSuperAdmin() || 
+        (belongsToSchool(resource.data.schoolId) && isSchoolAdmin(resource.data.schoolId))
+      );
+      allow create: if isAuthenticated() && (
+        request.resource.data.schoolId == getUserSchoolId() || isSuperAdmin()
+      );
+      allow update, delete: if false; // Strict immutability! Audit logs cannot be modified or deleted.
+    }
+
+    // Academic & Operational Collections (Scoped by schoolId)
+    match /students/{studentId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /guardians/{guardianId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /teachers/{teacherId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /classes/{classId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /subjects/{subjectId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /academicYears/{yearId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /academicPeriods/{periodId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /attendance/{attendanceId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if belongsToSchool(request.resource.data.schoolId);
+    }
+
+    match /examinations/{examId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /results/{resultId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if belongsToSchool(request.resource.data.schoolId);
+    }
+
+    match /invoices/{invoiceId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /payments/{paymentId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create: if belongsToSchool(request.resource.data.schoolId);
+      allow update, delete: if isSchoolAdmin(request.resource.data.schoolId);
+    }
+  }
+}

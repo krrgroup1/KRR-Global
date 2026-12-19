@@ -1,0 +1,476 @@
+{
+  "entities": {
+    "schools": {
+      "title": "Schools",
+      "description": "Root multi-tenant school entity records",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "tenantCode": { "type": "string" },
+        "name": { "type": "string" },
+        "shortName": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "trial", "suspended"] },
+        "establishedYear": { "type": "number" },
+        "accreditationNumber": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantCode", "name", "status", "createdAt"]
+    },
+    "schoolSettings": {
+      "title": "School Settings",
+      "description": "General system, timezone, locale and currency configurations per school",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "timezone": { "type": "string" },
+        "locale": { "type": "string" },
+        "currency": { "type": "string" },
+        "dateFormat": { "type": "string" },
+        "fiscalYearStartMonth": { "type": "number" },
+        "allowSelfRegistration": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "timezone", "currency"]
+    },
+    "schoolBranding": {
+      "title": "School Branding",
+      "description": "White-label design tokens, logos, colors and typography per school",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "name": { "type": "string" },
+        "motto": { "type": "string" },
+        "logoUrl": { "type": "string" },
+        "faviconUrl": { "type": "string" },
+        "website": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "theme": {
+          "type": "object",
+          "properties": {
+            "primaryColor": { "type": "string" },
+            "secondaryColor": { "type": "string" },
+            "accentColor": { "type": "string" },
+            "backgroundColor": { "type": "string" },
+            "surfaceColor": { "type": "string" },
+            "textColor": { "type": "string" },
+            "fontFamily": { "type": "string" },
+            "borderRadius": { "type": "string" }
+          }
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "name", "theme"]
+    },
+    "schoolModules": {
+      "title": "School Modules",
+      "description": "Core and optional module subscription states per school",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "enabledModules": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "enabledModules"]
+    },
+    "schoolFeatures": {
+      "title": "School Features",
+      "description": "Feature flags, rate limits, and quota configurations per school",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "maxStudents": { "type": "number" },
+        "maxStorageMb": { "type": "number" },
+        "featureFlags": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "featureFlags"]
+    },
+    "schoolAcademicSettings": {
+      "title": "School Academic Settings",
+      "description": "Academic structure, term schedules, promotion criteria, and ranking rules",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "currentAcademicYearId": { "type": "string" },
+        "currentTermId": { "type": "string" },
+        "rankingAlgorithm": { "type": "string" },
+        "promotionRule": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "rankingAlgorithm"]
+    },
+    "schoolGradingSystems": {
+      "title": "School Grading Systems",
+      "description": "Grading scale definitions (GPA 4.0, 100%, Letter Grades, 20-Point scale)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "name": { "type": "string" },
+        "type": { "type": "string" },
+        "passPercentage": { "type": "number" },
+        "grades": { "type": "array" },
+        "isDefault": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "name", "type", "grades"]
+    },
+    "schoolAssessmentRules": {
+      "title": "School Assessment Rules",
+      "description": "Continuous assessment weights and subject coefficient versioning",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "assessmentWeights": { "type": "array" },
+        "coefficientVersions": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "assessmentWeights"]
+    },
+    "schoolFeeStructures": {
+      "title": "School Fee Structures",
+      "description": "Tuition, lab, boarding, transport fee schedules per class level and term",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "name": { "type": "string" },
+        "academicYearId": { "type": "string" },
+        "classLevelIds": { "type": "array", "items": { "type": "string" } },
+        "feeItems": { "type": "array" },
+        "currency": { "type": "string" },
+        "totalAmount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "name", "totalAmount"]
+    },
+    "schoolForms": {
+      "title": "School Forms",
+      "description": "Dynamic intake, admission, survey, and incident form templates",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "title": { "type": "string" },
+        "formType": { "type": "string" },
+        "fields": { "type": "array" },
+        "isPublished": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "title", "formType"]
+    },
+    "schoolCustomFields": {
+      "title": "School Custom Fields",
+      "description": "Custom attribute schema definitions for students, teachers, guardians",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "targetEntity": { "type": "string" },
+        "name": { "type": "string" },
+        "label": { "type": "string" },
+        "type": { "type": "string" },
+        "required": { "type": "boolean" },
+        "options": { "type": "array" }
+      },
+      "required": ["id", "schoolId", "targetEntity", "name", "label", "type"]
+    },
+    "schoolTemplates": {
+      "title": "School Templates",
+      "description": "Document and certificate layout templates with token bindings",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "title": { "type": "string" },
+        "type": { "type": "string" },
+        "htmlTemplate": { "type": "string" },
+        "headerLogo": { "type": "boolean" },
+        "watermarkText": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "title", "type", "htmlTemplate"]
+    },
+    "schoolWorkflows": {
+      "title": "School Workflows",
+      "description": "Finite State Machine workflow definitions for admissions, grade approvals, leaves",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "name": { "type": "string" },
+        "type": { "type": "string" },
+        "initialState": { "type": "string" },
+        "states": { "type": "array" },
+        "transitions": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "name", "type", "initialState", "states", "transitions"]
+    },
+    "schoolNotificationTemplates": {
+      "title": "School Notification Templates",
+      "description": "Multi-channel (SMS, Email, Push) notification templates with tokens",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "channel": { "type": "string" },
+        "eventTrigger": { "type": "string" },
+        "subject": { "type": "string" },
+        "content": { "type": "string" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "schoolId", "channel", "eventTrigger", "content"]
+    },
+    "schoolReportTemplates": {
+      "title": "School Report Templates",
+      "description": "Academic transcript and report card layouts and token mappings",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "name": { "type": "string" },
+        "gradingScaleId": { "type": "string" },
+        "sections": { "type": "array" },
+        "signatureBlocks": { "type": "array" }
+      },
+      "required": ["id", "schoolId", "name"]
+    },
+    "schoolUsers": {
+      "title": "School Users",
+      "description": "School staff, administrators, teachers, and student accounts",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string" },
+        "customPermissions": { "type": "array", "items": { "type": "string" } },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "schoolId", "email", "role", "isActive"]
+    },
+    "auditLogs": {
+      "title": "Audit Logs",
+      "description": "Immutable audit events tracking user and system mutations per tenant",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "action": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "performedBy": { "type": "object" },
+        "changes": { "type": "object" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "ipAddress": { "type": "string" }
+      },
+      "required": ["id", "schoolId", "action", "entityType", "entityId", "performedBy", "timestamp"]
+    },
+    "students": {
+      "title": "Students",
+      "description": "Student profiles, enrollment status, class assignments, and guardian links",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "admissionNumber": { "type": "string" },
+        "firstName": { "type": "string" },
+        "lastName": { "type": "string" },
+        "email": { "type": "string" },
+        "gender": { "type": "string" },
+        "currentClassLevelId": { "type": "string" },
+        "currentSectionId": { "type": "string" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "admissionNumber", "firstName", "lastName", "status"]
+    },
+    "guardians": {
+      "title": "Guardians",
+      "description": "Parent and guardian contacts linked to student profiles",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "relationship": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "isPrimary": { "type": "boolean" },
+        "studentIds": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "schoolId", "fullName", "relationship", "phone"]
+    },
+    "teachers": {
+      "title": "Teachers",
+      "description": "Faculty records, subject specializations, and departmental assignments",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "employeeCode": { "type": "string" },
+        "fullName": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "department": { "type": "string" },
+        "specializations": { "type": "array" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "schoolId", "employeeCode", "fullName", "email"]
+    },
+    "classes": {
+      "title": "Classes",
+      "description": "Grade levels and class sections within the academic structure",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "name": { "type": "string" },
+        "levelOrder": { "type": "number" },
+        "sections": { "type": "array" }
+      },
+      "required": ["id", "schoolId", "name", "levelOrder"]
+    },
+    "subjects": {
+      "title": "Subjects",
+      "description": "Academic subjects, codes, department, and default coefficients",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "defaultCoefficient": { "type": "number" },
+        "isCore": { "type": "boolean" }
+      },
+      "required": ["id", "schoolId", "code", "name", "defaultCoefficient"]
+    },
+    "academicYears": {
+      "title": "Academic Years",
+      "description": "Academic calendar sessions and chronological bounds",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "label": { "type": "string" },
+        "startDate": { "type": "string" },
+        "endDate": { "type": "string" },
+        "isCurrent": { "type": "boolean" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "schoolId", "label", "startDate", "endDate"]
+    },
+    "academicPeriods": {
+      "title": "Academic Periods",
+      "description": "Academic terms, trimesters, or semesters within an academic year",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "academicYearId": { "type": "string" },
+        "name": { "type": "string" },
+        "termNumber": { "type": "number" },
+        "startDate": { "type": "string" },
+        "endDate": { "type": "string" },
+        "isCurrent": { "type": "boolean" }
+      },
+      "required": ["id", "schoolId", "academicYearId", "name", "termNumber"]
+    },
+    "attendance": {
+      "title": "Attendance",
+      "description": "Daily or subject-level student and staff attendance rolls",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "date": { "type": "string" },
+        "classSectionId": { "type": "string" },
+        "records": { "type": "array" },
+        "recordedBy": { "type": "string" }
+      },
+      "required": ["id", "schoolId", "date", "classSectionId", "records"]
+    },
+    "examinations": {
+      "title": "Examinations",
+      "description": "Scheduled exam sessions, midterms, and assessment milestones",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "name": { "type": "string" },
+        "academicYearId": { "type": "string" },
+        "termId": { "type": "string" },
+        "startDate": { "type": "string" },
+        "endDate": { "type": "string" }
+      },
+      "required": ["id", "schoolId", "name", "academicYearId", "termId"]
+    },
+    "results": {
+      "title": "Results",
+      "description": "Student subject assessment scores, exam grades, GPA, and approval status",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "studentId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "academicYearId": { "type": "string" },
+        "termId": { "type": "string" },
+        "totalScore": { "type": "number" },
+        "grade": { "type": "string" },
+        "gpaPoint": { "type": "number" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "schoolId", "studentId", "subjectId", "academicYearId", "termId", "totalScore"]
+    },
+    "invoices": {
+      "title": "Invoices",
+      "description": "Student fee billings, tuition invoices, line items, and payment balances",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "studentId": { "type": "string" },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "balance": { "type": "number" },
+        "status": { "type": "string" },
+        "dueDate": { "type": "string" }
+      },
+      "required": ["id", "schoolId", "invoiceNumber", "studentId", "totalAmount", "balance", "status"]
+    },
+    "payments": {
+      "title": "Payments",
+      "description": "Settled transactions, receipts, payment gateway references and audit trails",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "receiptNumber": { "type": "string" },
+        "invoiceId": { "type": "string" },
+        "studentId": { "type": "string" },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string" },
+        "status": { "type": "string" },
+        "transactionReference": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "receiptNumber", "invoiceId", "amount", "status", "timestamp"]
+    }
+  }
+}

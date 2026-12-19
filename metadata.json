@@ -1,0 +1,6 @@
+{
+  "name": "School Management Platform",
+  "description": "Commercial multi-tenant white-label configurable school management platform engine separating Core, Configuration, Workflow, Template, and Integration engines.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

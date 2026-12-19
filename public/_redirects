@@ -1,0 +1,4 @@
+/api/*          https://krrglobal.online/api/:splat  200!
+/sw.js          /sw.js                               200
+/manifest.webmanifest  /manifest.webmanifest         200
+/*              /index.html                          200
