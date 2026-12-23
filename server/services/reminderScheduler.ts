@@ -245,7 +245,7 @@ export async function processDuePaymentReminders(params?: {
 }
 
 export function startReminderScheduler() {
-  if (schedulerStarted || process.env.START_SCHEDULER === 'false') return;
+  if (schedulerStarted || process.env.START_SCHEDULER === 'false' || process.env.VERCEL === '1') return;
   schedulerStarted = true;
 
   // Initial pass 10 seconds after boot, then every 15 minutes

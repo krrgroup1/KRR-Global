@@ -201,7 +201,9 @@ export async function createApp(): Promise<express.Express> {
   app.use('/api/v1', apiRouter);
   app.use('/api', apiRouter);
 
-  startReminderScheduler();
+  if (process.env.VERCEL !== '1') {
+    startReminderScheduler();
+  }
 
   // API 404 fallback (prevent HTML fallback on missing /api routes)
   app.use('/api', (_req, res) => {
@@ -251,7 +253,11 @@ export async function createApp(): Promise<express.Express> {
 
 export async function getInitializedApp(): Promise<express.Express> {
   if (!appPromise) {
-    appPromise = createApp();
+    appPromise = createApp().catch((err) => {
+      // Never cache a permanently rejected cold-start promise
+      appPromise = null;
+      throw err;
+    });
   }
   return appPromise;
 }

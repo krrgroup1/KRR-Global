@@ -14,13 +14,22 @@ export interface DbExecutor {
   execRaw(sql: string): Promise<void>;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
-const BACKUP_ROOT = path.resolve(process.cwd(), 'backups');
+const BASE_WRITABLE_DIR =
+  process.env.VERCEL === '1' || process.env.AWS_LAMBDA_FUNCTION_NAME
+    ? path.join('/tmp', 'krr-global')
+    : process.cwd();
+
+const DATA_DIR = path.join(BASE_WRITABLE_DIR, 'data');
+const UPLOAD_ROOT = path.join(BASE_WRITABLE_DIR, 'uploads');
+const BACKUP_ROOT = path.join(BASE_WRITABLE_DIR, 'backups');
 
 for (const dir of [DATA_DIR, UPLOAD_ROOT, BACKUP_ROOT]) {
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+  try {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  } catch {
+    // Read-only filesystem guard for serverless runtimes (cloud storage + Neon PostgreSQL used instead)
   }
 }
 
@@ -79,19 +88,28 @@ export function toPostgresPlaceholders(sql: string): string {
 
 function buildPgPool(connString: string): Pool {
   const lower = connString.toLowerCase();
+  const isServerless = process.env.VERCEL === '1';
   const useSsl =
     lower.includes('sslmode=require') ||
     lower.includes('neon.tech') ||
     lower.includes('supabase.') ||
     process.env.PGSSL === 'true';
 
-  return new Pool({
+  const pool = new Pool({
     connectionString: connString,
     ssl: useSsl ? { rejectUnauthorized: false } : undefined,
-    max: Number(process.env.PG_POOL_MAX || 10),
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 10_000,
+    max: Number(process.env.PG_POOL_MAX || (isServerless ? 3 : 10)),
+    idleTimeoutMillis: isServerless ? 10_000 : 30_000,
+    connectionTimeoutMillis: Number(process.env.PG_CONNECT_TIMEOUT_MS || 15_000),
+    keepAlive: true,
   });
+
+  // Prevent unhandled EventEmitter crashes when Neon drops idle serverless sockets
+  pool.on('error', (err) => {
+    console.warn('[PG POOL] Idle client error:', err?.message || err);
+  });
+
+  return pool;
 }
 
 let activeEngine: DatabaseEngineType | null = null;
@@ -134,15 +152,29 @@ export async function initializeDatabase(): Promise<void> {
         lastDbError = null;
       } catch (err: any) {
         lastDbError = err?.message || 'Failed to connect to Neon PostgreSQL';
+        const deadPool = pgPool;
+        pgPool = null;
+        drizzleInstance = null;
+        activeEngine = null;
+        initPromise = null;
+        if (deadPool) deadPool.end().catch(() => {});
         throw err;
       }
     } else {
-      const sqlitePath = getDefaultSqlitePath();
-      sqliteInstance = new DatabaseSync(sqlitePath);
-      sqliteInstance.exec('PRAGMA journal_mode = WAL;');
-      sqliteInstance.exec('PRAGMA foreign_keys = ON;');
-      await initializeSchemaOnExecutor(createSqliteExecutor(sqliteInstance), 'sqlite_preview');
-      lastDbError = null;
+      try {
+        const sqlitePath = getDefaultSqlitePath();
+        sqliteInstance = new DatabaseSync(sqlitePath);
+        sqliteInstance.exec('PRAGMA journal_mode = WAL;');
+        sqliteInstance.exec('PRAGMA foreign_keys = ON;');
+        await initializeSchemaOnExecutor(createSqliteExecutor(sqliteInstance), 'sqlite_preview');
+        lastDbError = null;
+      } catch (err: any) {
+        lastDbError = err?.message || 'Failed to initialize SQLite preview database';
+        sqliteInstance = null;
+        activeEngine = null;
+        initPromise = null;
+        throw err;
+      }
     }
   })();
   return initPromise;
@@ -476,12 +508,32 @@ export async function getTableCounts(): Promise<Record<string, number>> {
   return counts;
 }
 
+export const CORE_SCHEMA_VERSION = '2026-12-22-v2';
+
 export async function initializeSchemaOnExecutor(
   exec: DbExecutor,
   engine: DatabaseEngineType
 ): Promise<void> {
+  // Fast-path: 1 single query check avoids 120+ DDL/ALTER round-trips on every serverless cold start
+  try {
+    const meta = await exec.queryOne<{ version: string }>(
+      `SELECT version FROM _krr_schema_meta WHERE id = 'core'`
+    );
+    if (meta?.version === CORE_SCHEMA_VERSION) {
+      return;
+    }
+  } catch {
+    // Table does not exist yet — proceed with full schema initialization
+  }
+
   const numType = engine === 'neon_postgres' ? 'DOUBLE PRECISION' : 'REAL';
   const ddl = `
+    CREATE TABLE IF NOT EXISTS _krr_schema_meta (
+      id TEXT PRIMARY KEY,
+      version TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS schools (
       id TEXT PRIMARY KEY,
       tenant_code TEXT NOT NULL UNIQUE,
@@ -2588,10 +2640,15 @@ async function runSafeColumnMigrations(exec: DbExecutor, engine: DatabaseEngineT
   ];
 
   if (engine === 'neon_postgres') {
+    // Batch all ALTER TABLE statements into a single multi-statement round-trip
+    const alterStatements: string[] = [];
     for (const [tableName, cols] of migrations) {
       for (const col of cols) {
-        await exec.execRaw(`ALTER TABLE ${tableName} ADD COLUMN IF NOT EXISTS ${col.name} ${col.pgDef};`);
+        alterStatements.push(`ALTER TABLE ${tableName} ADD COLUMN IF NOT EXISTS ${col.name} ${col.pgDef};`);
       }
+    }
+    if (alterStatements.length > 0) {
+      await exec.execRaw(alterStatements.join('\n'));
     }
   } else {
     const ensureSqliteCols = async (tableName: string, cols: Array<{ name: string; sqliteDef: string }>) => {
@@ -2662,23 +2719,39 @@ async function runSafeColumnMigrations(exec: DbExecutor, engine: DatabaseEngineT
     },
   ];
 
-  for (const check of emptyTableColumnChecks) {
-    let hasExpected = false;
-    if (engine === 'neon_postgres') {
-      const colRow = await exec.queryOne<{ c: number | string }>(
-        `SELECT CAST(COUNT(*) AS INTEGER) as c FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ? AND column_name = ?`,
-        [check.table, check.expectedCol]
-      );
-      hasExpected = Number(colRow?.c || 0) > 0;
-    } else {
-      const cols = await exec.queryAll<{ name: string }>(`PRAGMA table_info(${check.table});`);
-      hasExpected = cols.some((c) => c.name === check.expectedCol);
+  if (engine === 'neon_postgres') {
+    const tableList = emptyTableColumnChecks.map((c) => `'${c.table}'`).join(', ');
+    const allCols = await exec.queryAll<{ table_name: string; column_name: string }>(
+      `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN (${tableList})`
+    );
+    const colMap = new Set(allCols.map((r) => `${r.table_name}.${r.column_name}`));
+    for (const check of emptyTableColumnChecks) {
+      if (!colMap.has(`${check.table}.${check.expectedCol}`)) {
+        const cnt = await exec.queryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM ${check.table}`);
+        if (Number(cnt?.c || 0) === 0) {
+          await exec.execRaw(check.recreateSql);
+        }
+      }
     }
-    if (!hasExpected) {
-      const cnt = await exec.queryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM ${check.table}`);
-      if (Number(cnt?.c || 0) === 0) {
-        await exec.execRaw(check.recreateSql);
+  } else {
+    for (const check of emptyTableColumnChecks) {
+      const cols = await exec.queryAll<{ name: string }>(`PRAGMA table_info(${check.table});`);
+      const hasExpected = cols.some((c) => c.name === check.expectedCol);
+      if (!hasExpected) {
+        const cnt = await exec.queryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM ${check.table}`);
+        if (Number(cnt?.c || 0) === 0) {
+          await exec.execRaw(check.recreateSql);
+        }
       }
     }
   }
+
+  // Stamp schema version so subsequent serverless cold starts complete in 1 single query
+  const now = new Date().toISOString();
+  await exec.execute(
+    `INSERT INTO _krr_schema_meta (id, version, updated_at)
+     VALUES ('core', ?, ?)
+     ON CONFLICT (id) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at`,
+    [CORE_SCHEMA_VERSION, now]
+  );
 }

@@ -2128,10 +2128,30 @@ export async function ensureReportCardGovernanceSeeds(now = new Date().toISOStri
   }
 }
 
+export const PLATFORM_SEED_VERSION = '2026-12-22-v2';
+
 export async function seedDatabaseIfEmpty() {
+  // Fast-path: 1 single query check skips 100+ idempotent seed queries & scrypt hashing on serverless cold starts
+  try {
+    const seedMeta = await dbQueryOne<{ version: string }>(
+      `SELECT version FROM _krr_schema_meta WHERE id = 'seed'`
+    );
+    if (seedMeta?.version === PLATFORM_SEED_VERSION) {
+      return;
+    }
+  } catch {
+    // Proceed to standard check if meta table not yet queried
+  }
+
   const row = await dbQueryOne<{ cnt: number | string }>('SELECT CAST(COUNT(*) AS INTEGER) as cnt FROM schools');
   if (Number(row?.cnt || 0) > 0) {
     await ensurePlatformConfigSeeds();
+    await dbExecute(
+      `INSERT INTO _krr_schema_meta (id, version, updated_at)
+       VALUES ('seed', ?, ?)
+       ON CONFLICT (id) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at`,
+      [PLATFORM_SEED_VERSION, new Date().toISOString()]
+    ).catch(() => {});
     return;
   }
 
@@ -2708,4 +2728,10 @@ export async function seedDatabaseIfEmpty() {
   await dbExecute(`INSERT INTO staff_leave_requests (id, school_id, staff_id, staff_name, leave_type, start_date, end_date, reason, status, created_at, updated_at) VALUES ('lv_001', ?, 'stf_008', 'Dr. Leonard Euler', 'Academic Conference', '2026-12-28', '2026-12-30', 'Keynote presentation at International Mathematics Symposium', 'pending', ?, ?)`, [sid, now, now]);
 
   await ensurePlatformConfigSeeds();
+  await dbExecute(
+    `INSERT INTO _krr_schema_meta (id, version, updated_at)
+     VALUES ('seed', ?, ?)
+     ON CONFLICT (id) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at`,
+    [PLATFORM_SEED_VERSION, new Date().toISOString()]
+  ).catch(() => {});
 }
