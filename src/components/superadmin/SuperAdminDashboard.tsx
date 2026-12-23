@@ -229,10 +229,10 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onNavi
           <div className="text-sm font-bold text-slate-900 mt-2 flex items-center gap-1.5">
             <Activity className="w-4 h-4 text-emerald-600" />
             <span>
-              {health?.activeEngine === 'neon_postgres'
+              {health?.neonConnected || health?.status === 'healthy'
                 ? 'Neon PostgreSQL'
-                : health?.status === 'healthy'
-                ? 'SQLite Preview (Active)'
+                : health
+                ? 'Neon Disconnected'
                 : 'Checking'}
             </span>
           </div>

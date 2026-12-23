@@ -37,6 +37,11 @@ export interface PublicPortalMeta {
 
 interface PortalContextResponse {
   brandName: string;
+  domain?: string;
+  websiteUrl?: string;
+  footerText?: string;
+  loginFooterText?: string;
+  footerLinks?: Array<{ label: string; url: string }>;
   schoolId: string;
   schoolName: string;
   schoolShortName: string;
@@ -140,8 +145,8 @@ export const BrandedLoginScreen: React.FC<BrandedLoginScreenProps> = ({
       'Please sign in with your verified institutional credentials to access your authorized academic dashboard.',
     footerText: `© ${new Date().getFullYear()} ${profile.name}. All rights reserved.`,
     showContactInfo: true,
-    supportEmail: profile.email || 'admissions@oakridge.edu',
-    supportPhone: profile.phone || '+237 670 349 880',
+    supportEmail: profile.email || '',
+    supportPhone: profile.phone || '',
     cardPosition: 'center',
     cardGlassmorphism: true,
   };
@@ -260,8 +265,15 @@ export const BrandedLoginScreen: React.FC<BrandedLoginScreenProps> = ({
     portalContext?.welcomeSubtitle ||
     loginCfg.loginMessage ||
     'Please sign in with your verified institutional credentials to access your authorized academic dashboard.';
-  const supportEmail = portalContext?.admissionContactEmail || loginCfg.supportEmail;
-  const supportPhone = portalContext?.admissionContactPhone || loginCfg.supportPhone;
+  const supportEmail = portalContext?.admissionContactEmail || loginCfg.supportEmail || '';
+  const supportPhone = portalContext?.admissionContactPhone || loginCfg.supportPhone || '';
+  const websiteLinkUrl = portalContext?.websiteUrl || portalContext?.domain || profile.website || '';
+  const loginFooterText =
+    portalContext?.loginFooterText ||
+    portalContext?.footerText ||
+    loginCfg.footerText ||
+    `© ${new Date().getFullYear()} ${portalContext?.brandName || profile.name}. All rights reserved.`;
+  const customFooterLinks = Array.isArray(portalContext?.footerLinks) ? portalContext.footerLinks : [];
   const showBootstrapOption =
     Boolean(portalContext?.bootstrapState?.bootstrapRequired) ||
     Number(portalContext?.bootstrapState?.unactivatedAllowlistedCount || 0) > 0;
@@ -681,10 +693,21 @@ export const BrandedLoginScreen: React.FC<BrandedLoginScreenProps> = ({
 
       {/* Footer */}
       <footer className="relative z-10 w-full px-6 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-white/75 bg-black/35 backdrop-blur-md border-t border-white/10">
-        <p>{loginCfg.footerText || `© ${new Date().getFullYear()} ${profile.name}. All rights reserved.`}</p>
-        <div className="flex items-center gap-4 text-white/80">
-          {profile.website && (
-            <a href={profile.website} target="_blank" rel="noreferrer" className="hover:text-white flex items-center gap-1">
+        <p>{loginFooterText}</p>
+        <div className="flex flex-wrap items-center gap-4 text-white/80">
+          {customFooterLinks.map((lnk) => (
+            <a
+              key={`${lnk.label}-${lnk.url}`}
+              href={lnk.url}
+              target={lnk.url.startsWith('/') ? undefined : '_blank'}
+              rel={lnk.url.startsWith('/') ? undefined : 'noreferrer'}
+              className="hover:text-white"
+            >
+              {lnk.label}
+            </a>
+          ))}
+          {websiteLinkUrl && (
+            <a href={websiteLinkUrl} target="_blank" rel="noreferrer" className="hover:text-white flex items-center gap-1">
               <Globe className="w-3.5 h-3.5" />
               Website
             </a>

@@ -1154,7 +1154,7 @@ export const migrationRuns = pgTable('migration_runs', {
 export const cloudBackups = pgTable('cloud_backups', {
   id: text('id').primaryKey(),
   schoolId: text('school_id').notNull(),
-  backupType: text('backup_type').notNull(), // full_snapshot | pre_migration_sqlite | config_backup
+  backupType: text('backup_type').notNull(), // full_snapshot | schema_snapshot | config_backup
   storageProvider: text('storage_provider').notNull(),
   storagePath: text('storage_path').notNull(),
   checksumSha256: text('checksum_sha256').notNull(),

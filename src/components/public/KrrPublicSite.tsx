@@ -57,6 +57,10 @@ interface SiteConfig {
   brandName: string;
   tagline: string;
   domain: string;
+  websiteUrl?: string;
+  footerText?: string;
+  loginFooterText?: string;
+  footerLinks?: Array<{ label: string; url: string }>;
   supportEmail: string;
   supportPhone: string;
   headquartersAddress: string;
@@ -1636,7 +1640,16 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
               <span className="font-bold text-white">{siteConfig.brandName}</span>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">{siteConfig.tagline}</p>
-            <p className="text-xs text-slate-400">{siteConfig.domain}</p>
+            {(siteConfig.websiteUrl || siteConfig.domain) && (
+              <a
+                href={siteConfig.websiteUrl || siteConfig.domain}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-block text-xs text-blue-400 hover:text-blue-300 hover:underline break-all"
+              >
+                {siteConfig.websiteUrl || siteConfig.domain}
+              </a>
+            )}
           </div>
 
           <div>
@@ -1675,8 +1688,26 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
             </ul>
           </div>
         </div>
-        <div className="border-t border-slate-800 py-4 px-4 text-center text-xs text-slate-500">
-          © {new Date().getFullYear()} {siteConfig.brandName} ({siteConfig.domain}). All rights reserved.
+        <div className="border-t border-slate-800 py-4 px-4 text-center text-xs text-slate-500 space-y-2">
+          {Array.isArray(siteConfig.footerLinks) && siteConfig.footerLinks.length > 0 && (
+            <div className="flex flex-wrap items-center justify-center gap-4 text-slate-400">
+              {siteConfig.footerLinks.map((lnk) => (
+                <a
+                  key={`${lnk.label}-${lnk.url}`}
+                  href={lnk.url}
+                  target={lnk.url.startsWith('/') ? undefined : '_blank'}
+                  rel={lnk.url.startsWith('/') ? undefined : 'noreferrer'}
+                  className="hover:text-white hover:underline"
+                >
+                  {lnk.label}
+                </a>
+              ))}
+            </div>
+          )}
+          <p>
+            {siteConfig.footerText ||
+              `© ${new Date().getFullYear()} ${siteConfig.brandName} (${siteConfig.websiteUrl || siteConfig.domain}). All rights reserved.`}
+          </p>
         </div>
       </footer>
 

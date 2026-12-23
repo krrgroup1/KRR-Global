@@ -5,6 +5,9 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import {
   initializeDatabase,
+  isDatabaseConfigured,
+  isDatabaseInitialized,
+  getLastDatabaseError,
   getActiveEngine,
   dbQueryAll,
   dbQueryOne,
@@ -31,6 +34,33 @@ import {
 } from './server/services/domainConfigService.ts';
 
 let appPromise: Promise<express.Express> | null = null;
+let seedDone = false;
+let seedPromise: Promise<void> | null = null;
+
+async function ensureNeonReady(): Promise<void> {
+  if (!isDatabaseConfigured()) {
+    const err: any = new Error(
+      'Neon PostgreSQL DATABASE_URL is not configured. Add DATABASE_URL (postgresql://...) in your environment variables.'
+    );
+    err.status = 503;
+    err.code = 'DATABASE_URL_REQUIRED';
+    throw err;
+  }
+  await initializeDatabase();
+  if (!seedDone) {
+    if (!seedPromise) {
+      seedPromise = seedDatabaseIfEmpty()
+        .then(() => {
+          seedDone = true;
+        })
+        .catch((err) => {
+          seedPromise = null;
+          throw err;
+        });
+    }
+    await seedPromise;
+  }
+}
 
 export async function createApp(): Promise<express.Express> {
   const envCheck = validateStartupEnvironment();
@@ -39,8 +69,15 @@ export async function createApp(): Promise<express.Express> {
       console.warn(`[ENV CHECK] ${w}`);
     }
   }
-  await initializeDatabase();
-  await seedDatabaseIfEmpty();
+  if (isDatabaseConfigured()) {
+    try {
+      await ensureNeonReady();
+    } catch (err: any) {
+      console.error('[NEON BOOT ERROR]', err?.stack || err?.message || err);
+    }
+  } else if (process.env.START_SERVER !== 'false') {
+    console.error('[NEON CONFIG ERROR] DATABASE_URL is not set. API routes will return 503 JSON until a Neon PostgreSQL URL is provided.');
+  }
 
   const app = express();
   app.set('trust proxy', 1);
@@ -146,7 +183,9 @@ export async function createApp(): Promise<express.Express> {
   const apiRouter = express.Router();
 
   const healthHandler = async (_req: Request, res: Response) => {
+    const configured = isDatabaseConfigured();
     try {
+      await ensureNeonReady();
       await dbQueryOne('SELECT 1 as ok');
       const engine = getActiveEngine();
       const supa = getSupabaseCredentials();
@@ -162,6 +201,7 @@ export async function createApp(): Promise<express.Express> {
         apiBaseUrl: domainCfg?.effectiveApiBaseUrl || domainCfg?.apiBaseUrl || '/api',
         database: {
           engine,
+          configured: true,
           connected: true,
         },
         storage: {
@@ -175,9 +215,19 @@ export async function createApp(): Promise<express.Express> {
       });
     } catch (err: any) {
       res.status(503).json({
-        status: 'unhealthy',
+        status: configured ? 'unhealthy' : 'database_not_configured',
         service: 'krr-global-smis',
-        error: err?.message || 'Database check failed',
+        code: err?.code || (configured ? 'DATABASE_UNAVAILABLE' : 'DATABASE_URL_REQUIRED'),
+        error: err?.message || getLastDatabaseError() || 'Neon PostgreSQL connection failed',
+        database: {
+          engine: 'neon_postgres',
+          configured,
+          connected: false,
+        },
+        storage: {
+          supabaseConfigured: getSupabaseCredentials().configured,
+          cloudinaryConfigured: getCloudinaryCredentials().configured,
+        },
         timestamp: new Date().toISOString(),
       });
     }
@@ -185,6 +235,21 @@ export async function createApp(): Promise<express.Express> {
 
   apiRouter.get('/health', healthHandler);
   apiRouter.get('/healthz', healthHandler);
+
+  // Ensure Neon PostgreSQL is connected & seeded (auto-retries transient serverless cold starts)
+  apiRouter.use(async (req, res, next) => {
+    if (req.path === '/health' || req.path === '/healthz') return next();
+    try {
+      await ensureNeonReady();
+      next();
+    } catch (err: any) {
+      console.error(`[API DB GUARD ${req.method} ${req.originalUrl}]`, err?.message || err);
+      res.status(503).json({
+        error: err?.message || 'Neon PostgreSQL database is unavailable. Verify DATABASE_URL in Vercel/Netlify environment variables.',
+        code: err?.code || 'DATABASE_UNAVAILABLE',
+      });
+    }
+  });
 
   // Enforce tenant subscription active status globally before protected tenant routes
   apiRouter.use(enforceActiveSubscriptionMiddleware);
@@ -201,7 +266,7 @@ export async function createApp(): Promise<express.Express> {
   app.use('/api/v1', apiRouter);
   app.use('/api', apiRouter);
 
-  if (process.env.VERCEL !== '1') {
+  if (process.env.VERCEL !== '1' && isDatabaseInitialized()) {
     startReminderScheduler();
   }
 
@@ -211,8 +276,8 @@ export async function createApp(): Promise<express.Express> {
   });
 
   // JSON error handler for API routes
-  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
-    console.error('Server API error:', err?.message || err);
+  app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+    console.error(`Server API error [${req.method} ${req.originalUrl}]:`, err?.stack || err?.message || err);
     res.status(err?.status || 500).json({
       error: err?.message || 'Internal server error.',
     });

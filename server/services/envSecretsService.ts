@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getActiveEngine, getDatabaseDiagnostics } from '../db.ts';
+import { getDatabaseDiagnostics } from '../db.ts';
 import { getSupabaseCredentials } from './supabaseStorage.ts';
 import { getCloudinaryCredentials } from './cloudinaryService.ts';
 import { resolveSmtpConfig } from './emailService.ts';
@@ -57,7 +57,7 @@ export function validateStartupEnvironment(): {
     warnings.push('API_KEY_HMAC_SECRET is not set; API Marketplace key hashing falls back to runtime secret.');
   }
   if (!process.env.SUPABASE_URL?.trim() || !process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) {
-    warnings.push('SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY missing; file uploads fall back to local confined storage.');
+    warnings.push('SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY missing; configure Supabase Storage credentials for cloud document uploads.');
   }
   if (!process.env.SMTP_HOST?.trim() && !process.env.SMTP_USER?.trim()) {
     warnings.push('SMTP_* env vars missing unless configured encrypted inside Super Admin Infrastructure Center.');
@@ -86,7 +86,6 @@ export async function getRedactedSecretsAudit(): Promise<{
   ]);
   const supa = getSupabaseCredentials();
   const cloud = getCloudinaryCredentials();
-  const engine = getActiveEngine();
 
   const items: SecretHealthItem[] = [
     {
@@ -97,10 +96,10 @@ export async function getRedactedSecretsAudit(): Promise<{
       configured: Boolean(dbDiag?.neonConfigured),
       requiredInProduction: true,
       maskedPreview: process.env.DATABASE_URL ? maskEnvSecret(process.env.DATABASE_URL.replace(/^postgres(ql)?:\/\/[^@]+@/, 'postgres://***@')) : 'Not configured',
-      status: dbDiag?.neonConfigured ? 'configured' : engine === 'sqlite_preview' ? 'preview_fallback' : 'missing',
+      status: dbDiag?.neonConfigured ? 'configured' : 'missing',
       lastValidatedAt: validatedAt,
       rotationHint: 'Rotate database credentials in Neon Console and update DATABASE_URL.',
-      connectionStatus: dbDiag?.neonConfigured ? 'Neon Active' : 'Local SQLite Preview',
+      connectionStatus: dbDiag?.neonConnected ? 'Neon Connected' : dbDiag?.neonConfigured ? 'Neon URL Set (Disconnected)' : 'DATABASE_URL Missing',
     },
     {
       id: 'master_secret',

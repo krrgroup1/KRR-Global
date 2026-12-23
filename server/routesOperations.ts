@@ -827,21 +827,14 @@ export function buildOperationsRouter(): Router {
     try {
       const diagnostics = await getDatabaseDiagnostics();
       const tableCounts = await getTableCounts();
-      let integrity = 'ok';
-      if (getActiveEngine() === 'sqlite_preview') {
-        const chk = await dbQueryOne<{ integrity_check: string }>('PRAGMA integrity_check');
-        integrity = chk?.integrity_check || 'ok';
-      } else {
-        await dbQueryOne('SELECT 1 as ok');
-        integrity = 'postgresql_connected';
-      }
+      await dbQueryOne('SELECT 1 as ok');
+      const integrity = 'postgresql_connected';
 
       res.json({
-        status: integrity === 'ok' || integrity === 'postgresql_connected' ? 'healthy' : 'degraded',
-        databaseEngine:
-          diagnostics.activeEngine === 'neon_postgres'
-            ? `Neon PostgreSQL (${diagnostics.postgresVersion || 'Connected'})`
-            : 'SQLite Preview Store (Local Dev Fallback — Set DATABASE_URL for Neon PostgreSQL)',
+        status: diagnostics.neonConnected ? 'healthy' : 'degraded',
+        databaseEngine: diagnostics.neonConnected
+          ? `Neon PostgreSQL (${diagnostics.postgresVersion || 'Connected'})`
+          : 'Neon PostgreSQL (Not Connected — Set DATABASE_URL)',
         activeEngine: diagnostics.activeEngine,
         neonConfigured: diagnostics.neonConfigured,
         neonConnected: diagnostics.neonConnected,

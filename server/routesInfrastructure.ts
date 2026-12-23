@@ -35,7 +35,6 @@ import {
   sendTransactionalEmail,
   escapeEmailHtml,
 } from './services/emailService.ts';
-import { runSqliteToNeonMigration } from './migrateSqliteToNeon.ts';
 import { getRedactedSecretsAudit } from './services/envSecretsService.ts';
 import {
   expireOverdueSubscriptions,
@@ -110,6 +109,22 @@ export function buildInfrastructureRouter(): Router {
               heroTitle: siteConfig.hero_title,
               heroSubtitle: siteConfig.hero_subtitle,
               heroCtaLabel: siteConfig.hero_cta_label,
+              websiteUrl: siteConfig.website_url || domainCfg?.primaryDomain || siteConfig.domain,
+              footerText: siteConfig.footer_text || '',
+              loginFooterText: siteConfig.login_footer_text || '',
+              footerLinks: (() => {
+                try {
+                  const parsed = JSON.parse(siteConfig.footer_links_json || '[]');
+                  return Array.isArray(parsed)
+                    ? parsed
+                        .map((item: any) => ({ label: String(item?.label || '').trim(), url: String(item?.url || '').trim() }))
+                        .filter((item) => item.label && /^(https?:\/\/|\/)/i.test(item.url))
+                        .slice(0, 12)
+                    : [];
+                } catch {
+                  return [];
+                }
+              })(),
               contactFormSmtpReady: Boolean(smtpCfg?.configured && smtpCfg?.contactFormEnabled && (smtpCfg?.contactRecipientEmail || siteConfig.support_email)),
               updatedAt: siteConfig.updated_at,
             }
@@ -614,25 +629,11 @@ export function buildInfrastructureRouter(): Router {
     }
   });
 
-  router.post('/infrastructure/database/migrate', async (req, res, next) => {
-    try {
-      const { targetNeonUrl } = req.body || {};
-      const report = await runSqliteToNeonMigration(targetNeonUrl, req.auth!.user.email);
-      await writeAuditLog({
-        schoolId: req.auth!.schoolId,
-        action: 'SQLITE_TO_NEON_MIGRATION',
-        entityType: 'migration_run',
-        entityId: report.runId,
-        actorUserId: req.auth!.user.id,
-        actorEmail: req.auth!.user.email,
-        actorName: req.auth!.user.displayName,
-        actorRole: req.auth!.user.role,
-        details: `Migrated ${report.totalSqliteRows} rows across ${report.tables.length} tables to Neon PostgreSQL (reconciled=${report.reconciled}).`,
-      });
-      res.json(report);
-    } catch (err: any) {
-      res.status(400).json({ error: err?.message || 'SQLite to Neon migration failed.' });
-    }
+  router.post('/infrastructure/database/migrate', async (_req, res) => {
+    res.status(410).json({
+      error: 'Legacy file-database migration has been removed. This platform operates exclusively on Neon PostgreSQL.',
+      code: 'LEGACY_MIGRATION_REMOVED',
+    });
   });
 
   router.post('/infrastructure/storage/test', async (_req, res, next) => {
@@ -1762,12 +1763,32 @@ export function buildInfrastructureRouter(): Router {
   // ============================================================================
   // PUBLIC WEBSITE CMS, SEO, ADSENSE & CONTACT INQUIRIES
   // ============================================================================
+  const parseFooterLinks = (raw: any): Array<{ label: string; url: string }> => {
+    try {
+      const parsed = typeof raw === 'string' ? JSON.parse(raw || '[]') : Array.isArray(raw) ? raw : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .map((item: any) => ({
+          label: String(item?.label || '').trim(),
+          url: String(item?.url || '').trim(),
+        }))
+        .filter((item) => item.label && /^(https?:\/\/|\/)/i.test(item.url))
+        .slice(0, 12);
+    } catch {
+      return [];
+    }
+  };
+
   const mapPublicSiteRow = (row: any) =>
     row
       ? {
           brandName: row.brand_name,
           tagline: row.tagline,
           domain: row.domain,
+          websiteUrl: row.website_url || row.domain || '',
+          footerText: row.footer_text || '',
+          loginFooterText: row.login_footer_text || '',
+          footerLinks: parseFooterLinks(row.footer_links_json),
           supportEmail: row.support_email,
           supportPhone: row.support_phone,
           headquartersAddress: row.headquarters_address,
@@ -1849,18 +1870,44 @@ export function buildInfrastructureRouter(): Router {
         }
         domainVal = norm;
       }
+      let websiteUrlVal = existing.website_url || '';
+      if (b.websiteUrl !== undefined) {
+        const rawWeb = String(b.websiteUrl || '').trim();
+        if (!rawWeb) {
+          websiteUrlVal = '';
+        } else {
+          try {
+            const parsedUrl = new URL(rawWeb);
+            if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+              return res.status(400).json({ error: 'Website URL must start with http:// or https://.' });
+            }
+            websiteUrlVal = rawWeb.replace(/\/+$/, '');
+          } catch {
+            return res.status(400).json({ error: 'Website URL must be a valid URL (e.g. https://krrglobal.online).' });
+          }
+        }
+      }
+
+      const nextFooterText = b.footerText !== undefined ? String(b.footerText).trim() : existing.footer_text || '';
+      const nextLoginFooterText =
+        b.loginFooterText !== undefined ? String(b.loginFooterText).trim() : existing.login_footer_text || '';
+      const nextFooterLinks =
+        b.footerLinks !== undefined ? parseFooterLinks(b.footerLinks) : parseFooterLinks(existing.footer_links_json);
+
       const now = new Date().toISOString();
       await dbExecute(
         `UPDATE public_site_config SET
-          brand_name = ?, tagline = ?, domain = ?, support_email = ?, support_phone = ?,
+          brand_name = ?, tagline = ?, domain = ?, website_url = ?, support_email = ?, support_phone = ?,
           headquarters_address = ?, seo_title = ?, seo_description = ?, seo_keywords = ?,
           adsense_enabled = ?, adsense_publisher_id = ?, ads_txt_content = ?,
-          hero_title = ?, hero_subtitle = ?, hero_cta_label = ?, updated_at = ?
+          hero_title = ?, hero_subtitle = ?, hero_cta_label = ?,
+          footer_text = ?, login_footer_text = ?, footer_links_json = ?, updated_at = ?
          WHERE id = 'default'`,
         [
           b.brandName !== undefined ? String(b.brandName).trim() : existing.brand_name,
           b.tagline !== undefined ? String(b.tagline).trim() : existing.tagline,
           domainVal || existing.domain,
+          websiteUrlVal,
           emailToSave,
           b.supportPhone !== undefined ? String(b.supportPhone).trim() : existing.support_phone,
           b.headquartersAddress !== undefined ? String(b.headquartersAddress).trim() : existing.headquarters_address,
@@ -1873,6 +1920,9 @@ export function buildInfrastructureRouter(): Router {
           b.heroTitle !== undefined ? String(b.heroTitle).trim() : existing.hero_title,
           b.heroSubtitle !== undefined ? String(b.heroSubtitle).trim() : existing.hero_subtitle,
           b.heroCtaLabel !== undefined ? String(b.heroCtaLabel).trim() : existing.hero_cta_label,
+          nextFooterText,
+          nextLoginFooterText,
+          JSON.stringify(nextFooterLinks),
           now,
         ]
       );

@@ -92,7 +92,6 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
   // Database & migration forms
   const [customNeonUrl, setCustomNeonUrl] = useState('');
   const [neonTestResult, setNeonTestResult] = useState<any>(null);
-  const [migrationReport, setMigrationReport] = useState<any>(null);
 
   // Storage forms
   const [storagePolicy, setStoragePolicy] = useState({ maxUploadMb: 25, signedUrlTtlSeconds: 300 });
@@ -385,6 +384,9 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
         const cleanPub = String(pubRes.siteConfig.adsensePublisherId || '').trim().replace(/^ca-/i, '');
         setSiteConfig({
           ...pubRes.siteConfig,
+          footerLinksDraft: Array.isArray(pubRes.siteConfig.footerLinks)
+            ? pubRes.siteConfig.footerLinks.map((l: any) => `${l.label} | ${l.url}`).join('\n')
+            : '',
           adsTxtContent:
             pubRes.siteConfig.adsTxtContent ||
             (cleanPub
@@ -486,26 +488,6 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
           ? `Neon PostgreSQL connection verified (${res.version || 'Connected'}) in ${res.latencyMs}ms.`
           : `Neon test failed: ${res.error}`,
       });
-    } catch (err: any) {
-      setBanner({ type: 'err', text: err.message });
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleMigrateToNeon = async () => {
-    setBusyAction('migrate_neon');
-    setBanner(null);
-    try {
-      const res = await apiClient.post('/infrastructure/database/migrate', {
-        targetNeonUrl: customNeonUrl.trim() || undefined,
-      });
-      setMigrationReport(res);
-      setBanner({
-        type: res.reconciled ? 'ok' : 'err',
-        text: `Migration run ${res.runId} finished: ${res.totalSqliteRows} source rows -> ${res.totalPgRows} Neon rows (Reconciled: ${res.reconciled ? 'YES' : 'DIFF DETECTED'}).`,
-      });
-      await loadAll();
     } catch (err: any) {
       setBanner({ type: 'err', text: err.message });
     } finally {
@@ -1096,8 +1078,27 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
     setBusyAction('save_cms_site');
     setBanner(null);
     try {
-      const res = await apiClient.put('/admin/cms/site', siteConfig);
-      if (res?.siteConfig) setSiteConfig(res.siteConfig);
+      const parsedLinks =
+        typeof siteConfig.footerLinksDraft === 'string'
+          ? siteConfig.footerLinksDraft
+              .split('\n')
+              .map((line: string) => {
+                const idx = line.indexOf('|');
+                if (idx === -1) return { label: line.trim(), url: '' };
+                return { label: line.slice(0, idx).trim(), url: line.slice(idx + 1).trim() };
+              })
+              .filter((l: { label: string; url: string }) => l.label && l.url)
+          : siteConfig.footerLinks;
+      const { footerLinksDraft: _unusedDraft, ...sitePayload } = siteConfig;
+      const res = await apiClient.put('/admin/cms/site', { ...sitePayload, footerLinks: parsedLinks });
+      if (res?.siteConfig) {
+        setSiteConfig({
+          ...res.siteConfig,
+          footerLinksDraft: Array.isArray(res.siteConfig.footerLinks)
+            ? res.siteConfig.footerLinks.map((l: any) => `${l.label} | ${l.url}`).join('\n')
+            : '',
+        });
+      }
       setBanner({ type: 'ok', text: 'Public site branding, live contact details, SEO meta & AdSense settings saved and published.' });
       await loadAll();
     } catch (err: any) {
@@ -1300,7 +1301,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                 <Database className="w-4 h-4 text-blue-600" />
               </div>
               <div className="text-sm font-bold text-slate-900">
-                {dbDiag.activeEngine === 'neon_postgres' ? 'Neon PostgreSQL' : 'SQLite Preview Store'}
+                Neon PostgreSQL
               </div>
               <div className="text-[11px] text-slate-500">
                 {dbDiag.neonConnected
@@ -1498,15 +1499,15 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 2: NEON DB & MIGRATION */}
+      {/* TAB 2: NEON POSTGRESQL DATABASE */}
       {/* ===================================================================== */}
       {tab === 'database' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-              <h2 className="text-sm font-bold text-slate-900">Neon PostgreSQL Connection & Live SQLite → Neon Migration</h2>
+              <h2 className="text-sm font-bold text-slate-900">Neon Serverless PostgreSQL Connection</h2>
               <p className="text-xs text-slate-600">
-                Test connectivity against your Neon PostgreSQL database or run an idempotent row-reconciled migration from the local SQLite store. Pre-migration backup snapshots are created automatically.
+                This platform operates exclusively on Neon PostgreSQL with Supabase Storage, Cloudinary media delivery, and SMTP email. Test live connectivity below against your server <span className="font-mono">DATABASE_URL</span> or a custom Neon connection string.
               </p>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1525,22 +1526,14 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                   type="button"
                   onClick={handleTestNeon}
                   disabled={busyAction === 'test_neon'}
-                  className="px-4 py-2 text-xs font-semibold bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
-                >
-                  {busyAction === 'test_neon' ? 'Testing...' : 'Test Neon Connection'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleMigrateToNeon}
-                  disabled={busyAction === 'migrate_neon'}
                   className="px-4 py-2 text-xs font-bold bg-blue-700 hover:bg-blue-800 text-white rounded-lg"
                 >
-                  {busyAction === 'migrate_neon' ? 'Migrating & Reconciling...' : 'Run Idempotent SQLite → Neon Migration'}
+                  {busyAction === 'test_neon' ? 'Testing...' : 'Test Neon Connection'}
                 </button>
               </div>
               {neonTestResult && (
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs">
-                  Status: <strong>{neonTestResult.ok ? 'Connected' : 'Failed'}</strong> · Latency: {neonTestResult.latencyMs}ms
+                  Status: <strong>{neonTestResult.ok || neonTestResult.connected ? 'Connected' : 'Failed'}</strong> · Latency: {neonTestResult.latencyMs}ms
                   {neonTestResult.error && <div className="text-rose-700 mt-1">{neonTestResult.error}</div>}
                 </div>
               )}
@@ -1559,57 +1552,8 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
             </div>
           </div>
 
-          {migrationReport && (
-            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900">Reconciliation Report · {migrationReport.runId}</h3>
-                <span className="text-xs font-mono text-slate-500">Backup: {migrationReport.backupFile}</span>
-              </div>
-              <div className="max-h-64 overflow-y-auto border border-slate-200 rounded-lg">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-50 border-b border-slate-200">
-                    <tr>
-                      <th className="py-2 px-3">Table</th>
-                      <th className="py-2 px-3 text-right">Source Rows</th>
-                      <th className="py-2 px-3 text-right">Neon Rows</th>
-                      <th className="py-2 px-3">Matched</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {(migrationReport.tables || []).map((t: any) => (
-                      <tr key={t.table}>
-                        <td className="py-1.5 px-3 font-mono">{t.table}</td>
-                        <td className="py-1.5 px-3 text-right tabular-nums">{t.sqliteCount}</td>
-                        <td className="py-1.5 px-3 text-right tabular-nums">{t.pgCount}</td>
-                        <td className="py-1.5 px-3">{t.matched ? 'Yes' : 'Diff'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {/* Migration & Backup History */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-              <h3 className="text-sm font-bold text-slate-900">Migration History</h3>
-              <div className="space-y-2 text-xs">
-                {(statusData?.migrationRuns || []).length === 0 && (
-                  <p className="text-slate-500">No SQLite → Neon migration runs recorded yet.</p>
-                )}
-                {(statusData?.migrationRuns || []).map((m: any) => (
-                  <div key={m.id} className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between">
-                    <div>
-                      <div className="font-semibold text-slate-900">{m.status.toUpperCase()} · {m.total_rows_migrated} rows</div>
-                      <div className="text-[11px] text-slate-500">{m.started_at} · by {m.executed_by}</div>
-                    </div>
-                    <span className="font-mono text-[11px] text-slate-600">{m.target_engine}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
+          {/* Cloud Backups */}
+          <div className="grid grid-cols-1 gap-6">
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
               <h3 className="text-sm font-bold text-slate-900">Verified Cloud Backups</h3>
               <div className="space-y-2 text-xs">
@@ -4255,9 +4199,49 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                     className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Website Link URL (Footer &ldquo;Website&rdquo; Link)</label>
+                  <input
+                    type="url"
+                    value={siteConfig.websiteUrl || ''}
+                    onChange={(e) => setSiteConfig({ ...siteConfig, websiteUrl: e.target.value })}
+                    placeholder={siteConfig.domain || 'https://krrglobal.online'}
+                    className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Public Website Footer Text / Copyright</label>
+                  <input
+                    type="text"
+                    value={siteConfig.footerText || ''}
+                    onChange={(e) => setSiteConfig({ ...siteConfig, footerText: e.target.value })}
+                    placeholder={`© ${new Date().getFullYear()} ${siteConfig.brandName || 'KRR Global'}. All rights reserved.`}
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Login &amp; Portal Footer Text</label>
+                  <input
+                    type="text"
+                    value={siteConfig.loginFooterText || ''}
+                    onChange={(e) => setSiteConfig({ ...siteConfig, loginFooterText: e.target.value })}
+                    placeholder="Shown at the bottom of the school sign-in portal (defaults to Public Website Footer Text if empty)"
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Custom Footer Links (one per line: Label | https://example.com)</label>
+                  <textarea
+                    rows={3}
+                    value={siteConfig.footerLinksDraft ?? ''}
+                    onChange={(e) => setSiteConfig({ ...siteConfig, footerLinksDraft: e.target.value })}
+                    placeholder={'Admissions | https://krrglobal.online\nPrivacy Policy | /privacy-policy'}
+                    className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
               </div>
               <p className="text-[11px] text-slate-500">
-                Note: Google AdSense scripts never load on login screens, password-reset screens, error pages, or authenticated school portals. When you save a <span className="font-mono">ca-pub-</span> ID above, <span className="font-mono">/ads.txt</span> automatically uses the required <span className="font-mono">pub-</span> format.
+                Note: Changes to Website URL, Public Footer, Login Footer, and Custom Footer Links apply immediately across the public website and all portal login screens. Google AdSense scripts never load on login screens, password-reset screens, error pages, or authenticated school portals; when you save a <span className="font-mono">ca-pub-</span> ID above, <span className="font-mono">/ads.txt</span> automatically uses the required <span className="font-mono">pub-</span> format.
               </p>
             </form>
           )}

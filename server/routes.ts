@@ -272,8 +272,8 @@ export async function getInstitutionalGovernance(schoolId?: string) {
     welcomeSubtitle:
       parsed.welcomeSubtitle ||
       'Please sign in with your verified institutional credentials to access your authorized academic dashboard.',
-    admissionContactEmail: parsed.admissionContactEmail || 'admissions@oakridge.edu',
-    admissionContactPhone: parsed.admissionContactPhone || '+237 670 349 880',
+    admissionContactEmail: parsed.admissionContactEmail || '',
+    admissionContactPhone: parsed.admissionContactPhone || '',
     emailTemplates: normalizeEmailTemplates(parsed.emailTemplates),
   };
 }
@@ -394,8 +394,24 @@ export function buildCoreRouter(): Router {
            FROM duty_posts WHERE school_id = ? ORDER BY sort_order ASC, name ASC`,
           [targetSchoolId]
         ),
-        dbQueryOne<any>(`SELECT brand_name, support_email, support_phone FROM public_site_config WHERE id = 'default'`),
+        dbQueryOne<any>(
+          `SELECT brand_name, domain, website_url, support_email, support_phone, footer_text, login_footer_text, footer_links_json
+           FROM public_site_config WHERE id = 'default'`
+        ),
       ]);
+
+      let parsedFooterLinks: Array<{ label: string; url: string }> = [];
+      try {
+        const rawLinks = JSON.parse(siteCfg?.footer_links_json || '[]');
+        if (Array.isArray(rawLinks)) {
+          parsedFooterLinks = rawLinks
+            .map((l: any) => ({ label: String(l?.label || '').trim(), url: String(l?.url || '').trim() }))
+            .filter((l) => l.label && /^(https?:\/\/|\/)/i.test(l.url))
+            .slice(0, 12);
+        }
+      } catch {
+        parsedFooterLinks = [];
+      }
 
       const formattedPortals = posts.map((p) => {
         const slug = p.route_slug || `/${p.code.replace(/_/g, '-')}`;
@@ -422,6 +438,11 @@ export function buildCoreRouter(): Router {
 
       res.json({
         brandName: siteCfg?.brand_name || 'KRR Global',
+        domain: siteCfg?.domain || 'https://krrglobal.online',
+        websiteUrl: siteCfg?.website_url || siteCfg?.domain || '',
+        footerText: siteCfg?.footer_text || '',
+        loginFooterText: siteCfg?.login_footer_text || siteCfg?.footer_text || '',
+        footerLinks: parsedFooterLinks,
         schoolId: targetSchoolId,
         schoolName: school?.name || 'KRR Global Academy',
         schoolShortName: school?.short_name || 'Academy',
@@ -878,7 +899,8 @@ export function buildCoreRouter(): Router {
         subscriptionState,
         mustChangePassword: safeUser.mustChangePassword,
       });
-    } catch (err) {
+    } catch (err: any) {
+      console.error('[LOGIN ERROR]', err?.stack || err?.message || err);
       next(err);
     }
   });

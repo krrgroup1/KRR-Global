@@ -1,11 +1,10 @@
-import { DatabaseSync } from 'node:sqlite';
 import { Pool, type PoolClient } from 'pg';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import * as pgSchema from '../src/db/schema.ts';
 import fs from 'fs';
 import path from 'path';
 
-export type DatabaseEngineType = 'neon_postgres' | 'sqlite_preview';
+export type DatabaseEngineType = 'neon_postgres';
 
 export interface DbExecutor {
   queryAll<T = any>(sql: string, params?: any[]): Promise<T[]>;
@@ -19,17 +18,16 @@ const BASE_WRITABLE_DIR =
     ? path.join('/tmp', 'krr-global')
     : process.cwd();
 
-const DATA_DIR = path.join(BASE_WRITABLE_DIR, 'data');
 const UPLOAD_ROOT = path.join(BASE_WRITABLE_DIR, 'uploads');
 const BACKUP_ROOT = path.join(BASE_WRITABLE_DIR, 'backups');
 
-for (const dir of [DATA_DIR, UPLOAD_ROOT, BACKUP_ROOT]) {
+for (const dir of [UPLOAD_ROOT, BACKUP_ROOT]) {
   try {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
   } catch {
-    // Read-only filesystem guard for serverless runtimes (cloud storage + Neon PostgreSQL used instead)
+    // Read-only filesystem guard for serverless runtimes (Supabase/Cloudinary + Neon PostgreSQL used instead)
   }
 }
 
@@ -41,26 +39,18 @@ export function getBackupRoot(): string {
   return BACKUP_ROOT;
 }
 
-export function getDataDir(): string {
-  return DATA_DIR;
-}
-
 export function isPostgresUrl(url?: string): boolean {
   if (!url) return false;
   const trimmed = url.trim().toLowerCase();
   return trimmed.startsWith('postgres://') || trimmed.startsWith('postgresql://');
 }
 
-export function getDefaultSqlitePath(): string {
-  const raw = process.env.SQLITE_BACKUP_PATH || process.env.DATABASE_URL || '';
-  if (raw && !isPostgresUrl(raw)) {
-    return path.resolve(process.cwd(), raw.replace(/^file:/, ''));
-  }
-  return path.join(DATA_DIR, 'krr_smis.db');
+export function isDatabaseConfigured(): boolean {
+  return isPostgresUrl(process.env.DATABASE_URL?.trim());
 }
 
 /**
- * Converts SQLite-style `?` parameter placeholders to PostgreSQL `$1, $2, ...`
+ * Converts `?` parameter placeholders to PostgreSQL `$1, $2, ...`
  * safely skipping `?` characters inside single-quoted SQL literals.
  */
 export function toPostgresPlaceholders(sql: string): string {
@@ -88,7 +78,7 @@ export function toPostgresPlaceholders(sql: string): string {
 
 function buildPgPool(connString: string): Pool {
   const lower = connString.toLowerCase();
-  const isServerless = process.env.VERCEL === '1';
+  const isServerless = process.env.VERCEL === '1' || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME) || Boolean(process.env.NETLIFY);
   const useSsl =
     lower.includes('sslmode=require') ||
     lower.includes('neon.tech') ||
@@ -112,69 +102,56 @@ function buildPgPool(connString: string): Pool {
   return pool;
 }
 
-let activeEngine: DatabaseEngineType | null = null;
 let pgPool: Pool | null = null;
 let drizzleInstance: NodePgDatabase<typeof pgSchema> | null = null;
-let sqliteInstance: DatabaseSync | null = null;
 let initPromise: Promise<void> | null = null;
+let dbInitialized = false;
 let lastDbError: string | null = null;
 
 export function getActiveEngine(): DatabaseEngineType {
-  if (activeEngine) return activeEngine;
-  const dbUrl = process.env.DATABASE_URL?.trim() || '';
-  if (isPostgresUrl(dbUrl)) {
-    activeEngine = 'neon_postgres';
-    return activeEngine;
-  }
-  const isProd = process.env.NODE_ENV === 'production';
-  const strictNeon = process.env.REQUIRE_NEON === 'true';
-  const allowPreviewSqlite = process.env.ALLOW_SQLITE_PREVIEW === 'true';
-  if ((isProd || strictNeon) && !allowPreviewSqlite) {
-    throw new Error(
-      'PRODUCTION DATABASE ERROR: DATABASE_URL must be configured as a Neon PostgreSQL connection string (postgresql://...). Silent SQLite fallback is disabled in production.'
-    );
-  }
-  activeEngine = 'sqlite_preview';
-  return activeEngine;
+  return 'neon_postgres';
+}
+
+export function isDatabaseInitialized(): boolean {
+  return dbInitialized && pgPool !== null;
+}
+
+export function getLastDatabaseError(): string | null {
+  return lastDbError;
 }
 
 export async function initializeDatabase(): Promise<void> {
+  if (dbInitialized && pgPool) return;
   if (initPromise) return initPromise;
   initPromise = (async () => {
-    const engine = getActiveEngine();
-    if (engine === 'neon_postgres') {
-      try {
-        const dbUrl = process.env.DATABASE_URL!.trim();
-        pgPool = buildPgPool(dbUrl);
-        drizzleInstance = drizzle(pgPool, { schema: pgSchema });
-        await pgPool.query('SELECT 1');
-        await initializeSchemaOnExecutor(createPgExecutor(pgPool), 'neon_postgres');
-        lastDbError = null;
-      } catch (err: any) {
-        lastDbError = err?.message || 'Failed to connect to Neon PostgreSQL';
-        const deadPool = pgPool;
-        pgPool = null;
-        drizzleInstance = null;
-        activeEngine = null;
-        initPromise = null;
-        if (deadPool) deadPool.end().catch(() => {});
-        throw err;
-      }
-    } else {
-      try {
-        const sqlitePath = getDefaultSqlitePath();
-        sqliteInstance = new DatabaseSync(sqlitePath);
-        sqliteInstance.exec('PRAGMA journal_mode = WAL;');
-        sqliteInstance.exec('PRAGMA foreign_keys = ON;');
-        await initializeSchemaOnExecutor(createSqliteExecutor(sqliteInstance), 'sqlite_preview');
-        lastDbError = null;
-      } catch (err: any) {
-        lastDbError = err?.message || 'Failed to initialize SQLite preview database';
-        sqliteInstance = null;
-        activeEngine = null;
-        initPromise = null;
-        throw err;
-      }
+    const dbUrl = process.env.DATABASE_URL?.trim() || '';
+    if (!isPostgresUrl(dbUrl)) {
+      const msg =
+        'DATABASE_URL must be configured as a Neon PostgreSQL connection string (postgresql://...).';
+      lastDbError = msg;
+      initPromise = null;
+      const err: any = new Error(msg);
+      err.status = 503;
+      err.code = 'DATABASE_URL_REQUIRED';
+      throw err;
+    }
+
+    try {
+      pgPool = buildPgPool(dbUrl);
+      drizzleInstance = drizzle(pgPool, { schema: pgSchema });
+      await pgPool.query('SELECT 1');
+      await initializeSchemaOnExecutor(createPgExecutor(pgPool));
+      dbInitialized = true;
+      lastDbError = null;
+    } catch (err: any) {
+      lastDbError = err?.message || 'Failed to connect to Neon PostgreSQL';
+      const deadPool = pgPool;
+      pgPool = null;
+      drizzleInstance = null;
+      dbInitialized = false;
+      initPromise = null;
+      if (deadPool) deadPool.end().catch(() => {});
+      throw err;
     }
   })();
   return initPromise;
@@ -186,10 +163,6 @@ export function getDrizzle(): NodePgDatabase<typeof pgSchema> | null {
 
 export function getPgPool(): Pool | null {
   return pgPool;
-}
-
-export function getSqliteInstance(): DatabaseSync | null {
-  return sqliteInstance;
 }
 
 function createPgExecutor(runner: Pool | PoolClient): DbExecutor {
@@ -212,34 +185,16 @@ function createPgExecutor(runner: Pool | PoolClient): DbExecutor {
   };
 }
 
-function createSqliteExecutor(db: DatabaseSync): DbExecutor {
-  return {
-    async queryAll<T = any>(sql: string, params: any[] = []): Promise<T[]> {
-      return db.prepare(sql).all(...params) as T[];
-    },
-    async queryOne<T = any>(sql: string, params: any[] = []): Promise<T | undefined> {
-      return db.prepare(sql).get(...params) as T | undefined;
-    },
-    async execute(sql: string, params: any[] = []): Promise<{ changes: number }> {
-      const info = db.prepare(sql).run(...params);
-      return { changes: Number(info.changes || 0) };
-    },
-    async execRaw(sql: string): Promise<void> {
-      db.exec(sql);
-    },
-  };
-}
-
 export function getDbExecutor(): DbExecutor {
-  const engine = getActiveEngine();
-  if (engine === 'neon_postgres') {
-    if (!pgPool) throw new Error('Neon PostgreSQL pool not initialized. Call initializeDatabase() first.');
-    return createPgExecutor(pgPool);
+  if (!pgPool) {
+    const err: any = new Error(
+      lastDbError || 'Neon PostgreSQL pool not initialized. Configure DATABASE_URL and retry.'
+    );
+    err.status = 503;
+    err.code = isDatabaseConfigured() ? 'DATABASE_UNAVAILABLE' : 'DATABASE_URL_REQUIRED';
+    throw err;
   }
-  if (!sqliteInstance) {
-    throw new Error('SQLite preview store not initialized. Call initializeDatabase() first.');
-  }
-  return createSqliteExecutor(sqliteInstance);
+  return createPgExecutor(pgPool);
 }
 
 export async function dbQueryAll<T = any>(sql: string, params: any[] = []): Promise<T[]> {
@@ -255,32 +210,25 @@ export async function dbExecute(sql: string, params: any[] = []): Promise<{ chan
 }
 
 export async function runInTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Promise<T> {
-  const engine = getActiveEngine();
-  if (engine === 'neon_postgres') {
-    if (!pgPool) throw new Error('Neon PostgreSQL pool not initialized.');
-    const client = await pgPool.connect();
-    try {
-      await client.query('BEGIN');
-      const result = await fn(createPgExecutor(client));
-      await client.query('COMMIT');
-      return result;
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
-  } else {
-    if (!sqliteInstance) throw new Error('SQLite preview store not initialized.');
-    sqliteInstance.exec('BEGIN IMMEDIATE;');
-    try {
-      const result = await fn(createSqliteExecutor(sqliteInstance));
-      sqliteInstance.exec('COMMIT;');
-      return result;
-    } catch (err) {
-      sqliteInstance.exec('ROLLBACK;');
-      throw err;
-    }
+  if (!pgPool) {
+    const err: any = new Error(
+      lastDbError || 'Neon PostgreSQL pool not initialized. Configure DATABASE_URL and retry.'
+    );
+    err.status = 503;
+    err.code = isDatabaseConfigured() ? 'DATABASE_UNAVAILABLE' : 'DATABASE_URL_REQUIRED';
+    throw err;
+  }
+  const client = await pgPool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await fn(createPgExecutor(client));
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
   }
 }
 
@@ -345,17 +293,15 @@ export async function getDatabaseDiagnostics(): Promise<{
   strictProductionMode: boolean;
   postgresVersion: string | null;
   poolStats: { totalCount: number; idleCount: number; waitingCount: number } | null;
-  sqliteSourceExists: boolean;
   lastError: string | null;
 }> {
-  const engine = getActiveEngine();
   const dbUrl = process.env.DATABASE_URL?.trim() || '';
   const neonConfigured = isPostgresUrl(dbUrl);
   let neonConnected = false;
   let postgresVersion: string | null = null;
   let poolStats: { totalCount: number; idleCount: number; waitingCount: number } | null = null;
 
-  if (engine === 'neon_postgres' && pgPool) {
+  if (pgPool) {
     try {
       const r = await pgPool.query('SELECT version() as ver');
       neonConnected = true;
@@ -371,13 +317,12 @@ export async function getDatabaseDiagnostics(): Promise<{
   }
 
   return {
-    activeEngine: engine,
+    activeEngine: 'neon_postgres',
     neonConfigured,
     neonConnected,
-    strictProductionMode: process.env.NODE_ENV === 'production' || process.env.REQUIRE_NEON === 'true',
+    strictProductionMode: true,
     postgresVersion,
     poolStats,
-    sqliteSourceExists: fs.existsSync(getDefaultSqlitePath()),
     lastError: lastDbError,
   };
 }
@@ -508,11 +453,10 @@ export async function getTableCounts(): Promise<Record<string, number>> {
   return counts;
 }
 
-export const CORE_SCHEMA_VERSION = '2026-12-22-v2';
+export const CORE_SCHEMA_VERSION = '2026-12-22-v4';
 
 export async function initializeSchemaOnExecutor(
-  exec: DbExecutor,
-  engine: DatabaseEngineType
+  exec: DbExecutor
 ): Promise<void> {
   // Fast-path: 1 single query check avoids 120+ DDL/ALTER round-trips on every serverless cold start
   try {
@@ -526,7 +470,7 @@ export async function initializeSchemaOnExecutor(
     // Table does not exist yet — proceed with full schema initialization
   }
 
-  const numType = engine === 'neon_postgres' ? 'DOUBLE PRECISION' : 'REAL';
+  const numType = 'DOUBLE PRECISION';
   const ddl = `
     CREATE TABLE IF NOT EXISTS _krr_schema_meta (
       id TEXT PRIMARY KEY,
@@ -1534,6 +1478,10 @@ export async function initializeSchemaOnExecutor(
       hero_title TEXT NOT NULL,
       hero_subtitle TEXT NOT NULL,
       hero_cta_label TEXT NOT NULL DEFAULT 'Subscribe School',
+      website_url TEXT DEFAULT '',
+      footer_text TEXT DEFAULT '',
+      login_footer_text TEXT DEFAULT '',
+      footer_links_json TEXT DEFAULT '[]',
       updated_at TEXT NOT NULL
     );
 
@@ -2419,207 +2367,213 @@ export async function initializeSchemaOnExecutor(
   `;
 
   await exec.execRaw(ddl);
-  await runSafeColumnMigrations(exec, engine);
+  await runSafeColumnMigrations(exec);
 }
 
-async function runSafeColumnMigrations(exec: DbExecutor, engine: DatabaseEngineType): Promise<void> {
+async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
   const numPg = 'DOUBLE PRECISION';
-  const numSqlite = 'REAL';
 
-  const paymentNewCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'approval_status', pgDef: "TEXT NOT NULL DEFAULT 'approved'", sqliteDef: "TEXT NOT NULL DEFAULT 'approved'" },
-    { name: 'provider_status', pgDef: "TEXT NOT NULL DEFAULT 'confirmed'", sqliteDef: "TEXT NOT NULL DEFAULT 'confirmed'" },
-    { name: 'provider_tx_id', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'verification_code', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'duplicate_print_count', pgDef: 'INTEGER NOT NULL DEFAULT 0', sqliteDef: 'INTEGER NOT NULL DEFAULT 0' },
-    { name: 'rejection_reason', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'bursar_signatory_name', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'bursar_signatory_title', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'bursar_signature_data_url', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'fee_category_label', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'previous_balance', pgDef: `${numPg} DEFAULT 0`, sqliteDef: `${numSqlite} DEFAULT 0` },
-    { name: 'remaining_balance', pgDef: `${numPg} DEFAULT 0`, sqliteDef: `${numSqlite} DEFAULT 0` },
-    { name: 'receipt_template_snapshot_json', pgDef: "TEXT DEFAULT '{}'", sqliteDef: "TEXT DEFAULT '{}'" },
-    { name: 'approved_at', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'submitted_by_user_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
+  const paymentNewCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'approval_status', pgDef: "TEXT NOT NULL DEFAULT 'approved'" },
+    { name: 'provider_status', pgDef: "TEXT NOT NULL DEFAULT 'confirmed'" },
+    { name: 'provider_tx_id', pgDef: "TEXT DEFAULT ''" },
+    { name: 'verification_code', pgDef: "TEXT DEFAULT ''" },
+    { name: 'duplicate_print_count', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
+    { name: 'rejection_reason', pgDef: "TEXT DEFAULT ''" },
+    { name: 'bursar_signatory_name', pgDef: "TEXT DEFAULT ''" },
+    { name: 'bursar_signatory_title', pgDef: "TEXT DEFAULT ''" },
+    { name: 'bursar_signature_data_url', pgDef: "TEXT DEFAULT ''" },
+    { name: 'fee_category_label', pgDef: "TEXT DEFAULT ''" },
+    { name: 'previous_balance', pgDef: `${numPg} DEFAULT 0` },
+    { name: 'remaining_balance', pgDef: `${numPg} DEFAULT 0` },
+    { name: 'receipt_template_snapshot_json', pgDef: "TEXT DEFAULT '{}'" },
+    { name: 'approved_at', pgDef: 'TEXT' },
+    { name: 'submitted_by_user_id', pgDef: 'TEXT' },
   ];
 
-  const saasPlanCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'quarterly_price', pgDef: 'DOUBLE PRECISION NOT NULL DEFAULT 0', sqliteDef: 'REAL NOT NULL DEFAULT 0' },
-    { name: 'trial_days', pgDef: 'INTEGER NOT NULL DEFAULT 14', sqliteDef: 'INTEGER NOT NULL DEFAULT 14' },
+  const saasPlanCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'quarterly_price', pgDef: 'DOUBLE PRECISION NOT NULL DEFAULT 0' },
+    { name: 'trial_days', pgDef: 'INTEGER NOT NULL DEFAULT 14' },
   ];
 
-  const saasSubCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'custom_duration_days', pgDef: 'INTEGER', sqliteDef: 'INTEGER' },
-    { name: 'invoice_number', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'receipt_number', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'verification_code', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
+  const saasSubCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'custom_duration_days', pgDef: 'INTEGER' },
+    { name: 'invoice_number', pgDef: "TEXT DEFAULT ''" },
+    { name: 'receipt_number', pgDef: "TEXT DEFAULT ''" },
+    { name: 'verification_code', pgDef: "TEXT DEFAULT ''" },
   ];
 
-  const academicYearCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'is_closed', pgDef: 'INTEGER NOT NULL DEFAULT 0', sqliteDef: 'INTEGER NOT NULL DEFAULT 0' },
-    { name: 'closed_at', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'archived_at', pgDef: 'TEXT', sqliteDef: 'TEXT' },
+  const academicYearCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'is_closed', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
+    { name: 'closed_at', pgDef: 'TEXT' },
+    { name: 'archived_at', pgDef: 'TEXT' },
   ];
 
-  const classLevelCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'education_system_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'education_type_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'programme_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'section_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'subsection_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'trade_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'promotion_rule_json', pgDef: "TEXT DEFAULT '{}'", sqliteDef: "TEXT DEFAULT '{}'" },
-    { name: 'is_archived', pgDef: 'INTEGER NOT NULL DEFAULT 0', sqliteDef: 'INTEGER NOT NULL DEFAULT 0' },
+  const classLevelCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'education_system_id', pgDef: 'TEXT' },
+    { name: 'education_type_id', pgDef: 'TEXT' },
+    { name: 'programme_id', pgDef: 'TEXT' },
+    { name: 'section_id', pgDef: 'TEXT' },
+    { name: 'subsection_id', pgDef: 'TEXT' },
+    { name: 'trade_id', pgDef: 'TEXT' },
+    { name: 'promotion_rule_json', pgDef: "TEXT DEFAULT '{}'" },
+    { name: 'is_archived', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
   ];
 
-  const classSectionCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'max_enrollment', pgDef: 'INTEGER NOT NULL DEFAULT 45', sqliteDef: 'INTEGER NOT NULL DEFAULT 45' },
-    { name: 'education_system_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'education_type_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'programme_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'section_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'subsection_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'trade_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
+  const classSectionCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'max_enrollment', pgDef: 'INTEGER NOT NULL DEFAULT 45' },
+    { name: 'education_system_id', pgDef: 'TEXT' },
+    { name: 'education_type_id', pgDef: 'TEXT' },
+    { name: 'programme_id', pgDef: 'TEXT' },
+    { name: 'section_id', pgDef: 'TEXT' },
+    { name: 'subsection_id', pgDef: 'TEXT' },
+    { name: 'trade_id', pgDef: 'TEXT' },
   ];
 
-  const subjectCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'education_system_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'education_type_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'language', pgDef: "TEXT NOT NULL DEFAULT 'en'", sqliteDef: "TEXT NOT NULL DEFAULT 'en'" },
-    { name: 'theory_practical_type', pgDef: "TEXT NOT NULL DEFAULT 'theory'", sqliteDef: "TEXT NOT NULL DEFAULT 'theory'" },
-    { name: 'weekly_hours', pgDef: numPg, sqliteDef: numSqlite },
-    { name: 'total_hours', pgDef: numPg, sqliteDef: numSqlite },
-    { name: 'course_duration', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'is_archived', pgDef: 'INTEGER NOT NULL DEFAULT 0', sqliteDef: 'INTEGER NOT NULL DEFAULT 0' },
+  const subjectCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'education_system_id', pgDef: 'TEXT' },
+    { name: 'education_type_id', pgDef: 'TEXT' },
+    { name: 'language', pgDef: "TEXT NOT NULL DEFAULT 'en'" },
+    { name: 'theory_practical_type', pgDef: "TEXT NOT NULL DEFAULT 'theory'" },
+    { name: 'weekly_hours', pgDef: numPg },
+    { name: 'total_hours', pgDef: numPg },
+    { name: 'course_duration', pgDef: "TEXT DEFAULT ''" },
+    { name: 'is_archived', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
   ];
 
-  const schoolCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'country', pgDef: "TEXT NOT NULL DEFAULT 'CM'", sqliteDef: "TEXT NOT NULL DEFAULT 'CM'" },
-    { name: 'region', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'division', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'ministry_labels_json', pgDef: "TEXT NOT NULL DEFAULT '{}'", sqliteDef: "TEXT NOT NULL DEFAULT '{}'" },
-    { name: 'default_language', pgDef: "TEXT NOT NULL DEFAULT 'en'", sqliteDef: "TEXT NOT NULL DEFAULT 'en'" },
-    { name: 'allowed_languages_json', pgDef: "TEXT NOT NULL DEFAULT '[\"en\",\"fr\"]'", sqliteDef: "TEXT NOT NULL DEFAULT '[\"en\",\"fr\"]'" },
-    { name: 'report_card_language_mode', pgDef: "TEXT NOT NULL DEFAULT 'bilingual'", sqliteDef: "TEXT NOT NULL DEFAULT 'bilingual'" },
-    { name: 'default_currency', pgDef: "TEXT NOT NULL DEFAULT 'XAF'", sqliteDef: "TEXT NOT NULL DEFAULT 'XAF'" },
-    { name: 'currency_display_format', pgDef: "TEXT NOT NULL DEFAULT 'FCFA'", sqliteDef: "TEXT NOT NULL DEFAULT 'FCFA'" },
-    { name: 'allowed_currencies_json', pgDef: "TEXT NOT NULL DEFAULT '[\"XAF\",\"USD\",\"EUR\"]'", sqliteDef: "TEXT NOT NULL DEFAULT '[\"XAF\",\"USD\",\"EUR\"]'" },
-    { name: 'multi_currency_enabled', pgDef: 'INTEGER NOT NULL DEFAULT 0', sqliteDef: 'INTEGER NOT NULL DEFAULT 0' },
-    { name: 'decimal_precision', pgDef: 'INTEGER NOT NULL DEFAULT 0', sqliteDef: 'INTEGER NOT NULL DEFAULT 0' },
-    { name: 'locale', pgDef: "TEXT NOT NULL DEFAULT 'fr-CM'", sqliteDef: "TEXT NOT NULL DEFAULT 'fr-CM'" },
-    { name: 'is_initialized', pgDef: 'INTEGER NOT NULL DEFAULT 1', sqliteDef: 'INTEGER NOT NULL DEFAULT 1' },
+  const schoolCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'country', pgDef: "TEXT NOT NULL DEFAULT 'CM'" },
+    { name: 'region', pgDef: "TEXT DEFAULT ''" },
+    { name: 'division', pgDef: "TEXT DEFAULT ''" },
+    { name: 'ministry_labels_json', pgDef: "TEXT NOT NULL DEFAULT '{}'" },
+    { name: 'default_language', pgDef: "TEXT NOT NULL DEFAULT 'en'" },
+    { name: 'allowed_languages_json', pgDef: "TEXT NOT NULL DEFAULT '[\"en\",\"fr\"]'" },
+    { name: 'report_card_language_mode', pgDef: "TEXT NOT NULL DEFAULT 'bilingual'" },
+    { name: 'default_currency', pgDef: "TEXT NOT NULL DEFAULT 'XAF'" },
+    { name: 'currency_display_format', pgDef: "TEXT NOT NULL DEFAULT 'FCFA'" },
+    { name: 'allowed_currencies_json', pgDef: "TEXT NOT NULL DEFAULT '[\"XAF\",\"USD\",\"EUR\"]'" },
+    { name: 'multi_currency_enabled', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
+    { name: 'decimal_precision', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
+    { name: 'locale', pgDef: "TEXT NOT NULL DEFAULT 'fr-CM'" },
+    { name: 'is_initialized', pgDef: 'INTEGER NOT NULL DEFAULT 1' },
   ];
 
-  const dutyPostCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'route_slug', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'is_portal_enabled', pgDef: 'INTEGER NOT NULL DEFAULT 1', sqliteDef: 'INTEGER NOT NULL DEFAULT 1' },
-    { name: 'allow_direct_login', pgDef: 'INTEGER NOT NULL DEFAULT 1', sqliteDef: 'INTEGER NOT NULL DEFAULT 1' },
-    { name: 'branding_override_json', pgDef: "TEXT NOT NULL DEFAULT '{}'", sqliteDef: "TEXT NOT NULL DEFAULT '{}'" },
-    { name: 'sort_order', pgDef: 'INTEGER NOT NULL DEFAULT 10', sqliteDef: 'INTEGER NOT NULL DEFAULT 10' },
+  const dutyPostCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'route_slug', pgDef: "TEXT DEFAULT ''" },
+    { name: 'is_portal_enabled', pgDef: 'INTEGER NOT NULL DEFAULT 1' },
+    { name: 'allow_direct_login', pgDef: 'INTEGER NOT NULL DEFAULT 1' },
+    { name: 'branding_override_json', pgDef: "TEXT NOT NULL DEFAULT '{}'" },
+    { name: 'sort_order', pgDef: 'INTEGER NOT NULL DEFAULT 10' },
   ];
 
-  const platformSuperAdminCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'email_verified', pgDef: 'INTEGER NOT NULL DEFAULT 1', sqliteDef: 'INTEGER NOT NULL DEFAULT 1' },
-    { name: 'is_initialized', pgDef: 'INTEGER NOT NULL DEFAULT 1', sqliteDef: 'INTEGER NOT NULL DEFAULT 1' },
-    { name: 'activated_at', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'last_login_at', pgDef: 'TEXT', sqliteDef: 'TEXT' },
+  const platformSuperAdminCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'email_verified', pgDef: 'INTEGER NOT NULL DEFAULT 1' },
+    { name: 'is_initialized', pgDef: 'INTEGER NOT NULL DEFAULT 1' },
+    { name: 'activated_at', pgDef: 'TEXT' },
+    { name: 'last_login_at', pgDef: 'TEXT' },
   ];
 
-  const resetTokenCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'purpose', pgDef: "TEXT NOT NULL DEFAULT 'password_reset'", sqliteDef: "TEXT NOT NULL DEFAULT 'password_reset'" },
-    { name: 'metadata_json', pgDef: "TEXT NOT NULL DEFAULT '{}'", sqliteDef: "TEXT NOT NULL DEFAULT '{}'" },
+  const resetTokenCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'purpose', pgDef: "TEXT NOT NULL DEFAULT 'password_reset'" },
+    { name: 'metadata_json', pgDef: "TEXT NOT NULL DEFAULT '{}'" },
   ];
 
-  const studentCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'place_of_birth', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'is_repeater', pgDef: 'INTEGER NOT NULL DEFAULT 0', sqliteDef: 'INTEGER NOT NULL DEFAULT 0' },
-    { name: 'unique_identifier', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'preferred_report_language', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'education_system_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'education_type_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'programme_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'section_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'subsection_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'trade_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'student_category', pgDef: "TEXT NOT NULL DEFAULT 'standard'", sqliteDef: "TEXT NOT NULL DEFAULT 'standard'" },
+  const studentCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'place_of_birth', pgDef: "TEXT DEFAULT ''" },
+    { name: 'is_repeater', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
+    { name: 'unique_identifier', pgDef: "TEXT DEFAULT ''" },
+    { name: 'preferred_report_language', pgDef: "TEXT DEFAULT ''" },
+    { name: 'education_system_id', pgDef: 'TEXT' },
+    { name: 'education_type_id', pgDef: 'TEXT' },
+    { name: 'programme_id', pgDef: 'TEXT' },
+    { name: 'section_id', pgDef: 'TEXT' },
+    { name: 'subsection_id', pgDef: 'TEXT' },
+    { name: 'trade_id', pgDef: 'TEXT' },
+    { name: 'student_category', pgDef: "TEXT NOT NULL DEFAULT 'standard'" },
   ];
 
-  const studentResultCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'max_score', pgDef: `${numPg} NOT NULL DEFAULT 100`, sqliteDef: `${numSqlite} NOT NULL DEFAULT 100` },
-    { name: 'competency_remark', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'manual_grade_override', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'override_reason', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'override_by', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'override_at', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'education_system_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'programme_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'trade_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'allocation_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'theory_score', pgDef: numPg, sqliteDef: numSqlite },
-    { name: 'practical_score', pgDef: numPg, sqliteDef: numSqlite },
-    { name: 'workshop_score', pgDef: numPg, sqliteDef: numSqlite },
-    { name: 'project_score', pgDef: numPg, sqliteDef: numSqlite },
-    { name: 'oral_score', pgDef: numPg, sqliteDef: numSqlite },
+  const studentResultCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'max_score', pgDef: `${numPg} NOT NULL DEFAULT 100` },
+    { name: 'competency_remark', pgDef: "TEXT DEFAULT ''" },
+    { name: 'manual_grade_override', pgDef: "TEXT DEFAULT ''" },
+    { name: 'override_reason', pgDef: "TEXT DEFAULT ''" },
+    { name: 'override_by', pgDef: "TEXT DEFAULT ''" },
+    { name: 'override_at', pgDef: 'TEXT' },
+    { name: 'education_system_id', pgDef: 'TEXT' },
+    { name: 'programme_id', pgDef: 'TEXT' },
+    { name: 'trade_id', pgDef: 'TEXT' },
+    { name: 'allocation_id', pgDef: 'TEXT' },
+    { name: 'theory_score', pgDef: numPg },
+    { name: 'practical_score', pgDef: numPg },
+    { name: 'workshop_score', pgDef: numPg },
+    { name: 'project_score', pgDef: numPg },
+    { name: 'oral_score', pgDef: numPg },
   ];
 
-  const reportTemplateCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'cover_config_json', pgDef: "TEXT NOT NULL DEFAULT '{}'", sqliteDef: "TEXT NOT NULL DEFAULT '{}'" },
-    { name: 'back_cover_config_json', pgDef: "TEXT NOT NULL DEFAULT '{}'", sqliteDef: "TEXT NOT NULL DEFAULT '{}'" },
-    { name: 'page_order_json', pgDef: "TEXT NOT NULL DEFAULT '[\"front_cover\",\"academic_evaluation\",\"grading_reference\",\"teacher_comments_bank\",\"conduct_and_signatures\",\"back_cover\"]'", sqliteDef: "TEXT NOT NULL DEFAULT '[\"front_cover\",\"academic_evaluation\",\"grading_reference\",\"teacher_comments_bank\",\"conduct_and_signatures\",\"back_cover\"]'" },
-    { name: 'included_pages_json', pgDef: "TEXT NOT NULL DEFAULT '[\"front_cover\",\"academic_evaluation\",\"grading_reference\",\"teacher_comments_bank\",\"conduct_and_signatures\",\"back_cover\"]'", sqliteDef: "TEXT NOT NULL DEFAULT '[\"front_cover\",\"academic_evaluation\",\"grading_reference\",\"teacher_comments_bank\",\"conduct_and_signatures\",\"back_cover\"]'" },
-    { name: 'language_mode', pgDef: "TEXT NOT NULL DEFAULT 'bilingual'", sqliteDef: "TEXT NOT NULL DEFAULT 'bilingual'" },
-    { name: 'max_mark_scale', pgDef: `${numPg} NOT NULL DEFAULT 20`, sqliteDef: `${numSqlite} NOT NULL DEFAULT 20` },
-    { name: 'rounding_precision', pgDef: 'INTEGER NOT NULL DEFAULT 2', sqliteDef: 'INTEGER NOT NULL DEFAULT 2' },
+  const reportTemplateCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'cover_config_json', pgDef: "TEXT NOT NULL DEFAULT '{}'" },
+    { name: 'back_cover_config_json', pgDef: "TEXT NOT NULL DEFAULT '{}'" },
+    { name: 'page_order_json', pgDef: "TEXT NOT NULL DEFAULT '[\"front_cover\",\"academic_evaluation\",\"grading_reference\",\"teacher_comments_bank\",\"conduct_and_signatures\",\"back_cover\"]'" },
+    { name: 'included_pages_json', pgDef: "TEXT NOT NULL DEFAULT '[\"front_cover\",\"academic_evaluation\",\"grading_reference\",\"teacher_comments_bank\",\"conduct_and_signatures\",\"back_cover\"]'" },
+    { name: 'language_mode', pgDef: "TEXT NOT NULL DEFAULT 'bilingual'" },
+    { name: 'max_mark_scale', pgDef: `${numPg} NOT NULL DEFAULT 20` },
+    { name: 'rounding_precision', pgDef: 'INTEGER NOT NULL DEFAULT 2' },
   ];
 
-  const issuedReportCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'language', pgDef: "TEXT NOT NULL DEFAULT 'bilingual'", sqliteDef: "TEXT NOT NULL DEFAULT 'bilingual'" },
-    { name: 'grading_scale_snapshot_json', pgDef: "TEXT NOT NULL DEFAULT '{}'", sqliteDef: "TEXT NOT NULL DEFAULT '{}'" },
-    { name: 'competency_remarks_snapshot_json', pgDef: "TEXT NOT NULL DEFAULT '[]'", sqliteDef: "TEXT NOT NULL DEFAULT '[]'" },
-    { name: 'comment_bank_snapshot_json', pgDef: "TEXT NOT NULL DEFAULT '{}'", sqliteDef: "TEXT NOT NULL DEFAULT '{}'" },
-    { name: 'conduct_evaluations_json', pgDef: "TEXT NOT NULL DEFAULT '[]'", sqliteDef: "TEXT NOT NULL DEFAULT '[]'" },
-    { name: 'selected_comment_ids_json', pgDef: "TEXT NOT NULL DEFAULT '[]'", sqliteDef: "TEXT NOT NULL DEFAULT '[]'" },
-    { name: 'currency_snapshot_json', pgDef: "TEXT NOT NULL DEFAULT '{}'", sqliteDef: "TEXT NOT NULL DEFAULT '{}'" },
-    { name: 'assets_snapshot_json', pgDef: "TEXT NOT NULL DEFAULT '{}'", sqliteDef: "TEXT NOT NULL DEFAULT '{}'" },
-    { name: 'pdf_file_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'parent_version_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'amendment_reason', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'is_superseded', pgDef: 'INTEGER NOT NULL DEFAULT 0', sqliteDef: 'INTEGER NOT NULL DEFAULT 0' },
-    { name: 'docx_file_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
+  const issuedReportCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'language', pgDef: "TEXT NOT NULL DEFAULT 'bilingual'" },
+    { name: 'grading_scale_snapshot_json', pgDef: "TEXT NOT NULL DEFAULT '{}'" },
+    { name: 'competency_remarks_snapshot_json', pgDef: "TEXT NOT NULL DEFAULT '[]'" },
+    { name: 'comment_bank_snapshot_json', pgDef: "TEXT NOT NULL DEFAULT '{}'" },
+    { name: 'conduct_evaluations_json', pgDef: "TEXT NOT NULL DEFAULT '[]'" },
+    { name: 'selected_comment_ids_json', pgDef: "TEXT NOT NULL DEFAULT '[]'" },
+    { name: 'currency_snapshot_json', pgDef: "TEXT NOT NULL DEFAULT '{}'" },
+    { name: 'assets_snapshot_json', pgDef: "TEXT NOT NULL DEFAULT '{}'" },
+    { name: 'pdf_file_id', pgDef: 'TEXT' },
+    { name: 'parent_version_id', pgDef: 'TEXT' },
+    { name: 'amendment_reason', pgDef: "TEXT DEFAULT ''" },
+    { name: 'is_superseded', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
+    { name: 'docx_file_id', pgDef: 'TEXT' },
   ];
 
-  const reportVersionCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'docx_file_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
+  const reportVersionCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'docx_file_id', pgDef: 'TEXT' },
   ];
 
-  const feeStructureCols: Array<{ name: string; pgDef: string; sqliteDef: string }> = [
-    { name: 'education_system_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'education_type_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'programme_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'section_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'subsection_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'trade_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'fee_category_id', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'registration_fee', pgDef: `${numPg} NOT NULL DEFAULT 0`, sqliteDef: `${numSqlite} NOT NULL DEFAULT 0` },
-    { name: 're_registration_fee', pgDef: `${numPg} NOT NULL DEFAULT 0`, sqliteDef: `${numSqlite} NOT NULL DEFAULT 0` },
-    { name: 'exam_fee', pgDef: `${numPg} NOT NULL DEFAULT 0`, sqliteDef: `${numSqlite} NOT NULL DEFAULT 0` },
-    { name: 'practical_fee', pgDef: `${numPg} NOT NULL DEFAULT 0`, sqliteDef: `${numSqlite} NOT NULL DEFAULT 0` },
-    { name: 'workshop_fee', pgDef: `${numPg} NOT NULL DEFAULT 0`, sqliteDef: `${numSqlite} NOT NULL DEFAULT 0` },
-    { name: 'development_fee', pgDef: `${numPg} NOT NULL DEFAULT 0`, sqliteDef: `${numSqlite} NOT NULL DEFAULT 0` },
-    { name: 'library_fee', pgDef: `${numPg} NOT NULL DEFAULT 0`, sqliteDef: `${numSqlite} NOT NULL DEFAULT 0` },
-    { name: 'transport_fee', pgDef: `${numPg} NOT NULL DEFAULT 0`, sqliteDef: `${numSqlite} NOT NULL DEFAULT 0` },
-    { name: 'installment_policy_json', pgDef: "TEXT DEFAULT '{}'", sqliteDef: "TEXT DEFAULT '{}'" },
-    { name: 'grace_period_days', pgDef: 'INTEGER NOT NULL DEFAULT 7', sqliteDef: 'INTEGER NOT NULL DEFAULT 7' },
-    { name: 'late_fee_amount', pgDef: `${numPg} NOT NULL DEFAULT 0`, sqliteDef: `${numSqlite} NOT NULL DEFAULT 0` },
-    { name: 'due_date', pgDef: "TEXT DEFAULT ''", sqliteDef: "TEXT DEFAULT ''" },
-    { name: 'student_category', pgDef: "TEXT NOT NULL DEFAULT 'all'", sqliteDef: "TEXT NOT NULL DEFAULT 'all'" },
-    { name: 'status', pgDef: "TEXT NOT NULL DEFAULT 'published'", sqliteDef: "TEXT NOT NULL DEFAULT 'published'" },
-    { name: 'published_at', pgDef: 'TEXT', sqliteDef: 'TEXT' },
-    { name: 'version', pgDef: 'INTEGER NOT NULL DEFAULT 1', sqliteDef: 'INTEGER NOT NULL DEFAULT 1' },
+  const feeStructureCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'education_system_id', pgDef: 'TEXT' },
+    { name: 'education_type_id', pgDef: 'TEXT' },
+    { name: 'programme_id', pgDef: 'TEXT' },
+    { name: 'section_id', pgDef: 'TEXT' },
+    { name: 'subsection_id', pgDef: 'TEXT' },
+    { name: 'trade_id', pgDef: 'TEXT' },
+    { name: 'fee_category_id', pgDef: 'TEXT' },
+    { name: 'registration_fee', pgDef: `${numPg} NOT NULL DEFAULT 0` },
+    { name: 're_registration_fee', pgDef: `${numPg} NOT NULL DEFAULT 0` },
+    { name: 'exam_fee', pgDef: `${numPg} NOT NULL DEFAULT 0` },
+    { name: 'practical_fee', pgDef: `${numPg} NOT NULL DEFAULT 0` },
+    { name: 'workshop_fee', pgDef: `${numPg} NOT NULL DEFAULT 0` },
+    { name: 'development_fee', pgDef: `${numPg} NOT NULL DEFAULT 0` },
+    { name: 'library_fee', pgDef: `${numPg} NOT NULL DEFAULT 0` },
+    { name: 'transport_fee', pgDef: `${numPg} NOT NULL DEFAULT 0` },
+    { name: 'installment_policy_json', pgDef: "TEXT DEFAULT '{}'" },
+    { name: 'grace_period_days', pgDef: 'INTEGER NOT NULL DEFAULT 7' },
+    { name: 'late_fee_amount', pgDef: `${numPg} NOT NULL DEFAULT 0` },
+    { name: 'due_date', pgDef: "TEXT DEFAULT ''" },
+    { name: 'student_category', pgDef: "TEXT NOT NULL DEFAULT 'all'" },
+    { name: 'status', pgDef: "TEXT NOT NULL DEFAULT 'published'" },
+    { name: 'published_at', pgDef: 'TEXT' },
+    { name: 'version', pgDef: 'INTEGER NOT NULL DEFAULT 1' },
   ];
 
-  const migrations: Array<[string, Array<{ name: string; pgDef: string; sqliteDef: string }>]> = [
+  const publicSiteConfigCols: Array<{ name: string; pgDef: string }> = [
+    { name: 'website_url', pgDef: "TEXT DEFAULT ''" },
+    { name: 'footer_text', pgDef: "TEXT DEFAULT ''" },
+    { name: 'login_footer_text', pgDef: "TEXT DEFAULT ''" },
+    { name: 'footer_links_json', pgDef: "TEXT DEFAULT '[]'" },
+  ];
+
+  const migrations: Array<[string, Array<{ name: string; pgDef: string }>]> = [
     ['schools', schoolCols],
     ['duty_posts', dutyPostCols],
     ['platform_super_admins', platformSuperAdminCols],
@@ -2637,32 +2591,18 @@ async function runSafeColumnMigrations(exec: DbExecutor, engine: DatabaseEngineT
     ['report_card_templates', reportTemplateCols],
     ['issued_report_cards', issuedReportCols],
     ['report_card_versions', reportVersionCols],
+    ['public_site_config', publicSiteConfigCols],
   ];
 
-  if (engine === 'neon_postgres') {
-    // Batch all ALTER TABLE statements into a single multi-statement round-trip
-    const alterStatements: string[] = [];
-    for (const [tableName, cols] of migrations) {
-      for (const col of cols) {
-        alterStatements.push(`ALTER TABLE ${tableName} ADD COLUMN IF NOT EXISTS ${col.name} ${col.pgDef};`);
-      }
+  // Batch all ALTER TABLE statements into a single multi-statement round-trip on Neon PostgreSQL
+  const alterStatements: string[] = [];
+  for (const [tableName, cols] of migrations) {
+    for (const col of cols) {
+      alterStatements.push(`ALTER TABLE ${tableName} ADD COLUMN IF NOT EXISTS ${col.name} ${col.pgDef};`);
     }
-    if (alterStatements.length > 0) {
-      await exec.execRaw(alterStatements.join('\n'));
-    }
-  } else {
-    const ensureSqliteCols = async (tableName: string, cols: Array<{ name: string; sqliteDef: string }>) => {
-      const existing = await exec.queryAll<{ name: string }>(`PRAGMA table_info(${tableName});`);
-      const existingNames = new Set(existing.map((r) => r.name));
-      for (const col of cols) {
-        if (!existingNames.has(col.name)) {
-          await exec.execRaw(`ALTER TABLE ${tableName} ADD COLUMN ${col.name} ${col.sqliteDef};`);
-        }
-      }
-    };
-    for (const [tableName, cols] of migrations) {
-      await ensureSqliteCols(tableName, cols);
-    }
+  }
+  if (alterStatements.length > 0) {
+    await exec.execRaw(alterStatements.join('\n'));
   }
 
   // Reconcile any pre-existing empty draft marketplace/notification tables created before column alignment
@@ -2690,12 +2630,12 @@ async function runSafeColumnMigrations(exec: DbExecutor, engine: DatabaseEngineT
     {
       table: 'api_plans',
       expectedCol: 'fr_name',
-      recreateSql: `DROP TABLE api_plans; CREATE TABLE api_plans (id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, fr_name TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', fr_description TEXT NOT NULL DEFAULT '', monthly_price ${engine === 'neon_postgres' ? numPg : numSqlite} NOT NULL DEFAULT 0, annual_price ${engine === 'neon_postgres' ? numPg : numSqlite} NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT 'XAF', monthly_quota INTEGER NOT NULL DEFAULT 10000, rate_limit_per_min INTEGER NOT NULL DEFAULT 60, burst_limit INTEGER NOT NULL DEFAULT 20, included_products_json TEXT NOT NULL DEFAULT '[]', included_scopes_json TEXT NOT NULL DEFAULT '[]', requires_approval INTEGER NOT NULL DEFAULT 0, is_active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);`,
+      recreateSql: `DROP TABLE api_plans; CREATE TABLE api_plans (id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, fr_name TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', fr_description TEXT NOT NULL DEFAULT '', monthly_price ${numPg} NOT NULL DEFAULT 0, annual_price ${numPg} NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT 'XAF', monthly_quota INTEGER NOT NULL DEFAULT 10000, rate_limit_per_min INTEGER NOT NULL DEFAULT 60, burst_limit INTEGER NOT NULL DEFAULT 20, included_products_json TEXT NOT NULL DEFAULT '[]', included_scopes_json TEXT NOT NULL DEFAULT '[]', requires_approval INTEGER NOT NULL DEFAULT 0, is_active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);`,
     },
     {
       table: 'api_licenses',
       expectedCol: 'monthly_quota',
-      recreateSql: `DROP TABLE api_licenses; CREATE TABLE api_licenses (id TEXT PRIMARY KEY, developer_id TEXT NOT NULL, app_id TEXT NOT NULL, plan_id TEXT NOT NULL, billing_cycle TEXT NOT NULL DEFAULT 'monthly', amount ${engine === 'neon_postgres' ? numPg : numSqlite} NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT 'XAF', payment_method_code TEXT DEFAULT 'momo', transaction_ref TEXT DEFAULT '', payer_phone TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'pending_approval', monthly_quota INTEGER NOT NULL DEFAULT 2500, quota_used INTEGER NOT NULL DEFAULT 0, rate_limit_per_min INTEGER NOT NULL DEFAULT 60, burst_limit INTEGER NOT NULL DEFAULT 20, allowed_products_json TEXT NOT NULL DEFAULT '[]', allowed_scopes_json TEXT NOT NULL DEFAULT '[]', verified_by TEXT, starts_at TEXT, expires_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);`,
+      recreateSql: `DROP TABLE api_licenses; CREATE TABLE api_licenses (id TEXT PRIMARY KEY, developer_id TEXT NOT NULL, app_id TEXT NOT NULL, plan_id TEXT NOT NULL, billing_cycle TEXT NOT NULL DEFAULT 'monthly', amount ${numPg} NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT 'XAF', payment_method_code TEXT DEFAULT 'momo', transaction_ref TEXT DEFAULT '', payer_phone TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'pending_approval', monthly_quota INTEGER NOT NULL DEFAULT 2500, quota_used INTEGER NOT NULL DEFAULT 0, rate_limit_per_min INTEGER NOT NULL DEFAULT 60, burst_limit INTEGER NOT NULL DEFAULT 20, allowed_products_json TEXT NOT NULL DEFAULT '[]', allowed_scopes_json TEXT NOT NULL DEFAULT '[]', verified_by TEXT, starts_at TEXT, expires_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);`,
     },
     {
       table: 'api_keys',
@@ -2719,29 +2659,16 @@ async function runSafeColumnMigrations(exec: DbExecutor, engine: DatabaseEngineT
     },
   ];
 
-  if (engine === 'neon_postgres') {
-    const tableList = emptyTableColumnChecks.map((c) => `'${c.table}'`).join(', ');
-    const allCols = await exec.queryAll<{ table_name: string; column_name: string }>(
-      `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN (${tableList})`
-    );
-    const colMap = new Set(allCols.map((r) => `${r.table_name}.${r.column_name}`));
-    for (const check of emptyTableColumnChecks) {
-      if (!colMap.has(`${check.table}.${check.expectedCol}`)) {
-        const cnt = await exec.queryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM ${check.table}`);
-        if (Number(cnt?.c || 0) === 0) {
-          await exec.execRaw(check.recreateSql);
-        }
-      }
-    }
-  } else {
-    for (const check of emptyTableColumnChecks) {
-      const cols = await exec.queryAll<{ name: string }>(`PRAGMA table_info(${check.table});`);
-      const hasExpected = cols.some((c) => c.name === check.expectedCol);
-      if (!hasExpected) {
-        const cnt = await exec.queryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM ${check.table}`);
-        if (Number(cnt?.c || 0) === 0) {
-          await exec.execRaw(check.recreateSql);
-        }
+  const tableList = emptyTableColumnChecks.map((c) => `'${c.table}'`).join(', ');
+  const allCols = await exec.queryAll<{ table_name: string; column_name: string }>(
+    `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN (${tableList})`
+  );
+  const colMap = new Set(allCols.map((r) => `${r.table_name}.${r.column_name}`));
+  for (const check of emptyTableColumnChecks) {
+    if (!colMap.has(`${check.table}.${check.expectedCol}`)) {
+      const cnt = await exec.queryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM ${check.table}`);
+      if (Number(cnt?.c || 0) === 0) {
+        await exec.execRaw(check.recreateSql);
       }
     }
   }
