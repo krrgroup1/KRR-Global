@@ -546,8 +546,8 @@ export function buildCoreRouter(): Router {
         );
       });
 
-      const siteCfg = await dbQueryOne<{ domain: string }>(`SELECT domain FROM public_site_config WHERE id = 'default'`).catch(() => null);
-      const baseDomain = (siteCfg?.domain || 'https://krrglobal.online').replace(/\/$/, '');
+      const { getPrimaryDomain } = await import('./services/domainConfigService.ts');
+      const baseDomain = await getPrimaryDomain();
       const bootstrapUrl = `${baseDomain}/activate?token=${encodeURIComponent(rawToken)}`;
 
       const mailRes = await sendTransactionalEmail({
@@ -1152,8 +1152,8 @@ export function buildCoreRouter(): Router {
           [`prt_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`, user.id, user.school_id, tokenHash, expiresAt, now]
         );
 
-        const siteCfg = await dbQueryOne<{ domain: string }>(`SELECT domain FROM public_site_config WHERE id = 'default'`).catch(() => null);
-        const baseDomain = (siteCfg?.domain || 'https://krrglobal.online').replace(/\/$/, '');
+        const { getPrimaryDomain } = await import('./services/domainConfigService.ts');
+        const baseDomain = await getPrimaryDomain();
         const actionUrl = `${baseDomain}/reset-password?token=${encodeURIComponent(rawResetToken)}`;
         const gov = await getInstitutionalGovernance(user.school_id);
         const tpl = gov.emailTemplates?.password_reset;
@@ -1627,12 +1627,12 @@ export function buildCoreRouter(): Router {
         return tx.queryOne('SELECT * FROM users WHERE id = ?', [userId]);
       });
 
-      const [siteCfg, schoolRow, gov] = await Promise.all([
-        dbQueryOne<{ domain: string }>(`SELECT domain FROM public_site_config WHERE id = 'default'`).catch(() => null),
+      const { getPrimaryDomain } = await import('./services/domainConfigService.ts');
+      const [baseDomain, schoolRow, gov] = await Promise.all([
+        getPrimaryDomain(),
         dbQueryOne<{ name: string }>(`SELECT name FROM schools WHERE id = ?`, [schoolId]).catch(() => null),
         getInstitutionalGovernance(schoolId),
       ]);
-      const baseDomain = (siteCfg?.domain || 'https://krrglobal.online').replace(/\/$/, '');
       const activationUrl = `${baseDomain}/activate?token=${encodeURIComponent(rawActivationToken)}`;
       const tpl = gov.emailTemplates?.activation;
       const subject = tpl?.en?.subject || 'Activate Your KRR Global Institutional Account';
@@ -1755,8 +1755,8 @@ export function buildCoreRouter(): Router {
         );
       });
 
-      const siteCfg = await dbQueryOne<{ domain: string }>(`SELECT domain FROM public_site_config WHERE id = 'default'`).catch(() => null);
-      const baseDomain = (siteCfg?.domain || 'https://krrglobal.online').replace(/\/$/, '');
+      const { getPrimaryDomain } = await import('./services/domainConfigService.ts');
+      const baseDomain = await getPrimaryDomain();
       const resetUrl = `${baseDomain}/reset-password?token=${encodeURIComponent(rawToken)}`;
 
       const emailResult = await sendTransactionalEmail({
@@ -1807,8 +1807,8 @@ export function buildCoreRouter(): Router {
         [`act_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`, target.id, req.auth!.schoolId, tokenHash, expiresAt, req.auth!.user.email, now]
       );
 
-      const siteCfg = await dbQueryOne<{ domain: string }>(`SELECT domain FROM public_site_config WHERE id = 'default'`).catch(() => null);
-      const baseDomain = (siteCfg?.domain || 'https://krrglobal.online').replace(/\/$/, '');
+      const { getPrimaryDomain } = await import('./services/domainConfigService.ts');
+      const baseDomain = await getPrimaryDomain();
       const activationUrl = `${baseDomain}/activate?token=${encodeURIComponent(rawToken)}`;
 
       const emailResult = await sendTransactionalEmail({

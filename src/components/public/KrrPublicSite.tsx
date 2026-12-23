@@ -630,7 +630,13 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                 {siteConfig.brandName}
               </span>
               <span className="text-[11px] text-slate-500 font-medium hidden sm:block">
-                krrglobal.online
+                {(() => {
+                  try {
+                    return new URL(siteConfig.domain || 'https://krrglobal.online').hostname;
+                  } catch {
+                    return String(siteConfig.domain || 'krrglobal.online').replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+                  }
+                })()}
               </span>
             </div>
           </button>

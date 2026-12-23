@@ -340,8 +340,8 @@ export function buildParentServicesRouter(): Router {
       }
 
       if (rawVerificationToken) {
-        const siteCfg = await dbQueryOne<{ domain: string }>(`SELECT domain FROM public_site_config WHERE id = 'default'`).catch(() => null);
-        const baseDomain = (siteCfg?.domain || 'https://krrglobal.online').replace(/\/$/, '');
+        const { getPrimaryDomain } = await import('./services/domainConfigService.ts');
+        const baseDomain = await getPrimaryDomain();
         const verificationUrl = `${baseDomain}/activate?verifyEmail=${encodeURIComponent(rawVerificationToken)}`;
         const langKey = language === 'fr' ? 'fr' : 'en';
         const tpl = gov.emailTemplates?.parent_verification?.[langKey];

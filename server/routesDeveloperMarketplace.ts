@@ -262,16 +262,20 @@ export function buildDeveloperMarketplaceRouter(): Router {
     }
   });
 
-  router.get('/marketplace/openapi.json', (_req, res) => {
+  router.get('/marketplace/openapi.json', async (_req, res) => {
+    const { getResolvedDomainConfig } = await import('./services/domainConfigService.ts');
+    const domainCfg = await getResolvedDomainConfig().catch(() => null);
+    const primaryDomain = domainCfg?.primaryDomain || 'https://krrglobal.online';
+    const contactEmail = domainCfg?.supportEmail || 'kreboya603@gmail.com';
     res.json({
       openapi: '3.1.0',
       info: {
         title: 'KRR Global Developer API Marketplace Gateway',
         version: '1.0.0',
         description: 'Official bilingual EN/FR School Management, Academic Structure, Admissions, and Cryptographic Verification APIs for KRR Global.',
-        contact: { email: 'kreboya603@gmail.com', url: 'https://krrglobal.online' },
+        contact: { email: contactEmail, url: primaryDomain },
       },
-      servers: [{ url: 'https://krrglobal.online/api/gateway/v1', description: 'Production Gateway' }],
+      servers: [{ url: `${primaryDomain}/api/gateway/v1`, description: 'Production Gateway' }],
       components: {
         securitySchemes: {
           ApiKeyAuth: {

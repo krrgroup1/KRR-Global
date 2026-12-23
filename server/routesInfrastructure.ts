@@ -44,6 +44,14 @@ import {
   syncAndGetSchoolSubscriptionState,
 } from './services/subscriptionService.ts';
 import {
+  getPrimaryDomain,
+  getResolvedDomainConfig,
+  invalidateDomainConfigCache,
+  normalizeDomainOrPath,
+  normalizeOriginUrl,
+  syncPrimaryDomainAcrossSettings,
+} from './services/domainConfigService.ts';
+import {
   requireAuth,
   requirePasswordChanged,
   requirePlatformSuperAdmin,
@@ -76,13 +84,20 @@ export function buildInfrastructureRouter(): Router {
         dbQueryAll<any>(`SELECT id, code, name, provider_type, account_name, account_number, ussd_code, instructions, currency, display_order FROM payment_methods WHERE is_enabled = 1 ORDER BY display_order ASC, name ASC`),
       ]);
 
-      const smtpCfg = await resolveSmtpConfig().catch(() => null);
+      const [smtpCfg, domainCfg] = await Promise.all([
+        resolveSmtpConfig().catch(() => null),
+        getResolvedDomainConfig().catch(() => null),
+      ]);
       res.json({
         siteConfig: siteConfig
           ? {
               brandName: siteConfig.brand_name,
               tagline: siteConfig.tagline,
-              domain: siteConfig.domain,
+              domain: domainCfg?.primaryDomain || siteConfig.domain,
+              apiBaseUrl: domainCfg?.apiBaseUrl || '/api',
+              allowedDomains: domainCfg?.allowedOrigins || [],
+              maintenanceMode: Boolean(domainCfg?.maintenanceMode),
+              maintenanceBanner: domainCfg?.maintenanceBanner || '',
               supportEmail: siteConfig.support_email,
               supportPhone: siteConfig.support_phone,
               headquartersAddress: siteConfig.headquarters_address,
@@ -534,6 +549,24 @@ export function buildInfrastructureRouter(): Router {
         settings[r.key] = sanitizeInfraValue(r.key, parsed);
       }
 
+      const liveDomainCfg = await getResolvedDomainConfig(true);
+      settings.api = {
+        ...(settings.api || {}),
+        publicDomain: liveDomainCfg.publicDomain,
+        apiBaseUrl: liveDomainCfg.apiBaseUrl,
+        vercelDomains: liveDomainCfg.vercelDomains,
+        netlifyDomains: liveDomainCfg.netlifyDomains,
+        githubPagesDomains: liveDomainCfg.githubPagesDomains,
+        customDomains: liveDomainCfg.customDomains,
+        corsOrigins: liveDomainCfg.corsOrigins,
+        allowVercelPreviews: liveDomainCfg.allowVercelPreviews,
+        allowNetlifyPreviews: liveDomainCfg.allowNetlifyPreviews,
+        allowGithubPages: liveDomainCfg.allowGithubPages,
+        maintenanceMode: liveDomainCfg.maintenanceMode,
+        maintenanceBanner: liveDomainCfg.maintenanceBanner,
+        rateLimitPerMinute: liveDomainCfg.rateLimitPerMinute,
+      };
+
       res.json({
         database: {
           ...dbDiag,
@@ -553,8 +586,9 @@ export function buildInfrastructureRouter(): Router {
         cloudBackups,
         filesStats,
         environment: {
-          domain: 'https://krrglobal.online',
-          apiBase: '/api',
+          domain: liveDomainCfg.primaryDomain,
+          apiBase: liveDomainCfg.apiBaseUrl,
+          allowedOrigins: liveDomainCfg.allowedOrigins,
           nodeVersion: process.version,
           uptimeSeconds: Math.round(process.uptime()),
           hasSupabaseEnv: getSupabaseCredentials().configured,
@@ -652,11 +686,12 @@ export function buildInfrastructureRouter(): Router {
     try {
       const to = String(req.body?.to || req.auth!.user.email).trim();
       const override = req.body?.smtp && typeof req.body.smtp === 'object' ? req.body.smtp : undefined;
+      const primaryDomain = await getPrimaryDomain();
       const result = await sendTransactionalEmail(
         {
           to,
           subject: 'KRR Global Platform – SMTP Health Verification',
-          text: `This is an automated verification email from KRR Global (https://krrglobal.online) triggered by ${req.auth!.user.email} at ${new Date().toISOString()}.\n\nYour contact form and transactional email delivery are connected via SMTP.`,
+          text: `This is an automated verification email from KRR Global (${primaryDomain}) triggered by ${req.auth!.user.email} at ${new Date().toISOString()}.\n\nYour contact form and transactional email delivery are connected via SMTP.`,
         },
         override
       );
@@ -720,6 +755,50 @@ export function buildInfrastructureRouter(): Router {
         delete payload.clearPassword;
       }
 
+      if (key === 'api') {
+        if (payload.publicDomain !== undefined) {
+          const rawDomain = String(payload.publicDomain || '').trim();
+          if (rawDomain) {
+            const normDomain = normalizeOriginUrl(rawDomain);
+            if (!normDomain) {
+              return res.status(400).json({ error: 'Primary Live Domain must be a valid URL (e.g. https://krrglobal.online).' });
+            }
+            payload.publicDomain = normDomain;
+          } else {
+            payload.publicDomain = '';
+          }
+        }
+        if (payload.apiBaseUrl !== undefined) {
+          const rawApi = String(payload.apiBaseUrl || '').trim();
+          if (rawApi) {
+            const normApi = normalizeDomainOrPath(rawApi, '');
+            if (!normApi) {
+              return res.status(400).json({ error: 'API Base URL must be a relative path like /api or a valid URL like https://krrglobal.online/api.' });
+            }
+            payload.apiBaseUrl = normApi;
+            payload.apiBasePath = normApi;
+          } else {
+            payload.apiBaseUrl = '/api';
+            payload.apiBasePath = '/api';
+          }
+        }
+        if (payload.rateLimitPerMinute !== undefined) {
+          const rl = Number(payload.rateLimitPerMinute);
+          if (!Number.isFinite(rl) || rl < 10 || rl > 10000) {
+            return res.status(400).json({ error: 'Rate limit per minute must be between 10 and 10000.' });
+          }
+          payload.rateLimitPerMinute = Math.round(rl);
+        }
+        for (const listField of ['vercelDomains', 'netlifyDomains', 'githubPagesDomains', 'customDomains', 'corsOrigins']) {
+          if (payload[listField] !== undefined) {
+            payload[listField] = String(payload[listField] || '').trim();
+          }
+        }
+        if (payload.allowVercelPreviews !== undefined) payload.allowVercelPreviews = Boolean(payload.allowVercelPreviews);
+        if (payload.allowNetlifyPreviews !== undefined) payload.allowNetlifyPreviews = Boolean(payload.allowNetlifyPreviews);
+        if (payload.allowGithubPages !== undefined) payload.allowGithubPages = Boolean(payload.allowGithubPages);
+      }
+
       const merged = { ...existingVal, ...payload };
       const now = new Date().toISOString();
       await dbExecute(
@@ -728,6 +807,14 @@ export function buildInfrastructureRouter(): Router {
          ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
         [key, JSON.stringify(merged), req.auth!.user.email, now]
       );
+
+      if (key === 'api') {
+        if (merged.publicDomain) {
+          await syncPrimaryDomainAcrossSettings(merged.publicDomain, req.auth!.user.email);
+        } else {
+          invalidateDomainConfigCache();
+        }
+      }
 
       await writeAuditLog({
         schoolId: req.auth!.schoolId,
@@ -741,7 +828,14 @@ export function buildInfrastructureRouter(): Router {
         details: `Updated platform infrastructure configuration section '${key}'.`,
       });
 
-      res.json({ ok: true, key, value: sanitizeInfraValue(key, merged) });
+      const resolvedOut =
+        key === 'api'
+          ? {
+              ...sanitizeInfraValue(key, merged),
+              allowedOrigins: (await getResolvedDomainConfig(true)).allowedOrigins,
+            }
+          : sanitizeInfraValue(key, merged);
+      res.json({ ok: true, key, value: resolvedOut });
     } catch (err) {
       next(err);
     }
@@ -844,8 +938,7 @@ export function buildInfrastructureRouter(): Router {
 
       let emailDelivered = false;
       if (rawActivationToken) {
-        const siteCfg = await dbQueryOne<{ domain: string }>(`SELECT domain FROM public_site_config WHERE id = 'default'`).catch(() => null);
-        const baseDomain = (siteCfg?.domain || 'https://krrglobal.online').replace(/\/$/, '');
+        const baseDomain = await getPrimaryDomain();
         const activationUrl = `${baseDomain}/activate?token=${encodeURIComponent(rawActivationToken)}`;
         const mailRes = await sendTransactionalEmail({
           to: cleanEmail,
@@ -1630,8 +1723,7 @@ export function buildInfrastructureRouter(): Router {
 
       let emailDelivered = false;
       if (rawActivationToken) {
-        const siteCfg = await dbQueryOne<{ domain: string }>(`SELECT domain FROM public_site_config WHERE id = 'default'`).catch(() => null);
-        const baseDomain = (siteCfg?.domain || 'https://krrglobal.online').replace(/\/$/, '');
+        const baseDomain = await getPrimaryDomain();
         const activationUrl = `${baseDomain}/activate?token=${encodeURIComponent(rawActivationToken)}`;
         const mailRes = await sendTransactionalEmail({
           to: sub.contact_email.toLowerCase(),
@@ -1746,7 +1838,14 @@ export function buildInfrastructureRouter(): Router {
         nextAdsTxt = `google.com, ${norm.pub}, DIRECT, f08c47fec0942fa0\n`;
       }
 
-      const domainVal = b.domain !== undefined ? String(b.domain).trim().replace(/\/$/, '') : existing.domain;
+      let domainVal = existing.domain;
+      if (b.domain !== undefined && String(b.domain).trim()) {
+        const norm = normalizeOriginUrl(String(b.domain));
+        if (!norm) {
+          return res.status(400).json({ error: 'Canonical Public Domain must be a valid URL (e.g. https://krrglobal.online).' });
+        }
+        domainVal = norm;
+      }
       const now = new Date().toISOString();
       await dbExecute(
         `UPDATE public_site_config SET
@@ -1786,6 +1885,12 @@ export function buildInfrastructureRouter(): Router {
         actorRole: req.auth!.user.role,
         details: `Updated KRR Global public site SEO/AdSense/Contact configuration (adsenseEnabled=${nextEnabled}, publisher=${norm.caPub || 'none'}).`,
       });
+
+      if (domainVal) {
+        await syncPrimaryDomainAcrossSettings(domainVal, req.auth!.user.email);
+      } else {
+        invalidateDomainConfigCache();
+      }
 
       const updated = await dbQueryOne<any>(`SELECT * FROM public_site_config WHERE id = 'default'`);
       res.json({ ok: true, siteConfig: mapPublicSiteRow(updated) });

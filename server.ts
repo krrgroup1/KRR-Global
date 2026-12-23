@@ -24,6 +24,11 @@ import { startReminderScheduler } from './server/services/reminderScheduler.ts';
 import { validateStartupEnvironment } from './server/services/envSecretsService.ts';
 import { enforceActiveSubscriptionMiddleware } from './server/services/subscriptionService.ts';
 import { buildDeveloperMarketplaceRouter } from './server/routesDeveloperMarketplace.ts';
+import {
+  getPrimaryDomain,
+  getResolvedDomainConfig,
+  isOriginAllowedByConfig,
+} from './server/services/domainConfigService.ts';
 
 let appPromise: Promise<express.Express> | null = null;
 
@@ -40,31 +45,25 @@ export async function createApp(): Promise<express.Express> {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Baseline security & CORS-friendly headers for krrglobal.online, Vercel & Netlify deployments
-  const extraCorsOrigins = (process.env.CORS_ORIGINS || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  app.use((req, res, next) => {
+  // Dynamic CORS policy driven by Super Admin Live Domains & Infrastructure settings
+  app.use(async (req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     const origin = req.headers.origin;
-    const isAllowedOrigin =
-      Boolean(origin) &&
-      (origin === 'https://krrglobal.online' ||
-        origin === 'https://www.krrglobal.online' ||
-        /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin!) ||
-        /^https:\/\/[a-z0-9-]+\.netlify\.app$/i.test(origin!) ||
-        extraCorsOrigins.includes(origin!) ||
-        origin!.startsWith('http://localhost:') ||
-        origin!.startsWith('http://127.0.0.1:'));
-
-    if (isAllowedOrigin && origin) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-API-Key, X-Krr-Signature, X-Webhook-Signature');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    if (origin) {
+      const domainCfg = await getResolvedDomainConfig().catch(() => null);
+      const allowed = domainCfg
+        ? isOriginAllowedByConfig(origin, domainCfg)
+        : origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:');
+      if (allowed) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Authorization, Content-Type, X-API-Key, X-Krr-Signature, X-Webhook-Signature'
+        );
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      }
     }
     if (req.method === 'OPTIONS') {
       return res.status(204).end();
@@ -77,8 +76,7 @@ export async function createApp(): Promise<express.Express> {
 
   // Live SEO & AdSense Compliance Endpoints (Root)
   app.get('/robots.txt', async (_req, res) => {
-    const site = await dbQueryOne<{ domain: string }>(`SELECT domain FROM public_site_config WHERE id = 'default'`).catch(() => null);
-    const domain = (site?.domain || 'https://krrglobal.online').replace(/\/$/, '');
+    const domain = await getPrimaryDomain().catch(() => 'https://krrglobal.online');
     res.type('text/plain').send(
       `User-agent: *\nAllow: /\nDisallow: /api/v1/\nDisallow: /api/\nSitemap: ${domain}/sitemap.xml\n`
     );
@@ -104,14 +102,13 @@ export async function createApp(): Promise<express.Express> {
 
   app.get('/sitemap.xml', async (_req, res) => {
     try {
-      const site = await dbQueryOne<{ domain: string }>(`SELECT domain FROM public_site_config WHERE id = 'default'`);
+      const base = await getPrimaryDomain().catch(() => 'https://krrglobal.online');
       const pages = await dbQueryAll<{ slug: string; updated_at: string }>(
         `SELECT slug, updated_at FROM public_pages WHERE is_published = 1`
       );
       const articles = await dbQueryAll<{ slug: string; updated_at: string }>(
         `SELECT slug, updated_at FROM public_articles WHERE is_published = 1`
       );
-      const base = (site?.domain || 'https://krrglobal.online').replace(/\/$/, '');
       const escapeXml = (s: string) =>
         s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
       const today = new Date().toISOString().slice(0, 10);
@@ -156,10 +153,13 @@ export async function createApp(): Promise<express.Express> {
       const cloud = getCloudinaryCredentials();
       const smtp = await resolveSmtpConfig();
 
+      const domainCfg = await getResolvedDomainConfig().catch(() => null);
+
       res.json({
         status: 'ok',
         service: 'krr-global-smis',
-        domain: 'https://krrglobal.online',
+        domain: domainCfg?.primaryDomain || 'https://krrglobal.online',
+        apiBaseUrl: domainCfg?.apiBaseUrl || '/api',
         database: {
           engine,
           connected: true,
@@ -231,8 +231,17 @@ export async function createApp(): Promise<express.Express> {
     });
     app.use(vite.middlewares);
   } else if (!isVercel && fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
