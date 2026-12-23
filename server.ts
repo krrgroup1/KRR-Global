@@ -134,7 +134,8 @@ export async function createApp(): Promise<express.Express> {
     }
     return res
       .type('text/plain')
-      .send('# Authorized seller record not yet published. Add your Google AdSense Publisher ID in Super Admin settings.\n');
+      .set('Cache-Control', 'no-cache, no-store, must-revalidate')
+      .send('google.com, pub-7227721489757915, DIRECT, f08c47fec0942fa0\n');
   });
 
   app.get('/sitemap.xml', async (_req, res) => {

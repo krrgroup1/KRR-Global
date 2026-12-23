@@ -296,7 +296,17 @@ export async function ensurePlatformConfigSeeds() {
   if (!existingPublicCfg) {
     await dbExecute(
       `INSERT INTO public_site_config (id, brand_name, tagline, domain, support_email, support_phone, headquarters_address, seo_title, seo_description, seo_keywords, adsense_enabled, adsense_publisher_id, ads_txt_content, hero_title, hero_subtitle, hero_cta_label, updated_at)
-       VALUES ('default', 'KRR Global', 'Enterprise School Management & Academic Governance Platform', 'https://krrglobal.online', 'kreboya603@gmail.com', '+237 670 000 100', 'KRR Global Education Technology Center, Yaounde & Douala', 'KRR Global – Cloud School Management Information System (SMIS)', 'KRR Global delivers unified academic administration, bursary ledgers with MoMo & Orange Money billing, role-based portals, and cloud document management for schools.', 'KRR Global, school management system, SMIS, school SaaS, academic administration, bursary MoMo OM', 0, '', '# Configure your Google AdSense Publisher ID in KRR Global Admin Dashboard', 'Unified School Governance & Academic Operations on One Cloud Platform', 'Manage admissions, timetables, grading scales, staff payroll, bursary collections via MTN MoMo and Orange Money, and parent engagement with enterprise role-based access control.', 'Subscribe Your School', ?)`,
+       VALUES ('default', 'KRR Global', 'Enterprise School Management & Academic Governance Platform', 'https://krrglobal.online', 'kreboya603@gmail.com', '+237 670 000 100', 'KRR Global Education Technology Center, Yaounde & Douala', 'KRR Global – Cloud School Management Information System (SMIS)', 'KRR Global delivers unified academic administration, bursary ledgers with MoMo & Orange Money billing, role-based portals, and cloud document management for schools.', 'KRR Global, school management system, SMIS, school SaaS, academic administration, bursary MoMo OM', 1, 'ca-pub-7227721489757915', 'google.com, pub-7227721489757915, DIRECT, f08c47fec0942fa0\n', 'Unified School Governance & Academic Operations on One Cloud Platform', 'Manage admissions, timetables, grading scales, staff payroll, bursary collections via MTN MoMo and Orange Money, and parent engagement with enterprise role-based access control.', 'Subscribe Your School', ?)`,
+      [now]
+    );
+  } else {
+    await dbExecute(
+      `UPDATE public_site_config
+       SET adsense_enabled = 1,
+           adsense_publisher_id = 'ca-pub-7227721489757915',
+           ads_txt_content = 'google.com, pub-7227721489757915, DIRECT, f08c47fec0942fa0\n',
+           updated_at = ?
+       WHERE id = 'default' AND (adsense_publisher_id IS NULL OR TRIM(adsense_publisher_id) = '')`,
       [now]
     );
   }
@@ -2128,7 +2138,7 @@ export async function ensureReportCardGovernanceSeeds(now = new Date().toISOStri
   }
 }
 
-export const PLATFORM_SEED_VERSION = '2026-12-22-v2';
+export const PLATFORM_SEED_VERSION = '2026-12-22-v3';
 
 export async function seedDatabaseIfEmpty() {
   // Fast-path: 1 single query check skips 100+ idempotent seed queries & scrypt hashing on serverless cold starts

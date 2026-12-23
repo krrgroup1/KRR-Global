@@ -187,8 +187,8 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
     seoDescription:
       'Unified school administration, academic governance, bursary ledgers with MoMo & Orange Money billing, and cloud document management.',
     seoKeywords: 'KRR Global, SMIS, school management platform, school SaaS',
-    adsenseEnabled: false,
-    adsensePublisherId: '',
+    adsenseEnabled: true,
+    adsensePublisherId: 'ca-pub-7227721489757915',
     heroTitle: 'Unified School Governance & Academic Operations on One Cloud Platform',
     heroSubtitle:
       'Manage admissions, timetables, grading scales, staff payroll, bursary collections via MTN MoMo and Orange Money, and parent engagement with enterprise role-based access control.',
@@ -313,7 +313,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
     return m ? `ca-pub-${m[1]}` : '';
   })();
 
-  // Inject genuine Google AdSense script strictly on public editorial pages when configured
+  // Inject Google AdSense script dynamically if Super Admin changes publisher ID away from head tag
   useEffect(() => {
     const scriptId = 'krr-google-adsense-script';
     const existing = document.getElementById(scriptId);
@@ -326,16 +326,20 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
     if (!shouldLoad) {
       return;
     }
-    if (!existing) {
+    const targetSrc = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(normalizedCaPubId)}`;
+    const alreadyInHead = Array.from(document.head.querySelectorAll('script[src*="adsbygoogle.js"]')).some((el) =>
+      (el.getAttribute('src') || '').includes(normalizedCaPubId)
+    );
+    if (!existing && !alreadyInHead) {
       const s = document.createElement('script');
       s.id = scriptId;
       s.async = true;
       s.crossOrigin = 'anonymous';
-      s.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(normalizedCaPubId)}`;
+      s.src = targetSrc;
       document.head.appendChild(s);
     }
     return () => {
-      // Remove script when leaving public site into authenticated portals
+      // Remove only dynamically injected script when leaving public site into authenticated portals
       const el = document.getElementById(scriptId);
       if (el) el.remove();
     };
