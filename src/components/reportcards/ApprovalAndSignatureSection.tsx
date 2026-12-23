@@ -2,6 +2,7 @@ import React from 'react';
 import { translateReportLabel } from '../../i18n/translations';
 import { QrCodeSvg } from '../common/QrCodeSvg';
 import { ReportCardPageSharedProps } from './FrontCover';
+import { getConfiguredApiBaseUrl } from '../../services/api/apiClient';
 
 export const ApprovalAndSignatureSection: React.FC<ReportCardPageSharedProps> = ({
   reportCard,
@@ -14,7 +15,7 @@ export const ApprovalAndSignatureSection: React.FC<ReportCardPageSharedProps> = 
   const assets = reportCard.assetsSnapshot || reportCard.assets_snapshot || {};
   const signatures: any[] = reportCard.signaturesApplied || reportCard.signatures_applied || [];
   const verifyCode = reportCard.verificationCode || reportCard.verification_code || '';
-  const verifyUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/api/report-cards/verify/${encodeURIComponent(verifyCode)}`;
+  const verifyUrl = `${getConfiguredApiBaseUrl()}/report-cards/verify/${encodeURIComponent(verifyCode)}`;
   const t = (key: string) => translateReportLabel(key, language, customDict);
 
   return (

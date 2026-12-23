@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { TenantProvider, useTenant } from './context/TenantContext.tsx';
 import { EngineProvider } from './context/EngineContext.tsx';
-import { apiClient } from './services/api/apiClient.ts';
+import { apiClient, bootstrapConfiguredSiteDomain } from './services/api/apiClient.ts';
 import { Header } from './components/layout/Header.tsx';
 import { Navigation } from './components/layout/Navigation.tsx';
 import { ConstitutionDashboard } from './components/dashboard/ConstitutionDashboard.tsx';
@@ -713,6 +713,9 @@ function MainApp() {
 }
 
 export default function App() {
+  useEffect(() => {
+    bootstrapConfiguredSiteDomain();
+  }, []);
   return (
     <AuthProvider>
       <TenantProvider>

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { apiClient } from '../../services/api/apiClient.ts';
+import { apiClient, setConfiguredSiteDomain } from '../../services/api/apiClient.ts';
 import {
   ShieldCheck,
   Building2,
@@ -237,7 +237,13 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
       .get('/public/site')
       .then((res) => {
         if (!active) return;
-        if (res.siteConfig) setSiteConfig(res.siteConfig);
+        if (res.siteConfig) {
+          setSiteConfig(res.siteConfig);
+          setConfiguredSiteDomain(
+            res.siteConfig.domain,
+            res.siteConfig.effectiveApiBaseUrl || res.siteConfig.apiBaseUrl
+          );
+        }
         if (Array.isArray(res.pages)) setPages(res.pages);
         if (Array.isArray(res.articles)) setArticles(res.articles);
         if (Array.isArray(res.plans)) setPlans(res.plans);

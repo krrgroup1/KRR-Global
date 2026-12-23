@@ -30,10 +30,121 @@ export class ApiError extends Error {
   }
 }
 
-const API_BASE = ((import.meta as any).env?.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
+export function normalizeApiBaseUrl(raw?: string | null, fallback = '/api'): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return fallback;
+  if (trimmed.startsWith('/')) {
+    return trimmed.replace(/\/+$/, '') || '/api';
+  }
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return fallback;
+    const pathPart = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin.toLowerCase()}${pathPart && pathPart !== '/' ? pathPart : '/api'}`;
+  } catch {
+    return fallback;
+  }
+}
+
+export function normalizeDomainOrigin(raw?: string | null): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    return parsed.origin.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+const DEFAULT_API_BASE = normalizeApiBaseUrl((import.meta as any).env?.VITE_API_BASE_URL || '/api', '/api');
+
+let configuredPrimaryDomain = '';
+let configuredApiBaseUrl = '';
+let runtimeApiBase = DEFAULT_API_BASE;
+let domainBootstrapped = false;
+
+function isLocalOrPreviewHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host.endsWith('.run.app')
+  );
+}
+
+export function setConfiguredSiteDomain(domain?: string | null, explicitApiBase?: string | null): void {
+  const origin = normalizeDomainOrigin(domain);
+  if (origin) {
+    configuredPrimaryDomain = origin;
+  }
+  const derivedFromDomain = configuredPrimaryDomain ? `${configuredPrimaryDomain}/api` : '';
+  const explicitTrim = String(explicitApiBase || '').trim();
+  const normalizedExplicit = explicitTrim ? normalizeApiBaseUrl(explicitTrim, '') : '';
+
+  if (normalizedExplicit && /^https?:\/\//i.test(normalizedExplicit)) {
+    configuredApiBaseUrl = normalizedExplicit;
+  } else if (derivedFromDomain) {
+    const relPath = normalizedExplicit && normalizedExplicit.startsWith('/') ? normalizedExplicit : '/api';
+    configuredApiBaseUrl = `${configuredPrimaryDomain}${relPath}`;
+  }
+
+  // Activate the Super Admin-configured API base for live deployed hosts and same-origin matches.
+  // Inside local dev / AI Studio preview, keep same-origin /api unless explicitly running on the configured host
+  // so admins never accidentally lock themselves out while editing domains.
+  if (typeof window !== 'undefined' && configuredApiBaseUrl) {
+    const currentOrigin = window.location.origin.toLowerCase();
+    const currentHost = window.location.hostname.toLowerCase();
+    const isStaticGithubPages = currentHost.endsWith('.github.io');
+    const matchesConfiguredDomain = Boolean(configuredPrimaryDomain) && currentOrigin === configuredPrimaryDomain;
+
+    if (matchesConfiguredDomain || isStaticGithubPages || (!isLocalOrPreviewHost() && /^https?:\/\//i.test(configuredApiBaseUrl))) {
+      runtimeApiBase = configuredApiBaseUrl;
+    } else if (!isLocalOrPreviewHost()) {
+      runtimeApiBase = DEFAULT_API_BASE;
+    } else {
+      runtimeApiBase = DEFAULT_API_BASE;
+    }
+  }
+}
+
+export function getConfiguredDomain(): string {
+  if (configuredPrimaryDomain) return configuredPrimaryDomain;
+  if (typeof window !== 'undefined') return window.location.origin;
+  return 'https://krrglobal.online';
+}
+
+export function getConfiguredApiBaseUrl(): string {
+  if (configuredApiBaseUrl) return configuredApiBaseUrl;
+  if (/^https?:\/\//i.test(DEFAULT_API_BASE)) return DEFAULT_API_BASE;
+  if (typeof window !== 'undefined') return `${window.location.origin}${DEFAULT_API_BASE}`;
+  return 'https://krrglobal.online/api';
+}
 
 export function getApiBaseUrl(): string {
-  return API_BASE;
+  return runtimeApiBase;
+}
+
+export async function bootstrapConfiguredSiteDomain(): Promise<void> {
+  if (domainBootstrapped || typeof window === 'undefined') return;
+  domainBootstrapped = true;
+  try {
+    const res = await fetch(`${DEFAULT_API_BASE}/public/site`, { method: 'GET' });
+    if (!res.ok) return;
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) return;
+    const data = await res.json();
+    const sc = data?.siteConfig;
+    if (sc?.domain || sc?.apiBaseUrl) {
+      setConfiguredSiteDomain(sc.domain, sc.effectiveApiBaseUrl || sc.apiBaseUrl);
+    }
+  } catch {
+    // Keep DEFAULT_API_BASE silently if bootstrap fetch fails
+  }
 }
 
 export async function downloadProtectedFile(fileId: string, fallbackName = 'document'): Promise<void> {
@@ -41,7 +152,7 @@ export async function downloadProtectedFile(fileId: string, fallbackName = 'docu
   if (memoryAuthToken) {
     headers.Authorization = `Bearer ${memoryAuthToken}`;
   }
-  const res = await fetch(`${API_BASE}/files/${encodeURIComponent(fileId)}/access`, { headers });
+  const res = await fetch(`${getApiBaseUrl()}/files/${encodeURIComponent(fileId)}/access`, { headers });
   if (!res.ok) {
     throw new ApiError('Unable to download protected file.', res.status);
   }
@@ -67,7 +178,7 @@ export async function downloadReportCardPdf(
     headers.Authorization = `Bearer ${memoryAuthToken}`;
   }
   const schoolParam = schoolId ? `&schoolId=${encodeURIComponent(schoolId)}` : '';
-  const urlPath = `${API_BASE}/report-cards/${encodeURIComponent(reportCardId)}/pdf?download=1&lang=${encodeURIComponent(lang)}${schoolParam}`;
+  const urlPath = `${getApiBaseUrl()}/report-cards/${encodeURIComponent(reportCardId)}/pdf?download=1&lang=${encodeURIComponent(lang)}${schoolParam}`;
   const res = await fetch(urlPath, { headers });
   if (!res.ok) {
     let errText = 'Unable to export official report card PDF.';
@@ -103,7 +214,7 @@ export async function downloadReportCardDocx(
     headers.Authorization = `Bearer ${memoryAuthToken}`;
   }
   const schoolParam = schoolId ? `&schoolId=${encodeURIComponent(schoolId)}` : '';
-  const urlPath = `${API_BASE}/report-cards/${encodeURIComponent(reportCardId)}/docx?download=1&lang=${encodeURIComponent(lang)}${schoolParam}`;
+  const urlPath = `${getApiBaseUrl()}/report-cards/${encodeURIComponent(reportCardId)}/docx?download=1&lang=${encodeURIComponent(lang)}${schoolParam}`;
   const res = await fetch(urlPath, { headers });
   if (!res.ok) {
     let errText = 'Unable to export official report card Word document (.docx).';
@@ -138,10 +249,23 @@ async function request<T = any>(path: string, options: RequestInit = {}): Promis
     headers.Authorization = `Bearer ${memoryAuthToken}`;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${getApiBaseUrl()}${path}`, {
+      ...options,
+      headers,
+    });
+  } catch (err) {
+    // Safety fallback if a newly saved cross-origin domain is not reachable yet
+    if (getApiBaseUrl() !== DEFAULT_API_BASE) {
+      res = await fetch(`${DEFAULT_API_BASE}${path}`, {
+        ...options,
+        headers,
+      });
+    } else {
+      throw err;
+    }
+  }
 
   const contentType = res.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await res.json() : await res.text();

@@ -1,5 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { apiClient, getApiAuthToken } from '../../services/api/apiClient.ts';
+import {
+  apiClient,
+  getApiAuthToken,
+  getApiBaseUrl,
+  getConfiguredApiBaseUrl,
+  normalizeDomainOrigin,
+  setConfiguredSiteDomain,
+} from '../../services/api/apiClient.ts';
 import {
   Database,
   HardDrive,
@@ -447,6 +454,12 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
           maintenanceMode: Boolean(st.api.maintenanceMode),
           maintenanceBanner: st.api.maintenanceBanner || '',
         }));
+        setConfiguredSiteDomain(
+          st.api.publicDomain || statusRes?.environment?.domain,
+          st.api.effectiveApiBaseUrl || st.api.apiBaseUrl || statusRes?.environment?.apiBase
+        );
+      } else if (statusRes?.environment?.domain) {
+        setConfiguredSiteDomain(statusRes.environment.domain, statusRes.environment.apiBase);
       }
     } catch (err: any) {
       setBanner({ type: 'err', text: err.message || 'Unable to load platform infrastructure status.' });
@@ -600,7 +613,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
   const handleAccessFile = async (fileId: string, originalName: string) => {
     try {
       const token = getApiAuthToken();
-      const apiBase = ((import.meta as any).env?.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
+      const apiBase = getApiBaseUrl();
       const resp = await fetch(`${apiBase}/files/${fileId}/access`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
@@ -2717,7 +2730,11 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                     type="button"
                     onClick={() => {
                       const origin = window.location.origin;
-                      setApiPolicy((prev) => ({ ...prev, publicDomain: origin }));
+                      setApiPolicy((prev) => ({
+                        ...prev,
+                        publicDomain: origin,
+                        apiBaseUrl: `${origin}/api`,
+                      }));
                     }}
                     className="px-2 py-1 text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-100 rounded text-slate-700 cursor-pointer"
                   >
@@ -2758,16 +2775,42 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Central / Live API Base URL
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Effective API Base URL (<span className="font-mono">VITE_API_BASE_URL</span>)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const norm = normalizeDomainOrigin(apiPolicy.publicDomain);
+                      if (norm) {
+                        setApiPolicy((prev) => ({ ...prev, apiBaseUrl: `${norm}/api` }));
+                      }
+                    }}
+                    className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                  >
+                    Sync to Primary Domain
+                  </button>
+                </div>
                 <input
                   type="text"
                   value={apiPolicy.apiBaseUrl}
                   onChange={(e) => setApiPolicy({ ...apiPolicy, apiBaseUrl: e.target.value })}
-                  placeholder="/api or https://krrglobal.online/api"
+                  placeholder={(() => {
+                    const norm = normalizeDomainOrigin(apiPolicy.publicDomain);
+                    return norm ? `${norm}/api` : 'https://krrglobal.online/api';
+                  })()}
                   className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
                 />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Derived automatically from Primary Domain:{' '}
+                  <span className="font-mono text-slate-700">
+                    {(() => {
+                      const norm = normalizeDomainOrigin(apiPolicy.publicDomain);
+                      return norm ? `${norm}/api` : '—';
+                    })()}
+                  </span>
+                </p>
               </div>
             </div>
 
@@ -2889,9 +2932,29 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
             <button
               type="button"
               onClick={async () => {
-                await saveInfraSetting('api', apiPolicy, 'Live domains, CORS, and API gateway settings saved and synced.');
-                if (apiPolicy.publicDomain.trim()) {
-                  setSiteConfig((prev: any) => (prev ? { ...prev, domain: apiPolicy.publicDomain.trim() } : prev));
+                const normPrimary = normalizeDomainOrigin(apiPolicy.publicDomain);
+                const nextApiBase =
+                  apiPolicy.apiBaseUrl && apiPolicy.apiBaseUrl.trim() && apiPolicy.apiBaseUrl.trim() !== '/api'
+                    ? apiPolicy.apiBaseUrl.trim()
+                    : normPrimary
+                      ? `${normPrimary}/api`
+                      : '/api';
+                const payloadToSave = {
+                  ...apiPolicy,
+                  publicDomain: normPrimary || apiPolicy.publicDomain.trim(),
+                  apiBaseUrl: nextApiBase,
+                };
+                setApiPolicy(payloadToSave);
+                await saveInfraSetting(
+                  'api',
+                  payloadToSave,
+                  'Live domains, CORS, and API base URL saved and synced across the platform.'
+                );
+                setConfiguredSiteDomain(payloadToSave.publicDomain, payloadToSave.apiBaseUrl);
+                if (payloadToSave.publicDomain) {
+                  setSiteConfig((prev: any) =>
+                    prev ? { ...prev, domain: payloadToSave.publicDomain, apiBaseUrl: payloadToSave.apiBaseUrl } : prev
+                  );
                 }
               }}
               className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-lg cursor-pointer"
@@ -4451,7 +4514,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                 </div>
               </div>
               <QrCodeSvg
-                value={`${typeof window !== 'undefined' ? window.location.origin : 'https://krrglobal.online'}/api/public/saas/receipts/verify/${encodeURIComponent(saasReceiptPreview.verification_code || saasReceiptPreview.receipt_number)}`}
+                value={`${getConfiguredApiBaseUrl()}/public/saas/receipts/verify/${encodeURIComponent(saasReceiptPreview.verification_code || saasReceiptPreview.receipt_number)}`}
                 size={84}
               />
             </div>

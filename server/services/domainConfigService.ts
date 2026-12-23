@@ -18,6 +18,7 @@ export interface LiveDomainConfig {
 
 export interface ResolvedDomainSnapshot extends LiveDomainConfig {
   primaryDomain: string;
+  effectiveApiBaseUrl: string;
   supportEmail: string;
   allowedOrigins: string[];
   updatedAt: string;
@@ -107,6 +108,9 @@ export async function getResolvedDomainConfig(forceFresh = false): Promise<Resol
     DEFAULT_PRIMARY_DOMAIN;
 
   const apiBaseUrl = normalizeDomainOrPath(parsedApi.apiBaseUrl || parsedApi.apiBasePath || '/api', '/api');
+  const effectiveApiBaseUrl = /^https?:\/\//i.test(apiBaseUrl)
+    ? apiBaseUrl
+    : `${primaryDomain}${apiBaseUrl.startsWith('/') ? apiBaseUrl : `/${apiBaseUrl}`}`;
 
   const vercelDomains = String(parsedApi.vercelDomains ?? '').trim();
   const netlifyDomains = String(parsedApi.netlifyDomains ?? '').trim();
@@ -138,6 +142,7 @@ export async function getResolvedDomainConfig(forceFresh = false): Promise<Resol
     publicDomain: primaryDomain,
     primaryDomain,
     apiBaseUrl,
+    effectiveApiBaseUrl,
     vercelDomains,
     netlifyDomains,
     githubPagesDomains,
@@ -199,7 +204,17 @@ export async function syncPrimaryDomainAcrossSettings(
   } catch {
     apiObj = {};
   }
+  const previousDomain = normalizeOriginUrl(apiObj.publicDomain || '') || '';
   apiObj.publicDomain = normalized;
+  const currentApiBase = String(apiObj.apiBaseUrl || '').trim();
+  if (
+    !currentApiBase ||
+    currentApiBase === '/api' ||
+    (previousDomain && currentApiBase.toLowerCase().startsWith(previousDomain.toLowerCase()))
+  ) {
+    apiObj.apiBaseUrl = `${normalized}/api`;
+    apiObj.apiBasePath = `${normalized}/api`;
+  }
 
   await dbExecute(
     `INSERT INTO infrastructure_settings (key, value_json, updated_by, updated_at)

@@ -159,7 +159,7 @@ export async function createApp(): Promise<express.Express> {
         status: 'ok',
         service: 'krr-global-smis',
         domain: domainCfg?.primaryDomain || 'https://krrglobal.online',
-        apiBaseUrl: domainCfg?.apiBaseUrl || '/api',
+        apiBaseUrl: domainCfg?.effectiveApiBaseUrl || domainCfg?.apiBaseUrl || '/api',
         database: {
           engine,
           connected: true,

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { X, Printer, ShieldCheck, Clock, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { QrCodeSvg } from './QrCodeSvg';
-import { apiClient } from '../../services/api/apiClient';
+import { apiClient, getConfiguredApiBaseUrl } from '../../services/api/apiClient';
 import { useTenant } from '../../context/TenantContext';
 import { formatMoney } from '../../utils/currency';
 import {
@@ -51,7 +51,7 @@ export const OfficialReceiptModal: React.FC<ReceiptModalProps> = ({
 
   const primaryColor = tpl.primary_color || '#1e3a8a';
   const isFr = tpl.language === 'fr' || payment.system_language === 'fr';
-  const verifyUrl = `${window.location.origin}/api/finance/receipts/verify/${encodeURIComponent(
+  const verifyUrl = `${getConfiguredApiBaseUrl()}/finance/receipts/verify/${encodeURIComponent(
     payment.verification_code || payment.receipt_number
   )}`;
 
