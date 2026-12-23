@@ -161,10 +161,18 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
     host: '',
     port: 587,
     secure: false,
+    requireTls: true,
+    rejectUnauthorized: true,
     user: '',
     pass: '',
+    clearPassword: false,
     fromEmail: 'noreply@krrglobal.online',
     fromName: 'KRR Global Platform',
+    contactFormEnabled: true,
+    contactRecipientEmail: '',
+    replyToDefault: '',
+    sendAutoReply: true,
+    autoReplySubject: 'We received your message — KRR Global Support',
   });
   const [testEmailTo, setTestEmailTo] = useState('');
   const [apiPolicy, setApiPolicy] = useState({
@@ -398,10 +406,18 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
           host: st.smtp.host || '',
           port: st.smtp.port || 587,
           secure: Boolean(st.smtp.secure),
+          requireTls: st.smtp.requireTls !== undefined ? Boolean(st.smtp.requireTls) : !Boolean(st.smtp.secure) && (st.smtp.port || 587) === 587,
+          rejectUnauthorized: st.smtp.rejectUnauthorized !== undefined ? Boolean(st.smtp.rejectUnauthorized) : true,
           user: st.smtp.user || '',
           fromEmail: st.smtp.fromEmail || 'noreply@krrglobal.online',
           fromName: st.smtp.fromName || 'KRR Global Platform',
+          contactFormEnabled: st.smtp.contactFormEnabled !== undefined ? Boolean(st.smtp.contactFormEnabled) : true,
+          contactRecipientEmail: st.smtp.contactRecipientEmail || '',
+          replyToDefault: st.smtp.replyToDefault || '',
+          sendAutoReply: st.smtp.sendAutoReply !== undefined ? Boolean(st.smtp.sendAutoReply) : true,
+          autoReplySubject: st.smtp.autoReplySubject || 'We received your message — KRR Global Support',
           pass: '',
+          clearPassword: false,
         }));
       }
       if (st.api) {
@@ -2353,92 +2369,264 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
       {tab === 'smtp' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <h2 className="text-sm font-bold text-slate-900">SMTP Mail Delivery Configuration</h2>
-            <p className="text-xs text-slate-500">
-              Used for password reset links, email verification, and contact form notifications. Password is AES-256-GCM encrypted at rest and never returned in API responses.
-            </p>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">SMTP Mail &amp; Contact Form Configuration</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  The public contact form uses <strong>SMTP only</strong>. Password is AES-256-GCM encrypted at rest and never returned in API responses.
+                </p>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                  statusData?.smtp?.configured
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                }`}
+              >
+                {statusData?.smtp?.configured ? `SMTP READY (${statusData.smtp.source || 'active'})` : 'NOT CONFIGURED'}
+              </span>
+            </div>
+
+            {/* Quick Provider Presets */}
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-semibold text-slate-600">Quick SMTP Presets (auto-fills host, port &amp; TLS)</span>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: 'Gmail App Password', host: 'smtp.gmail.com', port: 465, secure: true, requireTls: false },
+                  { label: 'Hostinger / cPanel', host: 'smtp.hostinger.com', port: 465, secure: true, requireTls: false },
+                  { label: 'Zoho Mail', host: 'smtp.zoho.com', port: 465, secure: true, requireTls: false },
+                  { label: 'Brevo SMTP', host: 'smtp-relay.brevo.com', port: 587, secure: false, requireTls: true },
+                  { label: 'Resend SMTP', host: 'smtp.resend.com', port: 465, secure: true, requireTls: false },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() =>
+                      setSmtpForm((prev) => ({
+                        ...prev,
+                        host: preset.host,
+                        port: preset.port,
+                        secure: preset.secure,
+                        requireTls: preset.requireTls,
+                      }))
+                    }
+                    className="px-2.5 py-1 text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md cursor-pointer"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="grid grid-cols-3 gap-3">
               <div className="col-span-2">
-                <label className="block text-xs font-semibold text-slate-700 mb-1">SMTP Host</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">SMTP Host *</label>
                 <input
                   type="text"
                   value={smtpForm.host}
                   onChange={(e) => setSmtpForm({ ...smtpForm, host: e.target.value })}
-                  placeholder="smtp.resend.com / smtp.gmail.com"
-                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  placeholder="smtp.gmail.com / mail.yourdomain.com"
+                  className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Port</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Port *</label>
                 <input
                   type="number"
+                  min={1}
+                  max={65535}
                   value={smtpForm.port}
-                  onChange={(e) => setSmtpForm({ ...smtpForm, port: Number(e.target.value) })}
-                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  onChange={(e) => {
+                    const p = Number(e.target.value) || 587;
+                    setSmtpForm({
+                      ...smtpForm,
+                      port: p,
+                      secure: p === 465 ? true : p === 587 ? false : smtpForm.secure,
+                      requireTls: p === 587 ? true : p === 465 ? false : smtpForm.requireTls,
+                    });
+                  }}
+                  className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
                 />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-slate-700">
+              <label className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(smtpForm.secure)}
+                  onChange={(e) =>
+                    setSmtpForm({
+                      ...smtpForm,
+                      secure: e.target.checked,
+                      requireTls: e.target.checked ? false : smtpForm.requireTls,
+                    })
+                  }
+                />
+                <span>SSL/TLS (465)</span>
+              </label>
+              <label className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(smtpForm.requireTls)}
+                  onChange={(e) => setSmtpForm({ ...smtpForm, requireTls: e.target.checked })}
+                />
+                <span>Require STARTTLS</span>
+              </label>
+              <label className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(smtpForm.rejectUnauthorized)}
+                  onChange={(e) => setSmtpForm({ ...smtpForm, rejectUnauthorized: e.target.checked })}
+                />
+                <span>Verify TLS Cert</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">SMTP Username</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">SMTP Username *</label>
                 <input
                   type="text"
                   value={smtpForm.user}
                   onChange={(e) => setSmtpForm({ ...smtpForm, user: e.target.value })}
+                  placeholder="you@yourdomain.com"
                   className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
                 />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  SMTP Password {statusData?.settings?.smtp?.hasPassword ? '(Stored — Leave blank to keep)' : ''}
+                  SMTP Password {statusData?.settings?.smtp?.hasPassword ? '(Stored — blank keeps it)' : '*'}
                 </label>
                 <input
                   type="password"
                   value={smtpForm.pass}
-                  onChange={(e) => setSmtpForm({ ...smtpForm, pass: e.target.value })}
-                  placeholder="••••••••"
+                  onChange={(e) => setSmtpForm({ ...smtpForm, pass: e.target.value, clearPassword: false })}
+                  placeholder="App password or SMTP secret"
                   className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
                 />
+                {statusData?.settings?.smtp?.hasPassword && (
+                  <label className="flex items-center gap-1.5 text-[11px] text-rose-700 mt-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(smtpForm.clearPassword)}
+                      onChange={(e) => setSmtpForm({ ...smtpForm, clearPassword: e.target.checked, pass: '' })}
+                    />
+                    <span>Clear stored SMTP password on save</span>
+                  </label>
+                )}
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">From Email</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">From Email *</label>
                 <input
                   type="email"
                   value={smtpForm.fromEmail}
                   onChange={(e) => setSmtpForm({ ...smtpForm, fromEmail: e.target.value })}
+                  placeholder="noreply@yourdomain.com"
                   className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">From Name</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">From Display Name</label>
                 <input
                   type="text"
                   value={smtpForm.fromName}
                   onChange={(e) => setSmtpForm({ ...smtpForm, fromName: e.target.value })}
+                  placeholder="KRR Global Support"
                   className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
                 />
               </div>
             </div>
+
+            {/* Dedicated Contact Form SMTP Routing */}
+            <div className="pt-3 border-t border-slate-200 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">Contact Form SMTP Delivery</h3>
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(smtpForm.contactFormEnabled)}
+                    onChange={(e) => setSmtpForm({ ...smtpForm, contactFormEnabled: e.target.checked })}
+                  />
+                  <span>Enable Contact Form</span>
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Contact Form Recipient Email</label>
+                  <input
+                    type="email"
+                    value={smtpForm.contactRecipientEmail}
+                    onChange={(e) => setSmtpForm({ ...smtpForm, contactRecipientEmail: e.target.value })}
+                    placeholder={siteConfig?.supportEmail || 'Defaults to Support Email'}
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Leave blank to deliver to Public Support Email ({siteConfig?.supportEmail || 'not set'}).
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Default Reply-To Email (Optional)</label>
+                  <input
+                    type="email"
+                    value={smtpForm.replyToDefault}
+                    onChange={(e) => setSmtpForm({ ...smtpForm, replyToDefault: e.target.value })}
+                    placeholder="support@yourdomain.com"
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Contact inquiries automatically set Reply-To to the sender&apos;s email.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(smtpForm.sendAutoReply)}
+                    onChange={(e) => setSmtpForm({ ...smtpForm, sendAutoReply: e.target.checked })}
+                  />
+                  <span>Send SMTP Auto-Reply Confirmation</span>
+                </label>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Auto-Reply Subject</label>
+                  <input
+                    type="text"
+                    value={smtpForm.autoReplySubject}
+                    onChange={(e) => setSmtpForm({ ...smtpForm, autoReplySubject: e.target.value })}
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+            </div>
+
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => saveInfraSetting('smtp', smtpForm, 'Encrypted SMTP configuration saved.')}
-                className="px-4 py-2 bg-slate-900 text-white text-xs font-bold rounded-lg"
+                onClick={() => saveInfraSetting('smtp', smtpForm, 'Encrypted SMTP & contact form delivery settings saved.')}
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-lg cursor-pointer"
               >
-                Save SMTP Settings
+                Save SMTP &amp; Contact Settings
               </button>
               <button
                 type="button"
                 onClick={async () => {
-                  const res = await apiClient.post('/infrastructure/smtp/test');
-                  setBanner({
-                    type: res.connected ? 'ok' : 'err',
-                    text: res.connected ? 'SMTP handshake succeeded.' : res.error || 'SMTP connection failed.',
-                  });
+                  try {
+                    const res = await apiClient.post('/infrastructure/smtp/test', smtpForm);
+                    setBanner({
+                      type: res.connected ? 'ok' : 'err',
+                      text: res.connected
+                        ? `SMTP handshake succeeded (${res.host}:${res.port}).`
+                        : res.error || 'SMTP connection failed.',
+                    });
+                  } catch (e: any) {
+                    setBanner({ type: 'err', text: e.message });
+                  }
                 }}
-                className="px-4 py-2 bg-white border border-slate-300 text-xs font-semibold rounded-lg"
+                className="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold rounded-lg cursor-pointer"
               >
                 Verify Connection
               </button>
@@ -2455,13 +2643,16 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                 type="button"
                 onClick={async () => {
                   try {
-                    await apiClient.post('/infrastructure/smtp/send-test', { to: testEmailTo });
-                    setBanner({ type: 'ok', text: `Verification email dispatched to ${testEmailTo || 'your account'}.` });
+                    await apiClient.post('/infrastructure/smtp/send-test', {
+                      to: testEmailTo,
+                      smtp: smtpForm,
+                    });
+                    setBanner({ type: 'ok', text: `Verification email dispatched via SMTP to ${testEmailTo || 'your account'}.` });
                   } catch (e: any) {
                     setBanner({ type: 'err', text: e.message });
                   }
                 }}
-                className="px-3 py-1.5 bg-blue-700 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1.5"
+                className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>Send Test Email</span>
@@ -3598,6 +3789,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
               { label: 'Live Support Phone', ok: !isPlaceholderVal(siteConfig.supportPhone), detail: isPlaceholderVal(siteConfig.supportPhone) ? 'Placeholder hidden on public site until updated' : siteConfig.supportPhone },
               { label: 'Mobile Money Merchant Numbers', ok: liveMobileReady, detail: liveMobileReady ? 'Live numbers configured' : 'Update MoMo / OM numbers below' },
               { label: 'Published SEO Guides', ok: cmsArticles.length >= 15, detail: `${cmsArticles.length} published guides · ${cmsPages.length} pages` },
+              { label: 'Contact Form SMTP Delivery', ok: Boolean(statusData?.smtp?.configured), detail: statusData?.smtp?.configured ? 'SMTP configured for contact form' : 'Open SMTP tab to enable form' },
             ];
             return (
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
@@ -3607,6 +3799,13 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                     <p className="text-xs text-slate-500">Placeholder phone or Mobile Money numbers are automatically hidden from public pages until replaced with live details.</p>
                   </div>
                   <div className="flex items-center gap-3 text-xs font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setTab('smtp')}
+                      className="text-blue-700 hover:underline cursor-pointer"
+                    >
+                      Configure SMTP →
+                    </button>
                     <a href="/ads.txt" target="_blank" rel="noreferrer" className="text-blue-700 hover:underline">Open /ads.txt ↗</a>
                     <a href="/sitemap.xml" target="_blank" rel="noreferrer" className="text-blue-700 hover:underline">Open /sitemap.xml ↗</a>
                   </div>

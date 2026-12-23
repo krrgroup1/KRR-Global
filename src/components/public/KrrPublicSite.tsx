@@ -68,6 +68,7 @@ interface SiteConfig {
   heroTitle: string;
   heroSubtitle: string;
   heroCtaLabel: string;
+  contactFormSmtpReady?: boolean;
 }
 
 interface PublicPage {
@@ -1511,6 +1512,15 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
 
             <div className="md:col-span-7 bg-slate-50 border border-slate-200 rounded-2xl p-6 sm:p-8">
               <h2 className="text-xl font-bold text-slate-950 mb-4">Send an Institutional Inquiry</h2>
+              {siteConfig.contactFormSmtpReady === false && (
+                <div className="mb-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Email delivery via SMTP is currently being finalized. Please email{' '}
+                    <strong>{siteConfig.supportEmail}</strong> directly while SMTP settings are completed in the Super Admin dashboard.
+                  </span>
+                </div>
+              )}
               <form onSubmit={handleContactSubmit} className="space-y-4">
                 <div className="grid sm:grid-cols-2 gap-4">
                   <div>

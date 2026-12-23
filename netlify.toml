@@ -34,8 +34,28 @@
   status = 200
 
 [[redirects]]
+  from = "/workbox-*"
+  to = "/workbox-:splat"
+  status = 200
+
+[[redirects]]
   from = "/manifest.webmanifest"
   to = "/manifest.webmanifest"
+  status = 200
+
+[[redirects]]
+  from = "/pwa-*.png"
+  to = "/pwa-:splat.png"
+  status = 200
+
+[[redirects]]
+  from = "/apple-touch-icon.png"
+  to = "/apple-touch-icon.png"
+  status = 200
+
+[[redirects]]
+  from = "/icon.svg"
+  to = "/icon.svg"
   status = 200
 
 # SPA fallback (never forces over existing static files)
@@ -51,6 +71,7 @@
     X-Frame-Options = "SAMEORIGIN"
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"
 
 [[headers]]
   for = "/sw.js"
@@ -59,10 +80,35 @@
     Service-Worker-Allowed = "/"
 
 [[headers]]
+  for = "/workbox-*.js"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
   for = "/manifest.webmanifest"
   [headers.values]
     Content-Type = "application/manifest+json; charset=utf-8"
     Cache-Control = "public, max-age=3600"
+
+[[headers]]
+  for = "/pwa-*.png"
+  [headers.values]
+    Cache-Control = "public, max-age=2592000"
+
+[[headers]]
+  for = "/apple-touch-icon.png"
+  [headers.values]
+    Cache-Control = "public, max-age=2592000"
+
+[[headers]]
+  for = "/icon.svg"
+  [headers.values]
+    Cache-Control = "public, max-age=2592000"
+
+[[headers]]
+  for = "/assets/images/*"
+  [headers.values]
+    Cache-Control = "public, max-age=2592000"
 
 [[headers]]
   for = "/assets/*"

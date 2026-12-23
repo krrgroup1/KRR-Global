@@ -83,6 +83,9 @@ export default defineConfig(async ({ command }) => {
             /^\/robots\.txt$/,
             /^\/sitemap\.xml$/,
             /^\/ads\.txt$/,
+            /^\/workbox-/,
+            /^\/manifest\.webmanifest$/,
+            /^\/sw\.js$/,
           ],
           runtimeCaching: [
             {

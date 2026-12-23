@@ -30,8 +30,10 @@ import {
   getCloudinaryCredentials,
 } from './services/cloudinaryService.ts';
 import {
+  resolveSmtpConfig,
   testSmtpConnection,
   sendTransactionalEmail,
+  escapeEmailHtml,
 } from './services/emailService.ts';
 import { runSqliteToNeonMigration } from './migrateSqliteToNeon.ts';
 import { getRedactedSecretsAudit } from './services/envSecretsService.ts';
@@ -74,6 +76,7 @@ export function buildInfrastructureRouter(): Router {
         dbQueryAll<any>(`SELECT id, code, name, provider_type, account_name, account_number, ussd_code, instructions, currency, display_order FROM payment_methods WHERE is_enabled = 1 ORDER BY display_order ASC, name ASC`),
       ]);
 
+      const smtpCfg = await resolveSmtpConfig().catch(() => null);
       res.json({
         siteConfig: siteConfig
           ? {
@@ -91,6 +94,7 @@ export function buildInfrastructureRouter(): Router {
               heroTitle: siteConfig.hero_title,
               heroSubtitle: siteConfig.hero_subtitle,
               heroCtaLabel: siteConfig.hero_cta_label,
+              contactFormSmtpReady: Boolean(smtpCfg?.configured && smtpCfg?.contactFormEnabled && (smtpCfg?.contactRecipientEmail || siteConfig.support_email)),
               updatedAt: siteConfig.updated_at,
             }
           : null,
@@ -152,34 +156,115 @@ export function buildInfrastructureRouter(): Router {
     try {
       const ip = req.ip || req.socket.remoteAddress || '';
       if (!checkRateLimit(`public_contact:${ip}`, 8, 60_000)) {
-        return res.status(429).json({ error: 'Too many inquiries submitted. Please wait a minute.' });
+        return res.status(429).json({ error: 'Too many inquiries submitted. Please wait a minute and try again.' });
       }
       const { fullName, email, schoolName, subject, message } = req.body || {};
-      if (!fullName || !email || !subject || !message) {
+      const cleanName = String(fullName || '').trim();
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      const cleanSchool = String(schoolName || '').trim();
+      const cleanSubject = String(subject || '').trim();
+      const cleanMessage = String(message || '').trim();
+
+      if (!cleanName || !cleanEmail || !cleanSubject || !cleanMessage) {
         return res.status(400).json({ error: 'Full name, email, subject, and message are required.' });
       }
-      const cleanEmail = String(email).trim().toLowerCase();
-      if (!cleanEmail.includes('@')) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
         return res.status(400).json({ error: 'Please provide a valid email address.' });
       }
+      if (cleanMessage.length > 5000 || cleanSubject.length > 200) {
+        return res.status(400).json({ error: 'Subject or message exceeds maximum allowed length.' });
+      }
+
+      // Strictly enforce SMTP-only delivery configured in Super Admin dashboard
+      const smtpCfg = await resolveSmtpConfig();
+      if (!smtpCfg.contactFormEnabled) {
+        return res.status(503).json({
+          error: 'The contact form is temporarily disabled by the site administrator.',
+        });
+      }
+      if (!smtpCfg.configured) {
+        return res.status(503).json({
+          error: 'Contact form email delivery is not configured yet. Please configure SMTP settings in the Super Admin dashboard.',
+        });
+      }
+
+      const site = await dbQueryOne<any>(`SELECT brand_name, support_email FROM public_site_config WHERE id = 'default'`);
+      const recipientEmail = (smtpCfg.contactRecipientEmail || site?.support_email || '').trim();
+      if (!recipientEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+        return res.status(503).json({
+          error: 'No valid contact recipient email is configured. Set a Support Email or Contact Recipient Email in Super Admin settings.',
+        });
+      }
+
+      const brandName = String(site?.brand_name || 'KRR Global').trim();
+      const textBody = [
+        `New contact form inquiry via ${brandName}`,
+        `Name: ${cleanName}`,
+        `Email: ${cleanEmail}`,
+        `School / Organization: ${cleanSchool || 'N/A'}`,
+        `Subject: ${cleanSubject}`,
+        '',
+        cleanMessage,
+      ].join('\n');
+
+      const htmlBody = `
+        <div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;color:#0f172a;line-height:1.6">
+          <h2 style="margin:0 0 12px;font-size:18px;border-bottom:1px solid #e2e8f0;padding-bottom:8px;">
+            New Contact Inquiry — ${escapeEmailHtml(brandName)}
+          </h2>
+          <p style="margin:4px 0"><strong>From:</strong> ${escapeEmailHtml(cleanName)} (&lt;${escapeEmailHtml(cleanEmail)}&gt;)</p>
+          <p style="margin:4px 0"><strong>School / Organization:</strong> ${escapeEmailHtml(cleanSchool || 'N/A')}</p>
+          <p style="margin:4px 0"><strong>Subject:</strong> ${escapeEmailHtml(cleanSubject)}</p>
+          <div style="margin-top:16px;padding:14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;white-space:pre-line">${escapeEmailHtml(cleanMessage)}</div>
+        </div>
+      `;
+
+      let sendResult;
+      try {
+        sendResult = await sendTransactionalEmail({
+          to: recipientEmail,
+          replyTo: cleanEmail,
+          subject: `[${brandName} Contact] ${cleanSubject}`,
+          text: textBody,
+          html: htmlBody,
+        });
+      } catch (smtpErr: any) {
+        return res.status(502).json({
+          error: 'Unable to send your message via SMTP right now. Please verify SMTP server settings or try again later.',
+          detail: process.env.NODE_ENV !== 'production' ? smtpErr?.message : undefined,
+        });
+      }
+
+      if (!sendResult.delivered) {
+        return res.status(503).json({
+          error: sendResult.reason || 'SMTP delivery failed. Contact form requires active SMTP configuration.',
+        });
+      }
+
       const id = `inq_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
       const now = new Date().toISOString();
       await dbExecute(
         `INSERT INTO contact_inquiries (id, full_name, email, school_name, subject, message, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'new', ?)`,
-        [id, String(fullName).trim(), cleanEmail, String(schoolName || '').trim(), String(subject).trim(), String(message).trim(), now]
+         VALUES (?, ?, ?, ?, ?, ?, 'sent_smtp', ?)`,
+        [id, cleanName, cleanEmail, cleanSchool, cleanSubject, cleanMessage, now]
       );
 
-      const site = await dbQueryOne<any>(`SELECT support_email FROM public_site_config WHERE id = 'default'`);
-      if (site?.support_email) {
+      // Optional SMTP auto-reply confirmation to sender (non-blocking if secondary auto-reply fails)
+      if (smtpCfg.sendAutoReply) {
         await sendTransactionalEmail({
-          to: site.support_email,
-          subject: `[KRR Global Contact] ${subject}`,
-          text: `From: ${fullName} <${cleanEmail}>\nSchool: ${schoolName || 'N/A'}\n\n${message}`,
+          to: cleanEmail,
+          subject: smtpCfg.autoReplySubject || `We received your message — ${brandName}`,
+          text: `Hello ${cleanName},\n\nThank you for contacting ${brandName}. Your message ("${cleanSubject}") was received via email and our support desk will reply directly.\n\nBest regards,\n${brandName} Support`,
         }).catch(() => {});
       }
 
-      res.status(201).json({ ok: true, inquiryId: id, message: 'Thank you. Your inquiry has been recorded by KRR Global Support.' });
+      res.status(201).json({
+        ok: true,
+        inquiryId: id,
+        deliveredVia: 'smtp',
+        messageId: sendResult.messageId,
+        message: 'Your message has been sent via email. Our support team will reply directly to your address.',
+      });
     } catch (err) {
       next(err);
     }
@@ -553,9 +638,10 @@ export function buildInfrastructureRouter(): Router {
     }
   });
 
-  router.post('/infrastructure/smtp/test', async (_req, res, next) => {
+  router.post('/infrastructure/smtp/test', async (req, res, next) => {
     try {
-      const result = await testSmtpConnection();
+      const override = req.body && Object.keys(req.body).length > 0 ? req.body : undefined;
+      const result = await testSmtpConnection(override);
       res.json(result);
     } catch (err) {
       next(err);
@@ -565,11 +651,15 @@ export function buildInfrastructureRouter(): Router {
   router.post('/infrastructure/smtp/send-test', async (req, res, next) => {
     try {
       const to = String(req.body?.to || req.auth!.user.email).trim();
-      const result = await sendTransactionalEmail({
-        to,
-        subject: 'KRR Global Platform – SMTP Health Verification',
-        text: `This is an automated verification email from KRR Global (https://krrglobal.online) triggered by ${req.auth!.user.email} at ${new Date().toISOString()}.`,
-      });
+      const override = req.body?.smtp && typeof req.body.smtp === 'object' ? req.body.smtp : undefined;
+      const result = await sendTransactionalEmail(
+        {
+          to,
+          subject: 'KRR Global Platform – SMTP Health Verification',
+          text: `This is an automated verification email from KRR Global (https://krrglobal.online) triggered by ${req.auth!.user.email} at ${new Date().toISOString()}.\n\nYour contact form and transactional email delivery are connected via SMTP.`,
+        },
+        override
+      );
       if (!result.delivered) {
         return res.status(400).json({ error: result.reason || 'SMTP not configured.' });
       }
@@ -599,12 +689,35 @@ export function buildInfrastructureRouter(): Router {
       const payload = { ...(req.body || {}) };
 
       if (key === 'smtp') {
-        if (payload.pass && String(payload.pass).trim().length > 0) {
+        const emailFields: Array<[string, string]> = [
+          ['fromEmail', 'From Email'],
+          ['contactRecipientEmail', 'Contact Recipient Email'],
+          ['replyToDefault', 'Default Reply-To Email'],
+        ];
+        for (const [field, label] of emailFields) {
+          const val = String(payload[field] ?? '').trim();
+          if (val && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)) {
+            return res.status(400).json({ error: `${label} must be a valid email address.` });
+          }
+          if (payload[field] !== undefined) payload[field] = val;
+        }
+        if (payload.port !== undefined) {
+          const p = Number(payload.port);
+          if (!Number.isFinite(p) || p < 1 || p > 65535) {
+            return res.status(400).json({ error: 'SMTP Port must be between 1 and 65535.' });
+          }
+          payload.port = p;
+        }
+        if (payload.clearPassword === true) {
+          delete payload.encryptedPass;
+          delete existingVal.encryptedPass;
+        } else if (payload.pass && String(payload.pass).trim().length > 0) {
           payload.encryptedPass = encryptSecret(String(payload.pass).trim());
         } else if (existingVal.encryptedPass) {
           payload.encryptedPass = existingVal.encryptedPass;
         }
         delete payload.pass;
+        delete payload.clearPassword;
       }
 
       const merged = { ...existingVal, ...payload };
