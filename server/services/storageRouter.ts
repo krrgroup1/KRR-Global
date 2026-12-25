@@ -88,6 +88,12 @@ export async function storeFileUnified(input: UnifiedStoreFileInput): Promise<St
     effectiveMaxBytes
   );
 
+  // Enforce active school SaaS plan storage quota strictly against live Neon file records
+  if (input.schoolId && input.entityType !== 'system_backup') {
+    const { enforceSchoolPlanLimit } = await import('./subscriptionService.ts');
+    await enforceSchoolPlanLimit(input.schoolId, 'storage', buffer.length);
+  }
+
   const fileId = `fil_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   const isImage = input.mimeType.startsWith('image/');
   const targetBucket = resolveSupabaseBucket(isImage, input.entityType, input.bucket);

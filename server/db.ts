@@ -467,7 +467,7 @@ export async function getTableCounts(): Promise<Record<string, number>> {
   return counts;
 }
 
-export const CORE_SCHEMA_VERSION = '2026-12-22-v4';
+export const CORE_SCHEMA_VERSION = '2026-12-25-v5';
 
 export async function initializeSchemaOnExecutor(
   exec: DbExecutor
@@ -1043,9 +1043,10 @@ export async function initializeSchemaOnExecutor(
       annual_price ${numType} NOT NULL DEFAULT 0,
       currency TEXT NOT NULL DEFAULT 'XAF',
       trial_days INTEGER NOT NULL DEFAULT 14,
-      max_students INTEGER NOT NULL DEFAULT 500,
-      max_staff INTEGER NOT NULL DEFAULT 60,
-      storage_limit_gb INTEGER NOT NULL DEFAULT 25,
+      annual_duration_days INTEGER NOT NULL DEFAULT 365,
+      max_students INTEGER NOT NULL DEFAULT 350,
+      max_staff INTEGER NOT NULL DEFAULT 35,
+      storage_limit_gb INTEGER NOT NULL DEFAULT 15,
       features_json TEXT NOT NULL DEFAULT '[]',
       is_featured INTEGER NOT NULL DEFAULT 0,
       is_active INTEGER NOT NULL DEFAULT 1,
@@ -2267,9 +2268,14 @@ export async function initializeSchemaOnExecutor(
       monthly_price ${numType} NOT NULL DEFAULT 0,
       annual_price ${numType} NOT NULL DEFAULT 0,
       currency TEXT NOT NULL DEFAULT 'XAF',
-      monthly_quota INTEGER NOT NULL DEFAULT 10000,
+      monthly_quota INTEGER NOT NULL DEFAULT 25000,
       rate_limit_per_min INTEGER NOT NULL DEFAULT 60,
-      burst_limit INTEGER NOT NULL DEFAULT 20,
+      burst_limit INTEGER NOT NULL DEFAULT 60,
+      max_api_keys INTEGER NOT NULL DEFAULT 2,
+      ip_allowlist_enabled INTEGER NOT NULL DEFAULT 0,
+      openapi_access INTEGER NOT NULL DEFAULT 0,
+      multi_tenant_access INTEGER NOT NULL DEFAULT 0,
+      priority_support INTEGER NOT NULL DEFAULT 0,
       included_products_json TEXT NOT NULL DEFAULT '[]',
       included_scopes_json TEXT NOT NULL DEFAULT '[]',
       requires_approval INTEGER NOT NULL DEFAULT 0,
@@ -2290,10 +2296,16 @@ export async function initializeSchemaOnExecutor(
       transaction_ref TEXT DEFAULT '',
       payer_phone TEXT DEFAULT '',
       status TEXT NOT NULL DEFAULT 'pending_approval',
-      monthly_quota INTEGER NOT NULL DEFAULT 2500,
+      monthly_quota INTEGER NOT NULL DEFAULT 25000,
       quota_used INTEGER NOT NULL DEFAULT 0,
+      quota_reset_month TEXT DEFAULT '',
       rate_limit_per_min INTEGER NOT NULL DEFAULT 60,
-      burst_limit INTEGER NOT NULL DEFAULT 20,
+      burst_limit INTEGER NOT NULL DEFAULT 60,
+      max_api_keys INTEGER NOT NULL DEFAULT 2,
+      ip_allowlist_enabled INTEGER NOT NULL DEFAULT 0,
+      openapi_access INTEGER NOT NULL DEFAULT 0,
+      multi_tenant_access INTEGER NOT NULL DEFAULT 0,
+      priority_support INTEGER NOT NULL DEFAULT 0,
       allowed_products_json TEXT NOT NULL DEFAULT '[]',
       allowed_scopes_json TEXT NOT NULL DEFAULT '[]',
       verified_by TEXT,
@@ -2606,6 +2618,47 @@ async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
     ['issued_report_cards', issuedReportCols],
     ['report_card_versions', reportVersionCols],
     ['public_site_config', publicSiteConfigCols],
+    [
+      'school_configs',
+      [
+        { name: 'draft_config_json', pgDef: 'TEXT' },
+        { name: 'version_history_json', pgDef: "TEXT NOT NULL DEFAULT '[]'" },
+      ],
+    ],
+    [
+      'saas_plans',
+      [
+        { name: 'annual_duration_days', pgDef: 'INTEGER NOT NULL DEFAULT 365' },
+        { name: 'trial_days', pgDef: 'INTEGER NOT NULL DEFAULT 14' },
+      ],
+    ],
+    [
+      'api_plans',
+      [
+        { name: 'max_api_keys', pgDef: 'INTEGER NOT NULL DEFAULT 2' },
+        { name: 'ip_allowlist_enabled', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
+        { name: 'openapi_access', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
+        { name: 'multi_tenant_access', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
+        { name: 'priority_support', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
+      ],
+    ],
+    [
+      'api_licenses',
+      [
+        { name: 'quota_reset_month', pgDef: "TEXT DEFAULT ''" },
+        { name: 'max_api_keys', pgDef: 'INTEGER NOT NULL DEFAULT 2' },
+        { name: 'ip_allowlist_enabled', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
+        { name: 'openapi_access', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
+        { name: 'multi_tenant_access', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
+        { name: 'priority_support', pgDef: 'INTEGER NOT NULL DEFAULT 0' },
+      ],
+    ],
+    [
+      'developer_apps',
+      [
+        { name: 'ip_allowlist_json', pgDef: "TEXT NOT NULL DEFAULT '[]'" },
+      ],
+    ],
   ];
 
   // Batch all ALTER TABLE statements into a single multi-statement round-trip on Neon PostgreSQL

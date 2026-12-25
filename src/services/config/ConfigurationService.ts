@@ -21,12 +21,24 @@ import { ConfigValidator } from '../../engine/config/configValidator.ts';
 import { SecretSanitizer } from '../../engine/config/secretSanitizer.ts';
 import { logger } from '../logging/LoggerService.ts';
 import { ConfigurationError, TenantNotFoundError, ValidationError } from '../../types/errors.ts';
+import { apiClient, getApiAuthToken } from '../api/apiClient.ts';
+
+export interface ServerConfigPayload {
+  schoolId?: string;
+  school?: any;
+  version?: number;
+  modules?: Record<string, boolean>;
+  completeConfig?: Partial<CompleteSchoolConfiguration> | null;
+  draftConfig?: Partial<CompleteSchoolConfiguration> | null;
+  versionHistory?: ConfigVersionSnapshot[];
+  updatedAt?: string;
+}
 
 export class ConfigurationService implements IConfigurationService {
   private static instance: ConfigurationService;
   private coreDataEngine: CoreDataEngine;
 
-  // School Configurations: Published vs Working Draft
+  // School Configurations: Published vs Working Draft (hydrated from live PostgreSQL)
   private publishedConfigs: Map<string, CompleteSchoolConfiguration> = new Map();
   private draftConfigs: Map<string, CompleteSchoolConfiguration> = new Map();
   private versionHistories: Map<string, ConfigVersionSnapshot[]> = new Map();
@@ -44,6 +56,96 @@ export class ConfigurationService implements IConfigurationService {
       ConfigurationService.instance = new ConfigurationService();
     }
     return ConfigurationService.instance;
+  }
+
+  private mergeOntoDefaults(
+    base: CompleteSchoolConfiguration,
+    incoming?: Partial<CompleteSchoolConfiguration> | null,
+    modulesFallback?: Record<string, boolean>
+  ): CompleteSchoolConfiguration {
+    const merged: CompleteSchoolConfiguration = JSON.parse(JSON.stringify(base));
+    if (incoming && typeof incoming === 'object') {
+      for (const key of Object.keys(incoming) as (keyof CompleteSchoolConfiguration)[]) {
+        const val = incoming[key];
+        if (val === undefined || val === null) continue;
+        if (
+          typeof val === 'object' &&
+          !Array.isArray(val) &&
+          typeof merged[key] === 'object' &&
+          merged[key] !== null &&
+          !Array.isArray(merged[key])
+        ) {
+          (merged as any)[key] = { ...(merged[key] as any), ...(val as any) };
+        } else {
+          (merged as any)[key] = JSON.parse(JSON.stringify(val));
+        }
+      }
+    }
+    if (modulesFallback && typeof modulesFallback === 'object' && Object.keys(modulesFallback).length > 0) {
+      const hasIncomingModules =
+        incoming?.modules?.enabledModules &&
+        typeof incoming.modules.enabledModules === 'object' &&
+        Object.keys(incoming.modules.enabledModules).length > 0;
+      if (!hasIncomingModules) {
+        merged.modules = {
+          ...(merged.modules || ({} as any)),
+          enabledModules: { ...(merged.modules?.enabledModules || {}), ...modulesFallback },
+        };
+      }
+    }
+    return merged;
+  }
+
+  public hydrateFromServer(schoolId: string, payload: ServerConfigPayload): CompleteSchoolConfiguration {
+    const serverSchoolPayload = payload.school?.payload && typeof payload.school.payload === 'object'
+      ? {
+          ...payload.school.payload,
+          id: payload.school.id || schoolId,
+          name: payload.school.name || payload.school.payload.name,
+          shortName: payload.school.short_name || payload.school.payload.shortName,
+          motto: payload.school.motto ?? payload.school.payload.motto,
+          email: payload.school.email ?? payload.school.payload.email,
+          phone: payload.school.phone ?? payload.school.payload.phone,
+          website: payload.school.website ?? payload.school.payload.website,
+        }
+      : undefined;
+
+    const existingSchool = this.coreDataEngine.getSchool(schoolId);
+    const schoolBase = serverSchoolPayload || existingSchool || undefined;
+    const baseDefaults = createDefaultSchoolConfiguration(schoolId, schoolBase as any);
+
+    const published = this.mergeOntoDefaults(baseDefaults, payload.completeConfig, payload.modules);
+    published.schoolId = schoolId;
+    published.version = Number(payload.version || published.version || 1);
+    if (payload.updatedAt) {
+      published.updatedAt = payload.updatedAt;
+    }
+
+    const draftSource = payload.draftConfig && Object.keys(payload.draftConfig).length > 0
+      ? payload.draftConfig
+      : payload.completeConfig;
+    const draft = this.mergeOntoDefaults(baseDefaults, draftSource, payload.modules);
+    draft.schoolId = schoolId;
+
+    this.publishedConfigs.set(schoolId, published);
+    this.draftConfigs.set(schoolId, draft);
+
+    if (Array.isArray(payload.versionHistory) && payload.versionHistory.length > 0) {
+      this.versionHistories.set(schoolId, payload.versionHistory);
+    }
+
+    this.syncWithCoreEngine(schoolId, published);
+    if (published.branding) {
+      ConfigEngine.applySchoolTheme(published.branding, {
+        name: published.profile?.name,
+        shortName: published.profile?.shortName,
+        faviconUrl: published.branding?.faviconUrl,
+        logoUrl: published.branding?.logoUrl,
+      });
+    }
+
+    this.notifyListeners(schoolId, draft);
+    return this.getWorkingDraft(schoolId);
   }
 
   private initializeDefaultTenants() {
@@ -129,28 +231,37 @@ export class ConfigurationService implements IConfigurationService {
     actor: string = 'School Administrator'
   ): Promise<CompleteSchoolConfiguration> {
     this.ensureTenantConfig(schoolId);
-    const currentDraft = this.draftConfigs.get(schoolId)!;
+    const nextDraft: CompleteSchoolConfiguration = JSON.parse(JSON.stringify(this.draftConfigs.get(schoolId)!));
 
     // Validate category before updating draft
-    const mergedCategory = { ...currentDraft[categoryKey], ...update };
-    const valResult = ConfigValidator.validateCategory(categoryKey, mergedCategory, currentDraft);
+    const mergedCategory = { ...nextDraft[categoryKey], ...update };
+    const valResult = ConfigValidator.validateCategory(categoryKey, mergedCategory, nextDraft);
     if (!valResult.isValid) {
       const errorMsg = valResult.issues.map((i) => `${i.field}: ${i.message}`).join(', ');
       throw new ValidationError(`Configuration validation failed for category '${categoryKey}': ${errorMsg}`);
     }
 
-    currentDraft[categoryKey] = mergedCategory as any;
-    currentDraft.updatedAt = new Date().toISOString();
-    currentDraft.status = 'draft';
+    nextDraft[categoryKey] = mergedCategory as any;
+    nextDraft.updatedAt = new Date().toISOString();
+    nextDraft.status = 'draft';
 
-    this.draftConfigs.set(schoolId, currentDraft);
+    // Persist directly to live PostgreSQL when authenticated — never fake success on failure
+    if (getApiAuthToken()) {
+      await apiClient.put('/config/draft', {
+        schoolId,
+        draftConfig: nextDraft,
+        categoryKey,
+      });
+    }
+
+    this.draftConfigs.set(schoolId, nextDraft);
     logger.info('ConfigurationService', `Saved draft changes for category '${categoryKey}' in school ${schoolId}`, {
       schoolId,
       actor,
       categoryKey,
     });
 
-    this.notifyListeners(schoolId, currentDraft);
+    this.notifyListeners(schoolId, nextDraft);
     return this.getWorkingDraft(schoolId);
   }
 
@@ -169,46 +280,69 @@ export class ConfigurationService implements IConfigurationService {
       throw new ValidationError(`Cannot publish invalid configuration: ${errorMsg}`);
     }
 
-    const currentPublished = this.publishedConfigs.get(schoolId)!;
-    const nextVersion = (currentPublished.version || 1) + 1;
-    const now = new Date().toISOString();
+    let publishedConfig: CompleteSchoolConfiguration;
+    let nextHistory: ConfigVersionSnapshot[];
 
-    const publishedConfig: CompleteSchoolConfiguration = {
-      ...JSON.parse(JSON.stringify(draft)),
-      version: nextVersion,
-      status: 'published',
-      publishedAt: now,
-      updatedAt: now,
-      publishedBy: actor,
-      changeSummary: changeSummary || `Published configuration version ${nextVersion}`,
-    };
+    if (getApiAuthToken()) {
+      const res = await apiClient.post('/config/publish', {
+        schoolId,
+        config: draft,
+        changeSummary,
+      });
+      if (!res?.publishedConfig) {
+        throw new ConfigurationError('Server did not return published configuration.', schoolId);
+      }
+      const school = this.coreDataEngine.getSchool(schoolId);
+      const baseDefaults = createDefaultSchoolConfiguration(schoolId, school || undefined);
+      publishedConfig = this.mergeOntoDefaults(baseDefaults, res.publishedConfig);
+      publishedConfig.schoolId = schoolId;
+      publishedConfig.version = Number(res.version || publishedConfig.version || 1);
+      publishedConfig.status = 'published';
+      nextHistory = Array.isArray(res.versionHistory) ? res.versionHistory : (this.versionHistories.get(schoolId) || []);
+    } else {
+      const currentPublished = this.publishedConfigs.get(schoolId)!;
+      const nextVersion = (currentPublished.version || 1) + 1;
+      const now = new Date().toISOString();
+
+      publishedConfig = {
+        ...JSON.parse(JSON.stringify(draft)),
+        version: nextVersion,
+        status: 'published',
+        publishedAt: now,
+        updatedAt: now,
+        publishedBy: actor,
+        changeSummary: changeSummary || `Published configuration version ${nextVersion}`,
+      };
+
+      const snapshot: ConfigVersionSnapshot = {
+        id: `snap_${schoolId}_v${nextVersion}`,
+        schoolId,
+        version: nextVersion,
+        publishedAt: now,
+        publishedBy: actor,
+        changeSummary: publishedConfig.changeSummary || `Version ${nextVersion}`,
+        config: JSON.parse(JSON.stringify(publishedConfig)),
+      };
+      nextHistory = [snapshot, ...(this.versionHistories.get(schoolId) || [])];
+    }
 
     // Store in published map and sync working draft
     this.publishedConfigs.set(schoolId, publishedConfig);
     this.draftConfigs.set(schoolId, JSON.parse(JSON.stringify(publishedConfig)));
-
-    // Create immutable version snapshot in history
-    const snapshot: ConfigVersionSnapshot = {
-      id: `snap_${schoolId}_v${nextVersion}`,
-      schoolId,
-      version: nextVersion,
-      publishedAt: now,
-      publishedBy: actor,
-      changeSummary: publishedConfig.changeSummary || `Version ${nextVersion}`,
-      config: JSON.parse(JSON.stringify(publishedConfig)),
-    };
-
-    const history = this.versionHistories.get(schoolId) || [];
-    history.unshift(snapshot);
-    this.versionHistories.set(schoolId, history);
+    this.versionHistories.set(schoolId, nextHistory);
 
     // Synchronize core engines & apply live CSS variables
     this.syncWithCoreEngine(schoolId, publishedConfig);
-    ConfigEngine.applySchoolTheme(publishedConfig.branding);
+    ConfigEngine.applySchoolTheme(publishedConfig.branding, {
+      name: publishedConfig.profile?.name,
+      shortName: publishedConfig.profile?.shortName,
+      faviconUrl: publishedConfig.branding?.faviconUrl,
+      logoUrl: publishedConfig.branding?.logoUrl,
+    });
 
-    logger.info('ConfigurationService', `Successfully published configuration v${nextVersion} for ${schoolId}`, {
+    logger.info('ConfigurationService', `Successfully published configuration v${publishedConfig.version} for ${schoolId}`, {
       schoolId,
-      version: nextVersion,
+      version: publishedConfig.version,
       actor,
     });
 
@@ -218,10 +352,21 @@ export class ConfigurationService implements IConfigurationService {
 
   public async revertDraft(schoolId: string): Promise<CompleteSchoolConfiguration> {
     this.ensureTenantConfig(schoolId);
-    const published = this.publishedConfigs.get(schoolId)!;
-    const revertedDraft = JSON.parse(JSON.stringify(published));
-    this.draftConfigs.set(schoolId, revertedDraft);
+    let revertedDraft: CompleteSchoolConfiguration;
 
+    if (getApiAuthToken()) {
+      const res = await apiClient.post('/config/revert', { schoolId });
+      const school = this.coreDataEngine.getSchool(schoolId);
+      const baseDefaults = createDefaultSchoolConfiguration(schoolId, school || undefined);
+      revertedDraft = res?.publishedConfig
+        ? this.mergeOntoDefaults(baseDefaults, res.publishedConfig)
+        : JSON.parse(JSON.stringify(this.publishedConfigs.get(schoolId)!));
+      this.publishedConfigs.set(schoolId, JSON.parse(JSON.stringify(revertedDraft)));
+    } else {
+      revertedDraft = JSON.parse(JSON.stringify(this.publishedConfigs.get(schoolId)!));
+    }
+
+    this.draftConfigs.set(schoolId, revertedDraft);
     logger.info('ConfigurationService', `Reverted working draft to published version for school ${schoolId}`, { schoolId });
     this.notifyListeners(schoolId, revertedDraft);
     return this.getWorkingDraft(schoolId);
@@ -236,19 +381,27 @@ export class ConfigurationService implements IConfigurationService {
     const school = this.coreDataEngine.getSchool(schoolId);
     const freshDefaults = createDefaultSchoolConfiguration(schoolId, school || undefined);
 
-    const currentDraft = this.draftConfigs.get(schoolId)!;
-    currentDraft[categoryKey] = freshDefaults[categoryKey] as any;
-    currentDraft.updatedAt = new Date().toISOString();
-    currentDraft.status = 'draft';
+    const nextDraft: CompleteSchoolConfiguration = JSON.parse(JSON.stringify(this.draftConfigs.get(schoolId)!));
+    nextDraft[categoryKey] = freshDefaults[categoryKey] as any;
+    nextDraft.updatedAt = new Date().toISOString();
+    nextDraft.status = 'draft';
 
-    this.draftConfigs.set(schoolId, currentDraft);
+    if (getApiAuthToken()) {
+      await apiClient.put('/config/draft', {
+        schoolId,
+        draftConfig: nextDraft,
+        categoryKey,
+      });
+    }
+
+    this.draftConfigs.set(schoolId, nextDraft);
     logger.info('ConfigurationService', `Reset category '${categoryKey}' to sensible defaults for school ${schoolId}`, {
       schoolId,
       categoryKey,
       actor,
     });
 
-    this.notifyListeners(schoolId, currentDraft);
+    this.notifyListeners(schoolId, nextDraft);
     return this.getWorkingDraft(schoolId);
   }
 
@@ -264,48 +417,70 @@ export class ConfigurationService implements IConfigurationService {
     actor: string = 'School Administrator'
   ): Promise<CompleteSchoolConfiguration> {
     this.ensureTenantConfig(schoolId);
-    const history = this.versionHistories.get(schoolId) || [];
-    const targetSnapshot = history.find((s) => s.version === versionNumber);
+    let rolledBackConfig: CompleteSchoolConfiguration;
+    let nextHistory: ConfigVersionSnapshot[];
 
-    if (!targetSnapshot) {
-      throw new ConfigurationError(`Version ${versionNumber} not found in configuration history for ${schoolId}`, schoolId);
+    if (getApiAuthToken()) {
+      const res = await apiClient.post('/config/rollback', { schoolId, versionNumber });
+      if (!res?.publishedConfig) {
+        throw new ConfigurationError(`Failed to roll back configuration to v${versionNumber}`, schoolId);
+      }
+      const school = this.coreDataEngine.getSchool(schoolId);
+      const baseDefaults = createDefaultSchoolConfiguration(schoolId, school || undefined);
+      rolledBackConfig = this.mergeOntoDefaults(baseDefaults, res.publishedConfig);
+      rolledBackConfig.schoolId = schoolId;
+      rolledBackConfig.version = Number(res.version || rolledBackConfig.version || 1);
+      rolledBackConfig.status = 'published';
+      nextHistory = Array.isArray(res.versionHistory) ? res.versionHistory : (this.versionHistories.get(schoolId) || []);
+    } else {
+      const history = this.versionHistories.get(schoolId) || [];
+      const targetSnapshot = history.find((s) => s.version === versionNumber);
+
+      if (!targetSnapshot) {
+        throw new ConfigurationError(`Version ${versionNumber} not found in configuration history for ${schoolId}`, schoolId);
+      }
+
+      const currentPublished = this.publishedConfigs.get(schoolId)!;
+      const nextVersion = currentPublished.version + 1;
+      const now = new Date().toISOString();
+
+      rolledBackConfig = {
+        ...JSON.parse(JSON.stringify(targetSnapshot.config)),
+        version: nextVersion,
+        status: 'published',
+        publishedAt: now,
+        updatedAt: now,
+        publishedBy: actor,
+        changeSummary: `Rolled back to settings from v${versionNumber} (originally published at ${targetSnapshot.publishedAt})`,
+      };
+
+      const snapshot: ConfigVersionSnapshot = {
+        id: `snap_${schoolId}_v${nextVersion}`,
+        schoolId,
+        version: nextVersion,
+        publishedAt: now,
+        publishedBy: actor,
+        changeSummary: rolledBackConfig.changeSummary || `Rollback to v${versionNumber}`,
+        config: JSON.parse(JSON.stringify(rolledBackConfig)),
+      };
+      nextHistory = [snapshot, ...history];
     }
-
-    const currentPublished = this.publishedConfigs.get(schoolId)!;
-    const nextVersion = currentPublished.version + 1;
-    const now = new Date().toISOString();
-
-    const rolledBackConfig: CompleteSchoolConfiguration = {
-      ...JSON.parse(JSON.stringify(targetSnapshot.config)),
-      version: nextVersion,
-      status: 'published',
-      publishedAt: now,
-      updatedAt: now,
-      publishedBy: actor,
-      changeSummary: `Rolled back to settings from v${versionNumber} (originally published at ${targetSnapshot.publishedAt})`,
-    };
 
     this.publishedConfigs.set(schoolId, rolledBackConfig);
     this.draftConfigs.set(schoolId, JSON.parse(JSON.stringify(rolledBackConfig)));
-
-    const snapshot: ConfigVersionSnapshot = {
-      id: `snap_${schoolId}_v${nextVersion}`,
-      schoolId,
-      version: nextVersion,
-      publishedAt: now,
-      publishedBy: actor,
-      changeSummary: rolledBackConfig.changeSummary || `Rollback to v${versionNumber}`,
-      config: JSON.parse(JSON.stringify(rolledBackConfig)),
-    };
-    history.unshift(snapshot);
-    this.versionHistories.set(schoolId, history);
+    this.versionHistories.set(schoolId, nextHistory);
 
     this.syncWithCoreEngine(schoolId, rolledBackConfig);
-    ConfigEngine.applySchoolTheme(rolledBackConfig.branding);
+    ConfigEngine.applySchoolTheme(rolledBackConfig.branding, {
+      name: rolledBackConfig.profile?.name,
+      shortName: rolledBackConfig.profile?.shortName,
+      faviconUrl: rolledBackConfig.branding?.faviconUrl,
+      logoUrl: rolledBackConfig.branding?.logoUrl,
+    });
 
-    logger.info('ConfigurationService', `Rolled back configuration to v${versionNumber} (new version v${nextVersion})`, {
+    logger.info('ConfigurationService', `Rolled back configuration to v${versionNumber} (new version v${rolledBackConfig.version})`, {
       schoolId,
-      version: nextVersion,
+      version: rolledBackConfig.version,
       rolledBackFrom: versionNumber,
     });
 

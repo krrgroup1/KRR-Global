@@ -243,63 +243,69 @@ export async function ensurePlatformConfigSeeds() {
         code: 'starter',
         name: 'Starter Campus',
         tagline: 'For growing primary & community schools digitizing records',
-        targetAudience: 'Up to 400 students',
-        monthlyPrice: 35000,
-        annualPrice: 350000,
+        targetAudience: 'Up to 350 students · 35 staff',
+        monthlyPrice: 12000,
+        quarterlyPrice: 33000,
+        annualPrice: 120000,
+        annualDurationDays: 365,
         currency: 'XAF',
-        maxStudents: 400,
-        maxStaff: 45,
+        maxStudents: 350,
+        maxStaff: 35,
         storageLimitGb: 15,
         features: [
+          'Up to 350 students · 35 staff',
           'Student & Guardian Master Registry',
           'Configurable Academic Terms & Grading',
           'MoMo & Orange Money Fee Tracking',
-          'Principal, Teacher & Parent Portals',
-          '15 GB Supabase Cloud Storage',
+          '15 GB Cloud Storage Vault',
         ],
         isFeatured: 0,
         sortOrder: 1,
       },
       {
         id: 'plan_institutional',
-        code: 'institutional_pro',
-        name: 'Institutional Pro',
-        tagline: 'Complete multi-portal SMIS for secondary & bilingual colleges',
-        targetAudience: 'Up to 2,000 students',
-        monthlyPrice: 85000,
-        annualPrice: 850000,
+        code: 'standard_bilingual',
+        name: 'Standard Bilingual',
+        tagline: 'Complete Anglophone & Francophone SMIS for bilingual colleges',
+        targetAudience: 'Up to 1200 students · 120 staff',
+        monthlyPrice: 25000,
+        quarterlyPrice: 69000,
+        annualPrice: 250000,
+        annualDurationDays: 365,
         currency: 'XAF',
-        maxStudents: 2000,
-        maxStaff: 180,
-        storageLimitGb: 100,
+        maxStudents: 1200,
+        maxStaff: 120,
+        storageLimitGb: 50,
         features: [
-          'All 12 Professional Duty Portals',
+          'Up to 1200 students · 120 staff',
+          'All Professional Duty Portals (Bilingual EN/FR)',
           'White-Label Branding, Login & Domain Controls',
-          'Cloudinary Photo Optimization & PDF Storage',
-          'Bursary Ledger, Payroll & Reversal Audit',
-          '100 GB Cloud Document Storage & Backups',
+          'Bursary Ledger, Payroll & QR Receipts/Report Cards',
+          '50 GB Cloud Document Storage & Backups',
         ],
         isFeatured: 1,
         sortOrder: 2,
       },
       {
         id: 'plan_enterprise',
-        code: 'enterprise_network',
-        name: 'Enterprise Network',
-        tagline: 'Dedicated multi-campus architecture with priority SLA',
-        targetAudience: 'Unlimited campuses & 10,000+ students',
-        monthlyPrice: 195000,
-        annualPrice: 1950000,
+        code: 'enterprise_multi_campus',
+        name: 'Enterprise Multi-Campus',
+        tagline: 'Dedicated multi-campus architecture with priority engineering support',
+        targetAudience: 'Up to 5000 students · 400 staff',
+        monthlyPrice: 48000,
+        quarterlyPrice: 132000,
+        annualPrice: 480000,
+        annualDurationDays: 365,
         currency: 'XAF',
-        maxStudents: 15000,
-        maxStaff: 1200,
-        storageLimitGb: 500,
+        maxStudents: 5000,
+        maxStaff: 400,
+        storageLimitGb: 250,
         features: [
-          'Multi-Campus Tenant Provisioning',
+          'Up to 5000 students · 400 staff',
+          'Multi-Campus Tenant Provisioning & Governance',
           'Custom Duty Posts & Granular RBAC Matrix',
-          'Automated Neon PostgreSQL Point-in-Time Backups',
           'Dedicated Onboarding & Priority Support',
-          '500 GB Enterprise Document & Media Vault',
+          '250 GB Enterprise Document & Media Vault',
         ],
         isFeatured: 0,
         sortOrder: 3,
@@ -307,12 +313,12 @@ export async function ensurePlatformConfigSeeds() {
     ];
     for (const p of plans) {
       await dbExecute(
-        `INSERT INTO saas_plans (id, code, name, tagline, target_audience, monthly_price, quarterly_price, annual_price, currency, max_students, max_staff, storage_limit_gb, features_json, is_featured, is_active, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+        `INSERT INTO saas_plans (id, code, name, tagline, target_audience, monthly_price, quarterly_price, annual_price, currency, annual_duration_days, max_students, max_staff, storage_limit_gb, features_json, is_featured, is_active, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
          ON CONFLICT (id) DO NOTHING`,
         [
-          p.id, p.code, p.name, p.tagline, p.targetAudience, p.monthlyPrice, p.monthlyPrice * 3, p.annualPrice, p.currency,
-          p.maxStudents, p.maxStaff, p.storageLimitGb, JSON.stringify(p.features), p.isFeatured, p.sortOrder, now, now,
+          p.id, p.code, p.name, p.tagline, p.targetAudience, p.monthlyPrice, p.quarterlyPrice, p.annualPrice, p.currency,
+          p.annualDurationDays, p.maxStudents, p.maxStaff, p.storageLimitGb, JSON.stringify(p.features), p.isFeatured, p.sortOrder, now, now,
         ]
       );
     }
@@ -1196,35 +1202,45 @@ export async function ensurePlatformConfigSeeds() {
     const apiPlansSeed = [
       {
         id: 'api_plan_sandbox',
-        code: 'sandbox_free',
-        name: 'Developer Sandbox',
-        frName: 'Bac à Sable Développeur',
-        description: 'Immediate sandbox integration for verifying report cards, receipts, and reading school academic structures.',
-        frDescription: 'Intégration immédiate pour vérifier les bulletins, reçus et consulter les structures académiques.',
+        code: 'starter_api',
+        name: 'Starter Verification API',
+        frName: 'API Vérification Démarrage',
+        description: '25,000 API requests / month · 60 requests / minute rate limit · Up to 2 scoped live API keys · Public school catalog, classes/trades & QR receipt/report card verification.',
+        frDescription: '25 000 requêtes API / mois · 60 requêtes / minute · Jusqu\'à 2 clés API actives · Catalogue public, classes/filières et vérification QR reçus/bulletins.',
         monthlyPrice: 0,
         annualPrice: 0,
         currency: 'XAF',
-        monthlyQuota: 2500,
-        rateLimitPerMin: 30,
-        burstLimit: 10,
-        includedProducts: ['bilingual_structures', 'grading_scales', 'receipt_verification', 'report_card_verification'],
-        includedScopes: ['structure:read', 'grading:read', 'verify:read'],
+        monthlyQuota: 25000,
+        rateLimitPerMin: 60,
+        burstLimit: 60,
+        maxApiKeys: 2,
+        ipAllowlistEnabled: 0,
+        openapiAccess: 0,
+        multiTenantAccess: 0,
+        prioritySupport: 0,
+        includedProducts: ['bilingual_structures', 'sections_programmes', 'technical_trades', 'classes_levels', 'receipt_verification', 'report_card_verification'],
+        includedScopes: ['structure:read', 'verify:read'],
         requiresApproval: 0,
         sortOrder: 1,
       },
       {
         id: 'api_plan_institution',
-        code: 'institution_partner',
-        name: 'Institutional Partner API',
-        frName: 'API Partenaire Établissement',
-        description: 'Full read/write integration for admissions portals, parent apps, fee schedule sync, and signed webhooks.',
-        frDescription: 'Intégration complète lecture/écriture pour portails d\'admission, frais scolaires et webhooks signés.',
+        code: 'growth_api',
+        name: 'Growth Admissions & Fee Sync API',
+        frName: 'API Admissions & Frais Croissance',
+        description: '250,000 API requests / month · 300 requests / minute rate limit · Up to 5 scoped live API keys + IP allowlisting · Programmatic online admissions submission & published fee schedule sync.',
+        frDescription: '250 000 requêtes API / mois · 300 requêtes / minute · Jusqu\'à 5 clés API actives + liste blanche IP · Admissions en ligne et synchronisation des frais publiés.',
         monthlyPrice: 25000,
         annualPrice: 250000,
         currency: 'XAF',
-        monthlyQuota: 50000,
-        rateLimitPerMin: 180,
-        burstLimit: 40,
+        monthlyQuota: 250000,
+        rateLimitPerMin: 300,
+        burstLimit: 300,
+        maxApiKeys: 5,
+        ipAllowlistEnabled: 1,
+        openapiAccess: 0,
+        multiTenantAccess: 0,
+        prioritySupport: 0,
         includedProducts: ['bilingual_structures', 'sections_programmes', 'technical_trades', 'classes_levels', 'grading_scales', 'fee_schedules', 'student_admissions', 'receipt_verification', 'report_card_verification'],
         includedScopes: ['structure:read', 'grading:read', 'fees:read', 'admissions:write', 'verify:read'],
         requiresApproval: 1,
@@ -1232,17 +1248,22 @@ export async function ensurePlatformConfigSeeds() {
       },
       {
         id: 'api_plan_enterprise',
-        code: 'enterprise_gateway',
-        name: 'Enterprise Multi-Campus Gateway',
-        frName: 'Passerelle Entreprise Multi-Campus',
-        description: 'High-throughput national ministry, fintech, or school network integration with priority SLA and 500k monthly calls.',
-        frDescription: 'Passerelle haute capacité pour réseaux scolaires et partenaires fintech avec 500 000 appels/mois.',
+        code: 'enterprise_api',
+        name: 'Enterprise Multi-Tenant Gateway',
+        frName: 'Passerelle Entreprise Multi-Établissements',
+        description: '2,000,000 API requests / month · 1,200 requests / minute burst limit · Up to 20 API keys + OpenAPI 3.1 schema access · Multi-school tenant access & priority engineering support.',
+        frDescription: '2 000 000 requêtes API / mois · 1 200 requêtes / minute · Jusqu\'à 20 clés API + schéma OpenAPI 3.1 · Accès multi-écoles et support d\'ingénierie prioritaire.',
         monthlyPrice: 95000,
         annualPrice: 950000,
         currency: 'XAF',
-        monthlyQuota: 500000,
-        rateLimitPerMin: 600,
-        burstLimit: 120,
+        monthlyQuota: 2000000,
+        rateLimitPerMin: 1200,
+        burstLimit: 1200,
+        maxApiKeys: 20,
+        ipAllowlistEnabled: 1,
+        openapiAccess: 1,
+        multiTenantAccess: 1,
+        prioritySupport: 1,
         includedProducts: ['bilingual_structures', 'sections_programmes', 'technical_trades', 'classes_levels', 'grading_scales', 'fee_schedules', 'student_admissions', 'receipt_verification', 'report_card_verification'],
         includedScopes: ['structure:read', 'grading:read', 'fees:read', 'admissions:write', 'verify:read'],
         requiresApproval: 1,
@@ -1251,11 +1272,17 @@ export async function ensurePlatformConfigSeeds() {
     ];
     for (const pl of apiPlansSeed) {
       await dbExecute(
-        `INSERT INTO api_plans (id, code, name, fr_name, description, fr_description, monthly_price, annual_price, currency, monthly_quota, rate_limit_per_min, burst_limit, included_products_json, included_scopes_json, requires_approval, is_active, sort_order, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        `INSERT INTO api_plans (
+           id, code, name, fr_name, description, fr_description,
+           monthly_price, annual_price, currency,
+           monthly_quota, rate_limit_per_min, burst_limit,
+           max_api_keys, ip_allowlist_enabled, openapi_access, multi_tenant_access, priority_support,
+           included_products_json, included_scopes_json, requires_approval, is_active, sort_order, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
         [
           pl.id, pl.code, pl.name, pl.frName, pl.description, pl.frDescription,
           pl.monthlyPrice, pl.annualPrice, pl.currency, pl.monthlyQuota, pl.rateLimitPerMin, pl.burstLimit,
+          pl.maxApiKeys, pl.ipAllowlistEnabled, pl.openapiAccess, pl.multiTenantAccess, pl.prioritySupport,
           JSON.stringify(pl.includedProducts), JSON.stringify(pl.includedScopes), pl.requiresApproval, pl.sortOrder, now,
         ]
       );
@@ -2195,7 +2222,7 @@ export async function ensureReportCardGovernanceSeeds(now = new Date().toISOStri
   }
 }
 
-export const PLATFORM_SEED_VERSION = '2026-12-25-v5';
+export const PLATFORM_SEED_VERSION = '2026-12-25-v6';
 
 async function ensureCriticalExistingDbSeeds(): Promise<void> {
   const now = new Date().toISOString();
@@ -2303,21 +2330,226 @@ async function ensureCriticalExistingDbSeeds(): Promise<void> {
     ).catch(() => {});
   }
 
-  if (Number(planCnt?.c || 0) === 0) {
-    const defaultPlans = [
-      { id: 'plan_starter', code: 'starter', name: 'Starter Campus', tagline: 'For growing primary & community schools digitizing records', target: 'Up to 400 students', m: 35000, a: 350000, students: 400, staff: 45, gb: 15, feat: ['Student & Guardian Master Registry', 'Configurable Academic Terms & Grading', 'MoMo & Orange Money Fee Tracking', 'Principal, Teacher & Parent Portals', '15 GB Supabase Cloud Storage'], featured: 0, order: 1 },
-      { id: 'plan_institutional', code: 'institutional_pro', name: 'Institutional Pro', tagline: 'Complete multi-portal SMIS for secondary & bilingual colleges', target: 'Up to 2,000 students', m: 85000, a: 850000, students: 2000, staff: 180, gb: 100, feat: ['All 12 Professional Duty Portals', 'White-Label Branding, Login & Domain Controls', 'Cloudinary Photo Optimization & PDF Storage', 'Bursary Ledger, Payroll & Reversal Audit', '100 GB Cloud Document Storage & Backups'], featured: 1, order: 2 },
-      { id: 'plan_enterprise', code: 'enterprise_network', name: 'Enterprise Network', tagline: 'Dedicated multi-campus architecture with priority SLA', target: 'Unlimited campuses & 10,000+ students', m: 195000, a: 1950000, students: 15000, staff: 1200, gb: 500, feat: ['Multi-Campus Tenant Provisioning', 'Custom Duty Posts & Granular RBAC Matrix', 'Automated Neon PostgreSQL Point-in-Time Backups', 'Dedicated Onboarding & Priority Support', '500 GB Enterprise Document & Media Vault'], featured: 0, order: 3 },
-    ];
-    for (const p of defaultPlans) {
-      await dbExecute(
-        `INSERT INTO saas_plans (id, code, name, tagline, target_audience, monthly_price, quarterly_price, annual_price, currency, max_students, max_staff, storage_limit_gb, features_json, is_featured, is_active, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'XAF', ?, ?, ?, ?, ?, 1, ?, ?, ?)
-         ON CONFLICT DO NOTHING`,
-        [p.id, p.code, p.name, p.tagline, p.target, p.m, p.m * 3, p.a, p.students, p.staff, p.gb, JSON.stringify(p.feat), p.featured, p.order, now, now]
-      ).catch(() => {});
-    }
+  // One-time v6 sync (runs only when _krr_schema_meta.seed != PLATFORM_SEED_VERSION, so future Super Admin edits are preserved)
+  const v6SaasTargets = [
+    {
+      id: 'plan_starter',
+      code: 'starter',
+      name: 'Starter Campus',
+      tagline: 'For growing primary & community schools digitizing records',
+      target: 'Up to 350 students · 35 staff',
+      m: 12000,
+      q: 33000,
+      a: 120000,
+      annualDays: 365,
+      students: 350,
+      staff: 35,
+      gb: 15,
+      feat: [
+        'Up to 350 students · 35 staff',
+        'Student & Guardian Master Registry',
+        'Configurable Academic Terms & Grading',
+        'MoMo & Orange Money Fee Tracking',
+        '15 GB Cloud Storage Vault',
+      ],
+      featured: 0,
+      order: 1,
+    },
+    {
+      id: 'plan_institutional',
+      code: 'standard_bilingual',
+      name: 'Standard Bilingual',
+      tagline: 'Complete Anglophone & Francophone SMIS for bilingual colleges',
+      target: 'Up to 1200 students · 120 staff',
+      m: 25000,
+      q: 69000,
+      a: 250000,
+      annualDays: 365,
+      students: 1200,
+      staff: 120,
+      gb: 50,
+      feat: [
+        'Up to 1200 students · 120 staff',
+        'All Professional Duty Portals (Bilingual EN/FR)',
+        'White-Label Branding, Login & Domain Controls',
+        'Bursary Ledger, Payroll & QR Receipts/Report Cards',
+        '50 GB Cloud Document Storage & Backups',
+      ],
+      featured: 1,
+      order: 2,
+    },
+    {
+      id: 'plan_enterprise',
+      code: 'enterprise_multi_campus',
+      name: 'Enterprise Multi-Campus',
+      tagline: 'Dedicated multi-campus architecture with priority engineering support',
+      target: 'Up to 5000 students · 400 staff',
+      m: 48000,
+      q: 132000,
+      a: 480000,
+      annualDays: 365,
+      students: 5000,
+      staff: 400,
+      gb: 250,
+      feat: [
+        'Up to 5000 students · 400 staff',
+        'Multi-Campus Tenant Provisioning & Governance',
+        'Custom Duty Posts & Granular RBAC Matrix',
+        'Dedicated Onboarding & Priority Support',
+        '250 GB Enterprise Document & Media Vault',
+      ],
+      featured: 0,
+      order: 3,
+    },
+  ];
+  for (const p of v6SaasTargets) {
+    await dbExecute(
+      `INSERT INTO saas_plans (id, code, name, tagline, target_audience, monthly_price, quarterly_price, annual_price, currency, annual_duration_days, max_students, max_staff, storage_limit_gb, features_json, is_featured, is_active, sort_order, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'XAF', ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET
+         code = excluded.code,
+         name = excluded.name,
+         tagline = excluded.tagline,
+         target_audience = excluded.target_audience,
+         monthly_price = excluded.monthly_price,
+         quarterly_price = excluded.quarterly_price,
+         annual_price = excluded.annual_price,
+         annual_duration_days = excluded.annual_duration_days,
+         max_students = excluded.max_students,
+         max_staff = excluded.max_staff,
+         storage_limit_gb = excluded.storage_limit_gb,
+         features_json = excluded.features_json,
+         is_featured = excluded.is_featured,
+         is_active = 1,
+         sort_order = excluded.sort_order,
+         updated_at = excluded.updated_at`,
+      [p.id, p.code, p.name, p.tagline, p.target, p.m, p.q, p.a, p.annualDays, p.students, p.staff, p.gb, JSON.stringify(p.feat), p.featured, p.order, now, now]
+    ).catch(() => {});
   }
+
+  const v6ApiTargets = [
+    {
+      id: 'api_plan_sandbox',
+      code: 'starter_api',
+      name: 'Starter Verification API',
+      frName: 'API Vérification Démarrage',
+      description: '25,000 API requests / month · 60 requests / minute rate limit · Up to 2 scoped live API keys · Public school catalog, classes/trades & QR receipt/report card verification.',
+      frDescription: '25 000 requêtes API / mois · 60 requêtes / minute · Jusqu\'à 2 clés API actives · Catalogue public, classes/filières et vérification QR reçus/bulletins.',
+      monthlyPrice: 0,
+      annualPrice: 0,
+      monthlyQuota: 25000,
+      rateLimitPerMin: 60,
+      burstLimit: 60,
+      maxApiKeys: 2,
+      ipAllowlistEnabled: 0,
+      openapiAccess: 0,
+      multiTenantAccess: 0,
+      prioritySupport: 0,
+      includedProducts: ['bilingual_structures', 'sections_programmes', 'technical_trades', 'classes_levels', 'receipt_verification', 'report_card_verification'],
+      includedScopes: ['structure:read', 'verify:read'],
+      requiresApproval: 0,
+      sortOrder: 1,
+    },
+    {
+      id: 'api_plan_institution',
+      code: 'growth_api',
+      name: 'Growth Admissions & Fee Sync API',
+      frName: 'API Admissions & Frais Croissance',
+      description: '250,000 API requests / month · 300 requests / minute rate limit · Up to 5 scoped live API keys + IP allowlisting · Programmatic online admissions submission & published fee schedule sync.',
+      frDescription: '250 000 requêtes API / mois · 300 requêtes / minute · Jusqu\'à 5 clés API actives + liste blanche IP · Admissions en ligne et synchronisation des frais publiés.',
+      monthlyPrice: 25000,
+      annualPrice: 250000,
+      monthlyQuota: 250000,
+      rateLimitPerMin: 300,
+      burstLimit: 300,
+      maxApiKeys: 5,
+      ipAllowlistEnabled: 1,
+      openapiAccess: 0,
+      multiTenantAccess: 0,
+      prioritySupport: 0,
+      includedProducts: ['bilingual_structures', 'sections_programmes', 'technical_trades', 'classes_levels', 'grading_scales', 'fee_schedules', 'student_admissions', 'receipt_verification', 'report_card_verification'],
+      includedScopes: ['structure:read', 'grading:read', 'fees:read', 'admissions:write', 'verify:read'],
+      requiresApproval: 1,
+      sortOrder: 2,
+    },
+    {
+      id: 'api_plan_enterprise',
+      code: 'enterprise_api',
+      name: 'Enterprise Multi-Tenant Gateway',
+      frName: 'Passerelle Entreprise Multi-Établissements',
+      description: '2,000,000 API requests / month · 1,200 requests / minute burst limit · Up to 20 API keys + OpenAPI 3.1 schema access · Multi-school tenant access & priority engineering support.',
+      frDescription: '2 000 000 requêtes API / mois · 1 200 requêtes / minute · Jusqu\'à 20 clés API + schéma OpenAPI 3.1 · Accès multi-écoles et support d\'ingénierie prioritaire.',
+      monthlyPrice: 95000,
+      annualPrice: 950000,
+      monthlyQuota: 2000000,
+      rateLimitPerMin: 1200,
+      burstLimit: 1200,
+      maxApiKeys: 20,
+      ipAllowlistEnabled: 1,
+      openapiAccess: 1,
+      multiTenantAccess: 1,
+      prioritySupport: 1,
+      includedProducts: ['bilingual_structures', 'sections_programmes', 'technical_trades', 'classes_levels', 'grading_scales', 'fee_schedules', 'student_admissions', 'receipt_verification', 'report_card_verification'],
+      includedScopes: ['structure:read', 'grading:read', 'fees:read', 'admissions:write', 'verify:read'],
+      requiresApproval: 1,
+      sortOrder: 3,
+    },
+  ];
+  for (const pl of v6ApiTargets) {
+    await dbExecute(
+      `INSERT INTO api_plans (
+         id, code, name, fr_name, description, fr_description,
+         monthly_price, annual_price, currency,
+         monthly_quota, rate_limit_per_min, burst_limit,
+         max_api_keys, ip_allowlist_enabled, openapi_access, multi_tenant_access, priority_support,
+         included_products_json, included_scopes_json, requires_approval, is_active, sort_order, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'XAF', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET
+         code = excluded.code,
+         name = excluded.name,
+         fr_name = excluded.fr_name,
+         description = excluded.description,
+         fr_description = excluded.fr_description,
+         monthly_price = excluded.monthly_price,
+         annual_price = excluded.annual_price,
+         monthly_quota = excluded.monthly_quota,
+         rate_limit_per_min = excluded.rate_limit_per_min,
+         burst_limit = excluded.burst_limit,
+         max_api_keys = excluded.max_api_keys,
+         ip_allowlist_enabled = excluded.ip_allowlist_enabled,
+         openapi_access = excluded.openapi_access,
+         multi_tenant_access = excluded.multi_tenant_access,
+         priority_support = excluded.priority_support,
+         included_products_json = excluded.included_products_json,
+         included_scopes_json = excluded.included_scopes_json,
+         requires_approval = excluded.requires_approval,
+         is_active = 1,
+         sort_order = excluded.sort_order`,
+      [
+        pl.id, pl.code, pl.name, pl.frName, pl.description, pl.frDescription,
+        pl.monthlyPrice, pl.annualPrice, pl.monthlyQuota, pl.rateLimitPerMin, pl.burstLimit,
+        pl.maxApiKeys, pl.ipAllowlistEnabled, pl.openapiAccess, pl.multiTenantAccess, pl.prioritySupport,
+        JSON.stringify(pl.includedProducts), JSON.stringify(pl.includedScopes), pl.requiresApproval, pl.sortOrder, now,
+      ]
+    ).catch(() => {});
+  }
+
+  // Backfill existing API licenses with the duty columns from their linked plan
+  await dbExecute(
+    `UPDATE api_licenses l SET
+       monthly_quota = p.monthly_quota,
+       rate_limit_per_min = p.rate_limit_per_min,
+       burst_limit = p.burst_limit,
+       max_api_keys = p.max_api_keys,
+       ip_allowlist_enabled = p.ip_allowlist_enabled,
+       openapi_access = p.openapi_access,
+       multi_tenant_access = p.multi_tenant_access,
+       priority_support = p.priority_support,
+       quota_reset_month = COALESCE(l.quota_reset_month, ?)
+     FROM api_plans p
+     WHERE l.plan_id = p.id`,
+    [now.slice(0, 7)]
+  ).catch(() => {});
 
   if (!siteRow) {
     await dbExecute(

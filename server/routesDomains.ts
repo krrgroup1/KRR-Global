@@ -6,6 +6,7 @@ import { hasPermission } from './rbac.ts';
 import { requireAuth, requirePasswordChanged, requirePerm, requireModule } from './routes.ts';
 import { getSchoolActiveGradingScale, evaluateMarkAgainstScale } from './services/gradingService.ts';
 import { getSchoolCurrencyPolicy } from './services/currencyService.ts';
+import { enforceSchoolPlanLimit } from './services/subscriptionService.ts';
 
 export function buildDomainsRouter(): Router {
   const router = Router();
@@ -113,6 +114,8 @@ export function buildDomainsRouter(): Router {
       if (!fullName || !email || !category || !dutyPostCode) {
         return res.status(400).json({ error: 'Full name, email, category, and duty post are required.' });
       }
+
+      await enforceSchoolPlanLimit(req.auth!.schoolId, 'staff');
 
       const now = new Date().toISOString();
       const id = `stf_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
@@ -538,6 +541,8 @@ export function buildDomainsRouter(): Router {
       if (!firstName || !lastName || !currentClassLevelId || !currentSectionId) {
         return res.status(400).json({ error: 'Student name, class level, and section are required.' });
       }
+
+      await enforceSchoolPlanLimit(req.auth!.schoolId, 'students');
 
       const now = new Date().toISOString();
       const studentId = `stu_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;

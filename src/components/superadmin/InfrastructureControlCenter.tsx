@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   apiClient,
   getApiAuthToken,
@@ -220,6 +220,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
     monthlyPrice: '50000',
     quarterlyPrice: '135000',
     annualPrice: '500000',
+    annualDurationDays: '365',
     trialDays: '14',
     currency: 'XAF',
     maxStudents: '500',
@@ -251,9 +252,36 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
     recentUsage: [],
     webhookDeliveries: [],
   });
+  const defaultApiPlanForm = {
+    code: '',
+    name: '',
+    frName: '',
+    description: '',
+    monthlyPrice: '25000',
+    annualPrice: '250000',
+    currency: 'XAF',
+    monthlyQuota: '250000',
+    rateLimitPerMin: '300',
+    burstLimit: '300',
+    maxApiKeys: '5',
+    ipAllowlistEnabled: false,
+    openapiAccess: false,
+    multiTenantAccess: false,
+    prioritySupport: false,
+    includedProductsCsv: 'bilingual_structures, classes_levels, receipt_verification, report_card_verification',
+    includedScopesCsv: 'structure:read, verify:read',
+    requiresApproval: true,
+    isActive: true,
+  };
+  const [editingApiPlanId, setEditingApiPlanId] = useState<string | null>(null);
+  const [apiPlanForm, setApiPlanForm] = useState(defaultApiPlanForm);
 
   // CMS Forms
   const [selectedPageSlug, setSelectedPageSlug] = useState<string>('about');
+  const selectedPageSlugRef = useRef<string>('about');
+  useEffect(() => {
+    selectedPageSlugRef.current = selectedPageSlug;
+  }, [selectedPageSlug]);
   const [pageForm, setPageForm] = useState({ title: '', metaDescription: '', category: 'editorial', bodyMarkdown: '', isPublished: true });
   const [editingArticleId, setEditingArticleId] = useState<string | null>(null);
   const [articleUploadingCover, setArticleUploadingCover] = useState(false);
@@ -282,6 +310,16 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
 
   const loadAll = async () => {
     setLoading(true);
+    const failedReads: string[] = [];
+    const safeGet = async <T,>(label: string, path: string): Promise<T | null> => {
+      try {
+        return await apiClient.get(path);
+      } catch {
+        failedReads.push(label);
+        return null;
+      }
+    };
+
     try {
       const [
         statusRes,
@@ -304,32 +342,23 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
         auditLogsRes,
       ] = await Promise.all([
         apiClient.get('/infrastructure/status'),
-        apiClient.get('/infrastructure/storage/files').catch(() => ({ files: [] })),
-        apiClient.get('/super-admins').catch(() => ({ superAdmins: [] })),
-        apiClient.get('/admin/payment-methods').catch(() => ({ paymentMethods: [] })),
-        apiClient.get('/admin/saas/plans').catch(() => ({ plans: [] })),
-        apiClient.get('/admin/saas/subscriptions').catch(() => ({ subscriptions: [] })),
-        apiClient.get('/admin/cms/site').catch(() => apiClient.get('/public/site').catch(() => ({ siteConfig: null }))),
-        apiClient.get('/admin/cms/pages').catch(() => ({ pages: [] })),
-        apiClient.get('/admin/cms/articles').catch(() => ({ articles: [] })),
-        apiClient.get('/admin/cms/inquiries').catch(() => ({ inquiries: [] })),
-        apiClient.get('/admin/governance/currencies').catch(() => ({ currencies: [], exchangeRates: [], languages: [] })),
-        apiClient.get('/admin/governance/schools').catch(() => ({ schools: [] })),
-        apiClient.get('/infrastructure/secrets-audit').catch(() => ({ secrets: [], summary: null })),
-        apiClient.get('/admin/saas/reminder-config').catch(() => ({ config: null })),
-        apiClient.get('/admin/saas/notifications').catch(() => ({ notifications: [] })),
-        apiClient.get('/admin/marketplace/overview').catch(() => ({
-          developers: [],
-          apps: [],
-          licenses: [],
-          keys: [],
-          plans: [],
-          products: [],
-          recentUsage: [],
-          webhookDeliveries: [],
-        })),
-        apiClient.get('/admin/institution/governance').catch(() => null),
-        apiClient.get('/admin/security/audit-logs?limit=40').catch(() => ({ auditLogs: [], loginHistory: [] })),
+        safeGet<any>('files', '/infrastructure/storage/files'),
+        safeGet<any>('super-admins', '/super-admins'),
+        safeGet<any>('payment-methods', '/admin/payment-methods'),
+        safeGet<any>('saas-plans', '/admin/saas/plans'),
+        safeGet<any>('subscriptions', '/admin/saas/subscriptions'),
+        safeGet<any>('site-config', '/admin/cms/site'),
+        safeGet<any>('cms-pages', '/admin/cms/pages'),
+        safeGet<any>('cms-articles', '/admin/cms/articles'),
+        safeGet<any>('inquiries', '/admin/cms/inquiries'),
+        safeGet<any>('currencies', '/admin/governance/currencies'),
+        safeGet<any>('governance-schools', '/admin/governance/schools'),
+        safeGet<any>('secrets-audit', '/infrastructure/secrets-audit'),
+        safeGet<any>('reminder-config', '/admin/saas/reminder-config'),
+        safeGet<any>('notifications', '/admin/saas/notifications'),
+        safeGet<any>('marketplace', '/admin/marketplace/overview'),
+        safeGet<any>('institution-governance', '/admin/institution/governance'),
+        safeGet<any>('audit-logs', '/admin/security/audit-logs?limit=40'),
       ]);
 
       setStatusData(statusRes);
@@ -352,41 +381,47 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
           loginHistory: auditLogsRes.loginHistory || [],
         });
       }
-      setFiles(filesRes.files || []);
-      setSuperAdmins(saRes.superAdmins || []);
-      const loadedPms = pmRes.paymentMethods || [];
-      setPaymentMethods(loadedPms);
-      const nextDrafts: Record<string, any> = {};
-      for (const pm of loadedPms) {
-        nextDrafts[pm.id] = {
-          name: pm.name || '',
-          accountName: pm.account_name || '',
-          accountNumber: pm.account_number || '',
-          ussdCode: pm.ussd_code || '',
-          instructions: pm.instructions || '',
-          currency: pm.currency || 'XAF',
-          isEnabled: Boolean(pm.is_enabled),
-        };
+      if (filesRes) setFiles(filesRes.files || []);
+      if (saRes) setSuperAdmins(saRes.superAdmins || []);
+      if (pmRes) {
+        const loadedPms = pmRes.paymentMethods || [];
+        setPaymentMethods(loadedPms);
+        const nextDrafts: Record<string, any> = {};
+        for (const pm of loadedPms) {
+          nextDrafts[pm.id] = {
+            name: pm.name || '',
+            accountName: pm.account_name || '',
+            accountNumber: pm.account_number || '',
+            ussdCode: pm.ussd_code || '',
+            instructions: pm.instructions || '',
+            currency: pm.currency || 'XAF',
+            isEnabled: Boolean(pm.is_enabled),
+          };
+        }
+        setPmDrafts(nextDrafts);
       }
-      setPmDrafts(nextDrafts);
-      setSaasPlans(plansRes.plans || []);
-      setSubscriptions(subsRes.subscriptions || []);
-      setCmsPages(pagesRes.pages || []);
-      setCmsArticles(artRes.articles || []);
-      setInquiries(inqRes.inquiries || []);
-      setGovCurrencies(curRes.currencies || []);
-      setGovRates(curRes.exchangeRates || []);
-      setGovLanguages(curRes.languages || []);
-      setGovSchools(govSchRes.schools || []);
-      const secItems = Array.isArray(secRes?.items) ? secRes.items : Array.isArray(secRes?.secrets) ? secRes.secrets : [];
-      setSecretsAudit({
-        secrets: secItems,
-        summary: {
-          configured: secItems.filter((s: any) => s.status === 'configured').length,
-          previewFallback: secItems.filter((s: any) => s.status === 'preview_fallback').length,
-          missing: secItems.filter((s: any) => s.status === 'missing').length,
-        },
-      });
+      if (plansRes) setSaasPlans(plansRes.plans || []);
+      if (subsRes) setSubscriptions(subsRes.subscriptions || []);
+      if (pagesRes) setCmsPages(pagesRes.pages || []);
+      if (artRes) setCmsArticles(artRes.articles || []);
+      if (inqRes) setInquiries(inqRes.inquiries || []);
+      if (curRes) {
+        setGovCurrencies(curRes.currencies || []);
+        setGovRates(curRes.exchangeRates || []);
+        setGovLanguages(curRes.languages || []);
+      }
+      if (govSchRes) setGovSchools(govSchRes.schools || []);
+      if (secRes) {
+        const secItems = Array.isArray(secRes?.items) ? secRes.items : Array.isArray(secRes?.secrets) ? secRes.secrets : [];
+        setSecretsAudit({
+          secrets: secItems,
+          summary: {
+            configured: secItems.filter((s: any) => s.status === 'configured').length,
+            previewFallback: secItems.filter((s: any) => s.status === 'preview_fallback').length,
+            missing: secItems.filter((s: any) => s.status === 'missing').length,
+          },
+        });
+      }
       if (remCfgRes?.config) {
         setReminderConfig({
           enabled: remCfgRes.config.emailEnabled !== false,
@@ -397,10 +432,10 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
           graceDays: 3,
         });
       }
-      setSubNotifications(notifRes.notifications || []);
-      setMktData(mktRes);
+      if (notifRes) setSubNotifications(notifRes.notifications || []);
+      if (mktRes) setMktData(mktRes);
 
-      if (pubRes.siteConfig) {
+      if (pubRes?.siteConfig) {
         const cleanPub = String(pubRes.siteConfig.adsensePublisherId || '').trim().replace(/^ca-/i, '');
         setSiteConfig({
           ...pubRes.siteConfig,
@@ -415,8 +450,9 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
         });
       }
 
-      if (pagesRes.pages?.length) {
-        const target = pagesRes.pages.find((p: any) => p.slug === selectedPageSlug) || pagesRes.pages[0];
+      if (pagesRes?.pages?.length) {
+        const activeSlug = selectedPageSlugRef.current;
+        const target = pagesRes.pages.find((p: any) => p.slug === activeSlug) || pagesRes.pages[0];
         if (target) {
           setSelectedPageSlug(target.slug);
           setPageForm({
@@ -427,6 +463,17 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
             isPublished: Boolean(target.is_published),
           });
         }
+      }
+
+      if (failedReads.length > 0) {
+        setBanner((prev) =>
+          prev?.type === 'ok'
+            ? prev
+            : {
+                type: 'err',
+                text: `Some live data sections failed to refresh (${failedReads.join(', ')}). Previous loaded values were preserved.`,
+              }
+        );
       }
 
       const st = statusRes.settings || {};
@@ -899,6 +946,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
           monthlyPrice: Number(editingPlan.monthly_price),
           quarterlyPrice: Number(editingPlan.quarterly_price || Number(editingPlan.monthly_price) * 3),
           annualPrice: Number(editingPlan.annual_price),
+          annualDurationDays: Number(editingPlan.annual_duration_days ?? 365),
           trialDays: Number(editingPlan.trial_days ?? 14),
           currency: editingPlan.currency,
           maxStudents: Number(editingPlan.max_students),
@@ -919,6 +967,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
           monthlyPrice: Number(newPlan.monthlyPrice),
           quarterlyPrice: Number(newPlan.quarterlyPrice),
           annualPrice: Number(newPlan.annualPrice),
+          annualDurationDays: Number(newPlan.annualDurationDays || 365),
           trialDays: Number(newPlan.trialDays),
           currency: newPlan.currency,
           maxStudents: Number(newPlan.maxStudents),
@@ -936,6 +985,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
           monthlyPrice: '50000',
           quarterlyPrice: '135000',
           annualPrice: '500000',
+          annualDurationDays: '365',
           trialDays: '14',
           currency: 'XAF',
           maxStudents: '500',
@@ -1057,6 +1107,83 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
       await loadAll();
     } catch (err: any) {
       setBanner({ type: 'err', text: err.message });
+    }
+  };
+
+  const handleEditApiPlan = (pl: any) => {
+    const parseArr = (raw: any) => {
+      if (Array.isArray(raw)) return raw;
+      try {
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    };
+    setEditingApiPlanId(pl.id);
+    setApiPlanForm({
+      code: pl.code || '',
+      name: pl.name || '',
+      frName: pl.fr_name || '',
+      description: pl.description || '',
+      monthlyPrice: String(pl.monthly_price ?? 0),
+      annualPrice: String(pl.annual_price ?? 0),
+      currency: pl.currency || 'XAF',
+      monthlyQuota: String(pl.monthly_quota ?? 25000),
+      rateLimitPerMin: String(pl.rate_limit_per_min ?? 60),
+      burstLimit: String(pl.burst_limit ?? pl.rate_limit_per_min ?? 60),
+      maxApiKeys: String(pl.max_api_keys ?? 2),
+      ipAllowlistEnabled: Boolean(pl.ip_allowlist_enabled),
+      openapiAccess: Boolean(pl.openapi_access),
+      multiTenantAccess: Boolean(pl.multi_tenant_access),
+      prioritySupport: Boolean(pl.priority_support),
+      includedProductsCsv: parseArr(pl.included_products_json || pl.includedProducts).join(', '),
+      includedScopesCsv: parseArr(pl.included_scopes_json || pl.includedScopes).join(', '),
+      requiresApproval: Boolean(pl.requires_approval),
+      isActive: Boolean(pl.is_active),
+    });
+  };
+
+  const handleSaveApiPlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusyAction('save_api_plan');
+    setBanner(null);
+    try {
+      const payload = {
+        code: apiPlanForm.code.trim(),
+        name: apiPlanForm.name.trim(),
+        frName: apiPlanForm.frName.trim(),
+        description: apiPlanForm.description.trim(),
+        monthlyPrice: Number(apiPlanForm.monthlyPrice || 0),
+        annualPrice: Number(apiPlanForm.annualPrice || 0),
+        currency: apiPlanForm.currency || 'XAF',
+        monthlyQuota: Number(apiPlanForm.monthlyQuota || 25000),
+        rateLimitPerMin: Number(apiPlanForm.rateLimitPerMin || 60),
+        burstLimit: Number(apiPlanForm.burstLimit || apiPlanForm.rateLimitPerMin || 60),
+        maxApiKeys: Number(apiPlanForm.maxApiKeys || 2),
+        ipAllowlistEnabled: apiPlanForm.ipAllowlistEnabled,
+        openapiAccess: apiPlanForm.openapiAccess,
+        multiTenantAccess: apiPlanForm.multiTenantAccess,
+        prioritySupport: apiPlanForm.prioritySupport,
+        includedProducts: apiPlanForm.includedProductsCsv.split(',').map((s) => s.trim()).filter(Boolean),
+        includedScopes: apiPlanForm.includedScopesCsv.split(',').map((s) => s.trim()).filter(Boolean),
+        requiresApproval: apiPlanForm.requiresApproval,
+        isActive: apiPlanForm.isActive,
+      };
+      if (editingApiPlanId) {
+        await apiClient.patch(`/admin/marketplace/plans/${editingApiPlanId}`, payload);
+        setBanner({ type: 'ok', text: `API plan '${payload.name}' updated in Neon PostgreSQL.` });
+      } else {
+        await apiClient.post('/admin/marketplace/plans', payload);
+        setBanner({ type: 'ok', text: `New API plan '${payload.name}' created and published live.` });
+      }
+      setEditingApiPlanId(null);
+      setApiPlanForm(defaultApiPlanForm);
+      await loadAll();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err.message });
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -3519,6 +3646,11 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-bold text-slate-900">{pl.name}</span>
+                        {Boolean(pl.is_featured) && (
+                          <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                            Popular
+                          </span>
+                        )}
                         <span className="text-[11px] font-mono text-slate-500">{pl.code}</span>
                         <span className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${isLive ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>
                           {isLive ? 'Live' : 'Hidden'}
@@ -3539,6 +3671,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                           setEditingPlan({
                             ...pl,
                             is_active: isLive,
+                            annual_duration_days: pl.annual_duration_days ?? 365,
                             featuresCsv: Array.isArray(pl.features) ? pl.features.join(', ') : '',
                           })
                         }
@@ -3550,10 +3683,10 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                   </div>
                   <div className="text-xs text-slate-500">{pl.tagline}</div>
                   <div className="text-sm font-bold text-slate-900 tabular-nums">
-                    {pl.currency} {Number(pl.monthly_price).toLocaleString()}/mo · {Number(pl.quarterly_price || Number(pl.monthly_price) * 3).toLocaleString()}/qtr · {Number(pl.annual_price).toLocaleString()}/yr
+                    {pl.currency} {Number(pl.monthly_price).toLocaleString()}/mo · {Number(pl.quarterly_price || Number(pl.monthly_price) * 3).toLocaleString()}/qtr · {Number(pl.annual_price).toLocaleString()}/{pl.annual_duration_days ?? 365}d
                   </div>
                   <div className="text-[11px] text-slate-600">
-                    Limits: {pl.max_students} students · {pl.max_staff} staff · {pl.storage_limit_gb} GB · {pl.trial_days ?? 14}-day trial
+                    Up to {pl.max_students} students · {pl.max_staff} staff · {pl.storage_limit_gb} GB · {pl.trial_days ?? 14}-day trial
                   </div>
                 </div>
                 );
@@ -3632,6 +3765,20 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                       editingPlan
                         ? setEditingPlan({ ...editingPlan, annual_price: e.target.value })
                         : setNewPlan({ ...newPlan, annualPrice: e.target.value })
+                    }
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Annual Days</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={editingPlan ? (editingPlan.annual_duration_days ?? 365) : newPlan.annualDurationDays}
+                    onChange={(e) =>
+                      editingPlan
+                        ? setEditingPlan({ ...editingPlan, annual_duration_days: e.target.value })
+                        : setNewPlan({ ...newPlan, annualDurationDays: e.target.value })
                     }
                     className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg tabular-nums"
                   />
@@ -3796,6 +3943,13 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                       <td className="py-2.5 px-3">
                         <div className="font-bold text-slate-900">{lic.plan_name} · {lic.app_name}</div>
                         <div className="text-[11px] text-slate-500">{lic.developer_email}</div>
+                        <div className="text-[10px] text-slate-600 tabular-nums mt-0.5">
+                          {Number(lic.monthly_quota || 0).toLocaleString()} req/mo · {lic.rate_limit_per_min}/min · burst {lic.burst_limit || lic.rate_limit_per_min}/min · {lic.max_api_keys || 2} keys
+                          {Number(lic.ip_allowlist_enabled) === 1 ? ' · IP Allowlist' : ''}
+                          {Number(lic.openapi_access) === 1 ? ' · OpenAPI 3.1' : ''}
+                          {Number(lic.multi_tenant_access) === 1 ? ' · Multi-Tenant' : ''}
+                          {Number(lic.priority_support) === 1 ? ' · Priority Support' : ''}
+                        </div>
                       </td>
                       <td className="py-2.5 px-3 font-mono text-[11px]">
                         {lic.payment_method_code || 'sandbox'} · {lic.transaction_ref || 'FREE'}
@@ -3884,34 +4038,243 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
               </div>
             </div>
 
-            {/* API Plan Catalog Controls */}
+            {/* API Plan Catalog Controls & Full Editor */}
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200">
+              <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
                 <h3 className="text-sm font-bold text-slate-900">API Licensing Plans ({(mktData.plans || []).length})</h3>
+                {editingApiPlanId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingApiPlanId(null);
+                      setApiPlanForm(defaultApiPlanForm);
+                    }}
+                    className="text-xs text-slate-500 hover:text-slate-900"
+                  >
+                    Cancel Edit
+                  </button>
+                )}
               </div>
               <div className="divide-y divide-slate-100">
                 {(mktData.plans || []).map((pl: any) => (
-                  <div key={pl.id} className="p-3.5 flex items-center justify-between gap-3 text-xs">
-                    <div>
+                  <div key={pl.id} className="p-3.5 flex items-start justify-between gap-3 text-xs">
+                    <div className="space-y-0.5">
                       <div className="font-bold text-slate-900">{pl.name} <span className="font-mono text-slate-500">({pl.code})</span></div>
-                      <div className="text-[11px] text-slate-500 tabular-nums">
-                        {pl.currency} {Number(pl.monthly_price).toLocaleString()}/mo · {Number(pl.monthly_quota).toLocaleString()} calls/mo · {pl.rate_limit_per_min}/min
+                      <div className="text-[11px] text-slate-600 tabular-nums">
+                        {pl.currency} {Number(pl.monthly_price).toLocaleString()}/mo · {Number(pl.monthly_quota).toLocaleString()} req/mo · {pl.rate_limit_per_min} req/min (burst {pl.burst_limit || pl.rate_limit_per_min}) · {pl.max_api_keys || 2} keys
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        {Number(pl.ip_allowlist_enabled) === 1 ? 'IP Allowlist · ' : ''}
+                        {Number(pl.openapi_access) === 1 ? 'OpenAPI 3.1 · ' : ''}
+                        {Number(pl.multi_tenant_access) === 1 ? 'Multi-Tenant · ' : ''}
+                        {Number(pl.priority_support) === 1 ? 'Priority Support' : ''}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleApiPlanActive(pl)}
-                      className={`px-2.5 py-1 text-[11px] font-semibold rounded border ${
-                        pl.is_active ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-slate-50 border-slate-200 text-slate-500'
-                      }`}
-                    >
-                      {pl.is_active ? 'Active' : 'Paused'}
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleEditApiPlan(pl)}
+                        className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleApiPlanActive(pl)}
+                        className={`px-2.5 py-1 text-[11px] font-semibold rounded border ${
+                          pl.is_active ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-slate-50 border-slate-200 text-slate-500'
+                        }`}
+                      >
+                        {pl.is_active ? 'Active' : 'Paused'}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
             </div>
           </div>
+
+          {/* Full Create / Edit Developer API Plan Form */}
+          <form onSubmit={handleSaveApiPlan} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">
+                {editingApiPlanId ? `Edit API Plan: ${apiPlanForm.name}` : 'Create New Developer API Plan'}
+              </h3>
+              {editingApiPlanId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingApiPlanId(null);
+                    setApiPlanForm(defaultApiPlanForm);
+                  }}
+                  className="text-xs text-slate-500 hover:text-slate-900"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Plan Code *</label>
+                <input
+                  type="text"
+                  required
+                  value={apiPlanForm.code}
+                  onChange={(e) => setApiPlanForm({ ...apiPlanForm, code: e.target.value })}
+                  placeholder="starter_api"
+                  className="w-full px-3 py-1.5 font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={apiPlanForm.name}
+                  onChange={(e) => setApiPlanForm({ ...apiPlanForm, name: e.target.value })}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">French Name</label>
+                <input
+                  type="text"
+                  value={apiPlanForm.frName}
+                  onChange={(e) => setApiPlanForm({ ...apiPlanForm, frName: e.target.value })}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Currency</label>
+                <input
+                  type="text"
+                  value={apiPlanForm.currency}
+                  onChange={(e) => setApiPlanForm({ ...apiPlanForm, currency: e.target.value.toUpperCase() })}
+                  className="w-full px-3 py-1.5 font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Monthly Price</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={apiPlanForm.monthlyPrice}
+                  onChange={(e) => setApiPlanForm({ ...apiPlanForm, monthlyPrice: e.target.value })}
+                  className="w-full px-3 py-1.5 tabular-nums border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Annual Price</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={apiPlanForm.annualPrice}
+                  onChange={(e) => setApiPlanForm({ ...apiPlanForm, annualPrice: e.target.value })}
+                  className="w-full px-3 py-1.5 tabular-nums border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Monthly Quota (reqs)</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={apiPlanForm.monthlyQuota}
+                  onChange={(e) => setApiPlanForm({ ...apiPlanForm, monthlyQuota: e.target.value })}
+                  className="w-full px-3 py-1.5 tabular-nums border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Rate Limit (/min)</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={apiPlanForm.rateLimitPerMin}
+                  onChange={(e) => setApiPlanForm({ ...apiPlanForm, rateLimitPerMin: e.target.value })}
+                  className="w-full px-3 py-1.5 tabular-nums border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Burst Limit (/min)</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={apiPlanForm.burstLimit}
+                  onChange={(e) => setApiPlanForm({ ...apiPlanForm, burstLimit: e.target.value })}
+                  className="w-full px-3 py-1.5 tabular-nums border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Max Active API Keys</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={apiPlanForm.maxApiKeys}
+                  onChange={(e) => setApiPlanForm({ ...apiPlanForm, maxApiKeys: e.target.value })}
+                  className="w-full px-3 py-1.5 tabular-nums border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">Included Scopes (CSV)</label>
+                <input
+                  type="text"
+                  value={apiPlanForm.includedScopesCsv}
+                  onChange={(e) => setApiPlanForm({ ...apiPlanForm, includedScopesCsv: e.target.value })}
+                  className="w-full px-3 py-1.5 font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">Included Products (CSV)</label>
+                <input
+                  type="text"
+                  value={apiPlanForm.includedProductsCsv}
+                  onChange={(e) => setApiPlanForm({ ...apiPlanForm, includedProductsCsv: e.target.value })}
+                  className="w-full px-3 py-1.5 font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">Description</label>
+                <input
+                  type="text"
+                  value={apiPlanForm.description}
+                  onChange={(e) => setApiPlanForm({ ...apiPlanForm, description: e.target.value })}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={apiPlanForm.ipAllowlistEnabled} onChange={(e) => setApiPlanForm({ ...apiPlanForm, ipAllowlistEnabled: e.target.checked })} className="rounded border-slate-300" />
+                IP Allowlisting
+              </label>
+              <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={apiPlanForm.openapiAccess} onChange={(e) => setApiPlanForm({ ...apiPlanForm, openapiAccess: e.target.checked })} className="rounded border-slate-300" />
+                OpenAPI 3.1 Schema Access
+              </label>
+              <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={apiPlanForm.multiTenantAccess} onChange={(e) => setApiPlanForm({ ...apiPlanForm, multiTenantAccess: e.target.checked })} className="rounded border-slate-300" />
+                Multi-School Tenant Access
+              </label>
+              <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={apiPlanForm.prioritySupport} onChange={(e) => setApiPlanForm({ ...apiPlanForm, prioritySupport: e.target.checked })} className="rounded border-slate-300" />
+                Priority Engineering Support
+              </label>
+              <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={apiPlanForm.requiresApproval} onChange={(e) => setApiPlanForm({ ...apiPlanForm, requiresApproval: e.target.checked })} className="rounded border-slate-300" />
+                Requires Manual Approval
+              </label>
+              <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={apiPlanForm.isActive} onChange={(e) => setApiPlanForm({ ...apiPlanForm, isActive: e.target.checked })} className="rounded border-slate-300" />
+                Active on Marketplace
+              </label>
+            </div>
+            <button
+              type="submit"
+              disabled={busyAction === 'save_api_plan'}
+              className="px-5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-bold rounded-lg cursor-pointer"
+            >
+              {editingApiPlanId ? 'Save API Plan Changes' : '+ Publish API Plan'}
+            </button>
+          </form>
         </div>
       )}
 

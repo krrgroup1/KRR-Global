@@ -84,7 +84,10 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
     description: '',
     callbackUrl: '',
     environment: 'sandbox',
+    ipAllowlistCsv: '',
   });
+  const [editingAppId, setEditingAppId] = useState<string | null>(null);
+  const [editingIpCsv, setEditingIpCsv] = useState<string>('');
 
   // License subscription
   const [licenseModalPlan, setLicenseModalPlan] = useState<any>(null);
@@ -183,7 +186,15 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
       const spec = await apiClient.get('/marketplace/openapi.json');
       setOpenApiJson(spec);
     } catch (err: any) {
-      setBanner({ type: 'err', text: err.message || 'Unable to load OpenAPI 3.1 specification.' });
+      const msg = String(err?.message || '');
+      if (msg.toLowerCase().includes('openapi') || msg.toLowerCase().includes('403') || msg.toLowerCase().includes('plan')) {
+        setBanner({
+          type: 'err',
+          text: msg || 'OpenAPI 3.1 schema access requires an active Enterprise API plan (or Super Admin session).',
+        });
+      } else {
+        setBanner({ type: 'err', text: msg || 'Unable to load OpenAPI 3.1 specification.' });
+      }
     }
   };
 
@@ -249,12 +260,39 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
     e.preventDefault();
     setBanner(null);
     try {
-      await apiClient.post('/developer/apps', appForm);
-      setAppForm({ appName: '', description: '', callbackUrl: '', environment: 'sandbox' });
+      const ipAllowlist = appForm.ipAllowlistCsv
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await apiClient.post('/developer/apps', {
+        appName: appForm.appName,
+        description: appForm.description,
+        callbackUrl: appForm.callbackUrl,
+        environment: appForm.environment,
+        ipAllowlist,
+      });
+      setAppForm({ appName: '', description: '', callbackUrl: '', environment: 'sandbox', ipAllowlistCsv: '' });
       setBanner({ type: 'ok', text: 'Developer application registered cleanly.' });
       await loadCatalogAndPortal();
     } catch (err: any) {
       setBanner({ type: 'err', text: err.message });
+    }
+  };
+
+  const handleSaveAppIpAllowlist = async (appId: string) => {
+    setBanner(null);
+    try {
+      const ipAllowlist = editingIpCsv
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await apiClient.patch(`/developer/apps/${appId}`, { ipAllowlist });
+      setEditingAppId(null);
+      setEditingIpCsv('');
+      setBanner({ type: 'ok', text: 'Application IP allowlist updated on server.' });
+      await loadCatalogAndPortal();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err.message || 'Unable to update IP allowlist (requires IP allowlisting plan).' });
     }
   };
 
@@ -736,6 +774,12 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
                 const annualPrice = Number(pl.annualPrice ?? pl.annual_price ?? 0);
                 const monthlyQuota = Number(pl.monthlyQuota ?? pl.monthly_quota ?? 0);
                 const rateLimitPerMin = Number(pl.rateLimitPerMin ?? pl.rate_limit_per_min ?? 0);
+                const burstLimit = Number(pl.burstLimit ?? pl.burst_limit ?? rateLimitPerMin);
+                const maxApiKeys = Number(pl.maxApiKeys ?? pl.max_api_keys ?? 2);
+                const ipAllowlistEnabled = Boolean(pl.ipAllowlistEnabled ?? pl.ip_allowlist_enabled);
+                const openapiAccess = Boolean(pl.openapiAccess ?? pl.openapi_access);
+                const multiTenantAccess = Boolean(pl.multiTenantAccess ?? pl.multi_tenant_access);
+                const prioritySupport = Boolean(pl.prioritySupport ?? pl.priority_support);
                 return (
                 <div key={pl.id} className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between space-y-4">
                   <div className="space-y-2">
@@ -749,10 +793,16 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
                         ? 'Free Sandbox'
                         : `${pl.currency} ${monthlyPrice.toLocaleString()} / mo`}
                     </div>
-                    <div className="text-[11px] text-slate-600 tabular-nums space-y-0.5">
-                      <div>Monthly Quota: {monthlyQuota.toLocaleString()} calls</div>
-                      <div>Rate Limit: {rateLimitPerMin} req / min</div>
-                      <div>Annual Price: {pl.currency} {annualPrice.toLocaleString()}</div>
+                    <div className="text-[11px] text-slate-700 tabular-nums space-y-1 pt-1 border-t border-slate-100">
+                      <div>{monthlyQuota.toLocaleString()} API requests / month</div>
+                      <div>{rateLimitPerMin.toLocaleString()} req/min rate · {burstLimit.toLocaleString()} req/min burst</div>
+                      <div>Up to {maxApiKeys} scoped live API keys{ipAllowlistEnabled ? ' + IP allowlisting' : ''}</div>
+                      {openapiAccess && <div>OpenAPI 3.1 schema access</div>}
+                      {multiTenantAccess && <div>Multi-school tenant access</div>}
+                      {prioritySupport && <div>Priority engineering support</div>}
+                      {annualPrice > 0 && (
+                        <div className="text-slate-500 pt-0.5">Annual: {pl.currency} {annualPrice.toLocaleString()}</div>
+                      )}
                     </div>
                   </div>
                   <button
@@ -770,7 +820,7 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
                     }}
                     className="w-full py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
                   >
-                    {monthlyPrice === 0 ? 'Activate Sandbox License' : 'Subscribe via MoMo / OM'}
+                    {monthlyPrice === 0 ? 'Activate Starter License' : 'Subscribe via MoMo / OM'}
                   </button>
                 </div>
                 );
@@ -786,18 +836,66 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
                       <div className="text-xs text-slate-500 py-4">Register your first app on the right to begin issuing API keys.</div>
                     ) : (
                       <div className="divide-y divide-slate-100">
-                        {apps.map((a) => (
-                          <div key={a.id} className="py-3 flex items-center justify-between gap-3 text-xs">
-                            <div>
-                              <div className="font-bold text-slate-900">{a.app_name}</div>
-                              <div className="text-[11px] text-slate-500">{a.description || a.callback_url || 'KRR Integration App'}</div>
-                              <div className="text-[10px] font-mono text-slate-400 mt-0.5">{a.id}</div>
+                        {apps.map((a) => {
+                          let allowlistArr: string[] = [];
+                          try {
+                            const parsed = Array.isArray(a.ip_allowlist)
+                              ? a.ip_allowlist
+                              : a.ip_allowlist_json
+                              ? JSON.parse(a.ip_allowlist_json)
+                              : [];
+                            if (Array.isArray(parsed)) allowlistArr = parsed;
+                          } catch {
+                            allowlistArr = [];
+                          }
+                          return (
+                            <div key={a.id} className="py-3 space-y-2 text-xs">
+                              <div className="flex items-center justify-between gap-3">
+                                <div>
+                                  <div className="font-bold text-slate-900">{a.app_name}</div>
+                                  <div className="text-[11px] text-slate-500">{a.description || a.callback_url || 'KRR Integration App'}</div>
+                                  <div className="text-[10px] font-mono text-slate-400 mt-0.5">{a.id}</div>
+                                  <div className="text-[11px] text-slate-600 mt-1">
+                                    IP Allowlist: <span className="font-mono">{allowlistArr.length ? allowlistArr.join(', ') : 'Any IP'}</span>
+                                  </div>
+                                </div>
+                                <div className="flex flex-col items-end gap-1.5">
+                                  <span className="text-[11px] font-semibold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                                    {a.environment} · {a.status}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingAppId(editingAppId === a.id ? null : a.id);
+                                      setEditingIpCsv(allowlistArr.join(', '));
+                                    }}
+                                    className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                                  >
+                                    {editingAppId === a.id ? 'Close' : 'Edit IP Allowlist'}
+                                  </button>
+                                </div>
+                              </div>
+                              {editingAppId === a.id && (
+                                <div className="flex items-center gap-2 pt-1">
+                                  <input
+                                    type="text"
+                                    value={editingIpCsv}
+                                    onChange={(e) => setEditingIpCsv(e.target.value)}
+                                    placeholder="e.g. 203.0.113.10, 10.0.0.0/24"
+                                    className="flex-1 px-2.5 py-1 text-xs font-mono border border-slate-300 rounded"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveAppIpAllowlist(a.id)}
+                                    className="px-3 py-1 bg-slate-900 text-white text-xs font-semibold rounded"
+                                  >
+                                    Save IPs
+                                  </button>
+                                </div>
+                              )}
                             </div>
-                            <span className="text-[11px] font-semibold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
-                              {a.environment} · {a.status}
-                            </span>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -808,30 +906,41 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
                       <div className="text-xs text-slate-500 py-3">No API licenses active yet. Choose a plan above.</div>
                     ) : (
                       <div className="divide-y divide-slate-100">
-                        {licenses.map((l) => (
-                          <div key={l.id} className="py-3 flex items-center justify-between gap-3 text-xs">
-                            <div>
-                              <div className="font-bold text-slate-900">
-                                {l.plan_name} <span className="font-mono text-slate-500">({l.billing_cycle})</span>
+                        {licenses.map((l) => {
+                          const activeKeyCount = keys.filter((k) => k.license_id === l.id && k.status === 'active').length;
+                          const maxKeys = Number(l.max_api_keys || 2);
+                          return (
+                            <div key={l.id} className="py-3 flex items-center justify-between gap-3 text-xs">
+                              <div>
+                                <div className="font-bold text-slate-900">
+                                  {l.plan_name} <span className="font-mono text-slate-500">({l.billing_cycle})</span>
+                                </div>
+                                <div className="text-[11px] text-slate-600 tabular-nums">
+                                  Used: {Number(l.quota_used || 0).toLocaleString()} / {Number(l.monthly_quota).toLocaleString()} calls · Rate: {l.rate_limit_per_min}/min · Burst: {l.burst_limit || l.rate_limit_per_min}/min
+                                </div>
+                                <div className="text-[11px] text-slate-500 tabular-nums">
+                                  Active Keys: {activeKeyCount} / {maxKeys}
+                                  {Number(l.ip_allowlist_enabled) === 1 ? ' · IP Allowlist' : ''}
+                                  {Number(l.openapi_access) === 1 ? ' · OpenAPI 3.1' : ''}
+                                  {Number(l.multi_tenant_access) === 1 ? ' · Multi-Tenant' : ''}
+                                  {Number(l.priority_support) === 1 ? ' · Priority Support' : ''}
+                                  {l.expires_at ? ` · Expires ${String(l.expires_at).slice(0, 10)}` : ''}
+                                </div>
                               </div>
-                              <div className="text-[11px] text-slate-500 tabular-nums">
-                                Used: {Number(l.quota_used || 0).toLocaleString()} / {Number(l.monthly_quota).toLocaleString()} calls · Rate: {l.rate_limit_per_min}/min
-                                {l.expires_at ? ` · Expires ${String(l.expires_at).slice(0, 10)}` : ''}
-                              </div>
+                              <span
+                                className={`text-[11px] font-bold uppercase px-2 py-0.5 rounded border ${
+                                  l.status === 'active'
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : l.status === 'pending_approval'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                                }`}
+                              >
+                                {String(l.status).replace(/_/g, ' ')}
+                              </span>
                             </div>
-                            <span
-                              className={`text-[11px] font-bold uppercase px-2 py-0.5 rounded border ${
-                                l.status === 'active'
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : l.status === 'pending_approval'
-                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                  : 'bg-rose-50 text-rose-700 border-rose-200'
-                              }`}
-                            >
-                              {String(l.status).replace(/_/g, ' ')}
-                            </span>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -872,6 +981,16 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
                       onChange={(e) => setAppForm({ ...appForm, callbackUrl: e.target.value })}
                       placeholder="https://example.cm/callback"
                       className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">IP Allowlist (comma-separated, Growth/Enterprise)</label>
+                    <input
+                      type="text"
+                      value={appForm.ipAllowlistCsv}
+                      onChange={(e) => setAppForm({ ...appForm, ipAllowlistCsv: e.target.value })}
+                      placeholder="e.g. 203.0.113.10, 10.0.0.0/24"
+                      className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
                     />
                   </div>
                   <div>
@@ -999,11 +1118,14 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
                   className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
                 >
                   {activeLicenses.length === 0 && <option value="">Activate an API license first</option>}
-                  {activeLicenses.map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.plan_name} ({l.id})
-                    </option>
-                  ))}
+                  {activeLicenses.map((l) => {
+                    const activeCount = keys.filter((k) => k.license_id === l.id && k.status === 'active').length;
+                    return (
+                      <option key={l.id} value={l.id}>
+                        {l.plan_name} — {activeCount}/{Number(l.max_api_keys || 2)} active keys
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
               <div>

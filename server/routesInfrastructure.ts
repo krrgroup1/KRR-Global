@@ -132,6 +132,7 @@ export function buildInfrastructureRouter(): Router {
     annualPrice: Number(pl.annual_price || 0),
     currency: pl.currency || 'XAF',
     trialDays: Number(pl.trial_days ?? 14),
+    annualDurationDays: Number(pl.annual_duration_days ?? 365),
     maxStudents: Number(pl.max_students || 0),
     maxStaff: Number(pl.max_staff || 0),
     storageLimitGb: Number(pl.storage_limit_gb || 0),
@@ -527,15 +528,17 @@ export function buildInfrastructureRouter(): Router {
   // ============================================================================
   router.get('/saas/my-subscription', requireAuth, requirePasswordChanged, async (req, res, next) => {
     try {
-      const subscriptionState = await syncAndGetSchoolSubscriptionState(req.auth!.schoolId);
-      const subs = await dbQueryAll(
-        `SELECT * FROM saas_subscriptions WHERE school_id = ? ORDER BY created_at DESC`,
-        [req.auth!.schoolId]
-      );
-      const plans = await dbQueryAll(`SELECT * FROM saas_plans WHERE is_active = 1 ORDER BY sort_order ASC`);
-      const methods = await dbQueryAll(`SELECT * FROM payment_methods WHERE is_enabled = 1 ORDER BY display_order ASC`);
+      const { getSchoolPlanLimitsAndUsage } = await import('./services/subscriptionService.ts');
+      const [subscriptionState, planUsage, subs, plans, methods] = await Promise.all([
+        syncAndGetSchoolSubscriptionState(req.auth!.schoolId),
+        getSchoolPlanLimitsAndUsage(req.auth!.schoolId),
+        dbQueryAll(`SELECT * FROM saas_subscriptions WHERE school_id = ? ORDER BY created_at DESC`, [req.auth!.schoolId]),
+        dbQueryAll(`SELECT * FROM saas_plans WHERE is_active = 1 ORDER BY sort_order ASC`),
+        dbQueryAll(`SELECT * FROM payment_methods WHERE is_enabled = 1 ORDER BY display_order ASC`),
+      ]);
       res.json({
         subscriptionState,
+        planUsage,
         subscriptions: subs,
         plans: plans.map((p: any) => ({ ...p, features: safeParseFeatures(p.features_json) })),
         paymentMethods: methods,
@@ -1527,7 +1530,7 @@ export function buildInfrastructureRouter(): Router {
   router.post('/admin/saas/plans', async (req, res, next) => {
     try {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      const { code, name, tagline, targetAudience, monthlyPrice, quarterlyPrice, annualPrice, currency, trialDays, maxStudents, maxStaff, storageLimitGb, features, isFeatured, isActive } = req.body || {};
+      const { code, name, tagline, targetAudience, monthlyPrice, quarterlyPrice, annualPrice, currency, trialDays, annualDurationDays, maxStudents, maxStaff, storageLimitGb, features, isFeatured, isActive } = req.body || {};
       if (!code || !name) return res.status(400).json({ error: 'Plan code and name are required.' });
 
       const cleanCode = String(code).trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
@@ -1536,13 +1539,14 @@ export function buildInfrastructureRouter(): Router {
       const monthlyNum = Number(monthlyPrice) || 0;
       const normalizedFeatures = safeParseFeatures(features);
       await dbExecute(
-        `INSERT INTO saas_plans (id, code, name, tagline, target_audience, monthly_price, quarterly_price, annual_price, currency, trial_days, max_students, max_staff, storage_limit_gb, features_json, is_featured, is_active, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 10, ?, ?)`,
+        `INSERT INTO saas_plans (id, code, name, tagline, target_audience, monthly_price, quarterly_price, annual_price, currency, trial_days, annual_duration_days, max_students, max_staff, storage_limit_gb, features_json, is_featured, is_active, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 10, ?, ?)`,
         [
           id, cleanCode, String(name).trim(), tagline || '', targetAudience || 'All campuses',
           monthlyNum, Number(quarterlyPrice) || monthlyNum * 3, Number(annualPrice) || 0, currency || 'XAF',
-          trialDays !== undefined ? Number(trialDays) : 14,
-          Number(maxStudents) || 500, Number(maxStaff) || 60, Number(storageLimitGb) || 25,
+          trialDays !== undefined ? Math.max(0, Number(trialDays)) : 14,
+          annualDurationDays !== undefined ? Math.max(1, Number(annualDurationDays)) : 365,
+          Math.max(1, Number(maxStudents) || 350), Math.max(1, Number(maxStaff) || 35), Math.max(1, Number(storageLimitGb) || 15),
           JSON.stringify(normalizedFeatures), isFeatured ? 1 : 0, isActive === false ? 0 : 1, now, now,
         ]
       );
@@ -1574,7 +1578,7 @@ export function buildInfrastructureRouter(): Router {
       const now = new Date().toISOString();
       const featuresJson = b.features !== undefined ? JSON.stringify(safeParseFeatures(b.features)) : row.features_json;
       await dbExecute(
-        `UPDATE saas_plans SET name = ?, tagline = ?, target_audience = ?, monthly_price = ?, quarterly_price = ?, annual_price = ?, currency = ?, trial_days = ?, max_students = ?, max_staff = ?, storage_limit_gb = ?, features_json = ?, is_featured = ?, is_active = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE saas_plans SET name = ?, tagline = ?, target_audience = ?, monthly_price = ?, quarterly_price = ?, annual_price = ?, currency = ?, trial_days = ?, annual_duration_days = ?, max_students = ?, max_staff = ?, storage_limit_gb = ?, features_json = ?, is_featured = ?, is_active = ?, updated_at = ? WHERE id = ?`,
         [
           b.name ?? row.name,
           b.tagline ?? row.tagline,
@@ -1583,10 +1587,11 @@ export function buildInfrastructureRouter(): Router {
           b.quarterlyPrice !== undefined ? Number(b.quarterlyPrice) : row.quarterly_price,
           b.annualPrice !== undefined ? Number(b.annualPrice) : row.annual_price,
           b.currency ?? row.currency,
-          b.trialDays !== undefined ? Number(b.trialDays) : (row.trial_days ?? 14),
-          b.maxStudents !== undefined ? Number(b.maxStudents) : row.max_students,
-          b.maxStaff !== undefined ? Number(b.maxStaff) : row.max_staff,
-          b.storageLimitGb !== undefined ? Number(b.storageLimitGb) : row.storage_limit_gb,
+          b.trialDays !== undefined ? Math.max(0, Number(b.trialDays)) : (row.trial_days ?? 14),
+          b.annualDurationDays !== undefined ? Math.max(1, Number(b.annualDurationDays)) : (row.annual_duration_days ?? 365),
+          b.maxStudents !== undefined ? Math.max(1, Number(b.maxStudents)) : row.max_students,
+          b.maxStaff !== undefined ? Math.max(1, Number(b.maxStaff)) : row.max_staff,
+          b.storageLimitGb !== undefined ? Math.max(1, Number(b.storageLimitGb)) : row.storage_limit_gb,
           featuresJson,
           b.isFeatured !== undefined ? (b.isFeatured ? 1 : 0) : row.is_featured,
           b.isActive !== undefined ? (b.isActive ? 1 : 0) : row.is_active,
@@ -1702,7 +1707,7 @@ export function buildInfrastructureRouter(): Router {
       const sub = await dbQueryOne<any>(`SELECT * FROM saas_subscriptions WHERE id = ?`, [req.params.id]);
       if (!sub) return res.status(404).json({ error: 'Subscription request not found.' });
 
-      const plan = await dbQueryOne<any>(`SELECT trial_days FROM saas_plans WHERE id = ?`, [sub.plan_id]);
+      const plan = await dbQueryOne<any>(`SELECT trial_days, annual_duration_days FROM saas_plans WHERE id = ?`, [sub.plan_id]);
       const now = new Date().toISOString();
       const targetStatus =
         decision === 'approve'
@@ -1718,7 +1723,7 @@ export function buildInfrastructureRouter(): Router {
           : sub.custom_duration_days
           ? Number(sub.custom_duration_days)
           : sub.billing_cycle === 'annual'
-          ? 365
+          ? Math.max(1, Number(plan?.annual_duration_days || 365))
           : sub.billing_cycle === 'quarterly'
           ? 90
           : sub.billing_cycle === 'trial'

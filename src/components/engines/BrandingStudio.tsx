@@ -172,6 +172,13 @@ export const BrandingStudio: React.FC<BrandingStudioProps> = ({ onOpenLoginPrevi
       sidebarStyle: (completeConfig.theme?.sidebarStyle || 'dark') as SidebarStyleOption,
       animationsEnabled: completeConfig.theme?.animationsEnabled ?? true,
     });
+
+    if (completeConfig.branding?.loginScreen) {
+      setLoginScreenForm((prev) => ({
+        ...prev,
+        ...completeConfig.branding.loginScreen,
+      }));
+    }
   }, [currentSchool.id, completeConfig]);
 
   // Live apply theme CSS variables on change
@@ -220,54 +227,65 @@ export const BrandingStudio: React.FC<BrandingStudioProps> = ({ onOpenLoginPrevi
     });
   };
 
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isPublishingBrand, setIsPublishingBrand] = useState(false);
+
   const handleSaveAll = async () => {
-    // 1. Save Profile Draft
-    await saveDraftCategory('profile', {
-      name: profileForm.name,
-      shortName: profileForm.shortName,
-      tenantCode: profileForm.tenantCode,
-      motto: profileForm.motto,
-      establishedYear: Number(profileForm.establishedYear),
-      accreditationNumber: profileForm.accreditationNumber,
-      taxId: profileForm.taxId,
-      email: profileForm.email,
-      phone: profileForm.phone,
-      website: profileForm.website,
-      socialLinks: {
-        twitter: profileForm.twitter,
-        facebook: profileForm.facebook,
-        instagram: profileForm.instagram,
-        linkedin: profileForm.linkedin,
-        youtube: profileForm.youtube,
-      },
-      address: {
-        street: profileForm.street,
-        city: profileForm.city,
-        stateProvince: profileForm.stateProvince,
-        postalCode: profileForm.postalCode,
-        country: profileForm.country,
-      },
-    });
+    setSaveError(null);
+    setIsPublishingBrand(true);
+    try {
+      // 1. Save Profile Draft
+      await saveDraftCategory('profile', {
+        name: profileForm.name,
+        shortName: profileForm.shortName,
+        tenantCode: profileForm.tenantCode,
+        motto: profileForm.motto,
+        establishedYear: Number(profileForm.establishedYear),
+        accreditationNumber: profileForm.accreditationNumber,
+        taxId: profileForm.taxId,
+        email: profileForm.email,
+        phone: profileForm.phone,
+        website: profileForm.website,
+        socialLinks: {
+          twitter: profileForm.twitter,
+          facebook: profileForm.facebook,
+          instagram: profileForm.instagram,
+          linkedin: profileForm.linkedin,
+          youtube: profileForm.youtube,
+        },
+        address: {
+          street: profileForm.street,
+          city: profileForm.city,
+          stateProvince: profileForm.stateProvince,
+          postalCode: profileForm.postalCode,
+          country: profileForm.country,
+        },
+      });
 
-    // 2. Save Branding & Login Screen Draft
-    await saveDraftCategory('branding', {
-      ...brandingForm,
-      loginScreen: loginScreenForm as any,
-    });
+      // 2. Save Branding & Login Screen Draft
+      await saveDraftCategory('branding', {
+        ...brandingForm,
+        loginScreen: loginScreenForm as any,
+      });
 
-    // 3. Save Theme Draft
-    await saveDraftCategory('theme', {
-      ...themeForm,
-      sidebarStyle: brandingForm.sidebarStyle,
-      buttonStyle: brandingForm.buttonStyle,
-      cardStyle: brandingForm.cardStyle,
-    });
+      // 3. Save Theme Draft
+      await saveDraftCategory('theme', {
+        ...themeForm,
+        sidebarStyle: brandingForm.sidebarStyle,
+        buttonStyle: brandingForm.buttonStyle,
+        cardStyle: brandingForm.cardStyle,
+      });
 
-    // 4. Publish Version for Live Application
-    await publishConfiguration(`Updated White-Label Branding & Theme: ${profileForm.name} (${brandingForm.activePreset} Preset)`);
+      // 4. Publish Version for Live Application
+      await publishConfiguration(`Updated White-Label Branding & Theme: ${profileForm.name} (${brandingForm.activePreset} Preset)`);
 
-    setSaveSuccess(true);
-    setTimeout(() => setSaveSuccess(false), 3000);
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 3000);
+    } catch (err: any) {
+      setSaveError(err?.message || 'Failed to save and publish branding changes to the live database.');
+    } finally {
+      setIsPublishingBrand(false);
+    }
   };
 
   const fontOptions = [
@@ -311,12 +329,18 @@ export const BrandingStudio: React.FC<BrandingStudioProps> = ({ onOpenLoginPrevi
 
           <button
             onClick={handleSaveAll}
-            className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-lg shadow-sm transition-all flex items-center gap-2 hover:shadow-md cursor-pointer"
+            disabled={isPublishingBrand}
+            className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-semibold rounded-lg shadow-sm transition-all flex items-center gap-2 hover:shadow-md cursor-pointer"
           >
             {saveSuccess ? (
               <>
                 <Check className="w-4 h-4 text-emerald-300" />
                 Published Live!
+              </>
+            ) : isPublishingBrand ? (
+              <>
+                <Save className="w-4 h-4" />
+                Saving to Database...
               </>
             ) : (
               <>
@@ -327,6 +351,12 @@ export const BrandingStudio: React.FC<BrandingStudioProps> = ({ onOpenLoginPrevi
           </button>
         </div>
       </div>
+
+      {saveError && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium px-4 py-3 rounded-lg">
+          {saveError}
+        </div>
+      )}
 
       {/* Studio Tabs */}
       <div className="flex items-center gap-1 border-b border-slate-200 overflow-x-auto pb-1">

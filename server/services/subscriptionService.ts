@@ -510,3 +510,120 @@ export async function runSubscriptionExpirationAndReminderSweep(params?: {
     skippedDuplicate,
   };
 }
+
+export interface SchoolPlanLimitsAndUsage {
+  planId: string | null;
+  planCode: string | null;
+  planName: string | null;
+  annualDurationDays: number;
+  maxStudents: number;
+  maxStaff: number;
+  storageLimitGb: number;
+  currentStudents: number;
+  currentStaff: number;
+  storageUsedBytes: number;
+  enforced: boolean;
+}
+
+export async function getSchoolPlanLimitsAndUsage(schoolId: string): Promise<SchoolPlanLimitsAndUsage> {
+  const now = new Date().toISOString();
+  const [activeSub, stuCnt, staffCnt, fileBytes] = await Promise.all([
+    dbQueryOne<any>(
+      `SELECT sub.plan_id, sub.plan_name,
+              p.code as plan_code, p.max_students, p.max_staff, p.storage_limit_gb, p.annual_duration_days
+       FROM saas_subscriptions sub
+       LEFT JOIN saas_plans p ON p.id = sub.plan_id
+       WHERE sub.school_id = ?
+         AND sub.status IN ('active', 'trial')
+         AND (sub.expires_at IS NULL OR sub.expires_at = '' OR sub.expires_at > ?)
+       ORDER BY sub.created_at DESC
+       LIMIT 1`,
+      [schoolId, now]
+    ),
+    dbQueryOne<{ c: number | string }>(
+      `SELECT CAST(COUNT(*) AS INTEGER) as c FROM students WHERE school_id = ? AND COALESCE(status, 'active') = 'active'`,
+      [schoolId]
+    ),
+    dbQueryOne<{ c: number | string }>(
+      `SELECT CAST(COUNT(*) AS INTEGER) as c FROM staff WHERE school_id = ? AND COALESCE(is_archived, 0) = 0 AND COALESCE(status, 'active') = 'active'`,
+      [schoolId]
+    ),
+    dbQueryOne<{ b: number | string }>(
+      `SELECT COALESCE(SUM(file_size), 0) as b FROM files WHERE school_id = ? AND COALESCE(retention_status, 'active') = 'active'`,
+      [schoolId]
+    ),
+  ]);
+
+  let fallbackPlan: any = null;
+  if (!activeSub) {
+    fallbackPlan = await dbQueryOne<any>(
+      `SELECT id, code, name, max_students, max_staff, storage_limit_gb, annual_duration_days
+       FROM saas_plans
+       WHERE COALESCE(is_active, 1) = 1
+       ORDER BY sort_order ASC, annual_price ASC
+       LIMIT 1`
+    ).catch(() => null);
+  }
+
+  const maxStudents = Number(activeSub?.max_students ?? fallbackPlan?.max_students ?? 350);
+  const maxStaff = Number(activeSub?.max_staff ?? fallbackPlan?.max_staff ?? 35);
+  const storageLimitGb = Number(activeSub?.storage_limit_gb ?? fallbackPlan?.storage_limit_gb ?? 15);
+  const annualDurationDays = Number(activeSub?.annual_duration_days ?? fallbackPlan?.annual_duration_days ?? 365);
+
+  return {
+    planId: activeSub?.plan_id ?? fallbackPlan?.id ?? null,
+    planCode: activeSub?.plan_code ?? fallbackPlan?.code ?? null,
+    planName: activeSub?.plan_name ?? fallbackPlan?.name ?? 'Starter Campus',
+    annualDurationDays,
+    maxStudents: Math.max(1, maxStudents),
+    maxStaff: Math.max(1, maxStaff),
+    storageLimitGb: Math.max(1, storageLimitGb),
+    currentStudents: Number(stuCnt?.c || 0),
+    currentStaff: Number(staffCnt?.c || 0),
+    storageUsedBytes: Number(fileBytes?.b || 0),
+    enforced: Boolean(activeSub || fallbackPlan),
+  };
+}
+
+export async function enforceSchoolPlanLimit(
+  schoolId: string,
+  kind: 'students' | 'staff' | 'storage',
+  additionalBytes = 0
+): Promise<SchoolPlanLimitsAndUsage> {
+  const usage = await getSchoolPlanLimitsAndUsage(schoolId);
+  if (!usage.enforced) return usage;
+
+  if (kind === 'students' && usage.currentStudents >= usage.maxStudents) {
+    const err: any = new Error(
+      `Plan limit reached: ${usage.planName} allows up to ${usage.maxStudents.toLocaleString()} active students (currently ${usage.currentStudents.toLocaleString()}). Upgrade your school subscription plan to enroll more students.`
+    );
+    err.status = 403;
+    err.code = 'PLAN_STUDENT_LIMIT_REACHED';
+    throw err;
+  }
+
+  if (kind === 'staff' && usage.currentStaff >= usage.maxStaff) {
+    const err: any = new Error(
+      `Plan limit reached: ${usage.planName} allows up to ${usage.maxStaff.toLocaleString()} active staff members (currently ${usage.currentStaff.toLocaleString()}). Upgrade your school subscription plan to add more staff.`
+    );
+    err.status = 403;
+    err.code = 'PLAN_STAFF_LIMIT_REACHED';
+    throw err;
+  }
+
+  if (kind === 'storage') {
+    const limitBytes = usage.storageLimitGb * 1024 * 1024 * 1024;
+    if (usage.storageUsedBytes + Math.max(0, additionalBytes) > limitBytes) {
+      const usedGb = (usage.storageUsedBytes / (1024 * 1024 * 1024)).toFixed(2);
+      const err: any = new Error(
+        `Storage limit reached: ${usage.planName} allows up to ${usage.storageLimitGb} GB (currently ${usedGb} GB used). Upgrade your school subscription plan or remove unused files.`
+      );
+      err.status = 403;
+      err.code = 'PLAN_STORAGE_LIMIT_REACHED';
+      throw err;
+    }
+  }
+
+  return usage;
+}
+

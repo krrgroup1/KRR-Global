@@ -82,6 +82,12 @@ export async function createApp(): Promise<express.Express> {
 
   const app = express();
   app.set('trust proxy', 1);
+  app.set('etag', false);
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    next();
+  });
 
   // Dynamic CORS policy driven by Super Admin Live Domains & Infrastructure settings
   app.use(async (req, res, next) => {

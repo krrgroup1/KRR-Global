@@ -240,6 +240,11 @@ export function buildDeveloperMarketplaceRouter(): Router {
           monthlyQuota: Number(pl.monthly_quota),
           rateLimitPerMin: Number(pl.rate_limit_per_min),
           burstLimit: Number(pl.burst_limit),
+          maxApiKeys: Number(pl.max_api_keys ?? 2),
+          ipAllowlistEnabled: Boolean(pl.ip_allowlist_enabled),
+          openapiAccess: Boolean(pl.openapi_access),
+          multiTenantAccess: Boolean(pl.multi_tenant_access),
+          prioritySupport: Boolean(pl.priority_support),
           includedProducts: JSON.parse(pl.included_products_json || '[]'),
           includedScopes: JSON.parse(pl.included_scopes_json || '[]'),
           requiresApproval: Boolean(pl.requires_approval),
@@ -262,7 +267,70 @@ export function buildDeveloperMarketplaceRouter(): Router {
     }
   });
 
-  router.get('/marketplace/openapi.json', async (_req, res) => {
+  router.get('/marketplace/openapi.json', async (req, res) => {
+    // Enforce OpenAPI 3.1 schema access duty: Platform Super Admins always allowed,
+    // otherwise require an authenticated developer or valid API key on a plan with openapi_access = 1.
+    const rawApiKey = String(req.headers['x-api-key'] || '').trim() ||
+      (String(req.headers.authorization || '').startsWith('Bearer krr_')
+        ? String(req.headers.authorization).slice(7).trim()
+        : '');
+    const authHeader = String(req.headers.authorization || '');
+    const bearerToken = authHeader.startsWith('Bearer ') && !authHeader.startsWith('Bearer krr_')
+      ? authHeader.slice(7).trim()
+      : '';
+    const nowIso = new Date().toISOString();
+    let openapiAllowed = false;
+
+    if (rawApiKey) {
+      const keyRow = await dbQueryOne<any>(
+        `SELECT k.status as key_status, k.expires_at as key_exp, l.status as lic_status, l.expires_at as lic_exp, l.openapi_access
+         FROM api_keys k JOIN api_licenses l ON l.id = k.license_id
+         WHERE k.key_hash = ?`,
+        [hmacApiKey(rawApiKey)]
+      ).catch(() => null);
+      if (
+        keyRow &&
+        keyRow.key_status === 'active' &&
+        (!keyRow.key_exp || keyRow.key_exp > nowIso) &&
+        keyRow.lic_status === 'active' &&
+        (!keyRow.lic_exp || keyRow.lic_exp > nowIso) &&
+        Number(keyRow.openapi_access || 0) === 1
+      ) {
+        openapiAllowed = true;
+      }
+    } else if (bearerToken) {
+      const ses = await dbQueryOne<any>(
+        `SELECT user_id FROM sessions WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?`,
+        [hashToken(bearerToken), nowIso]
+      ).catch(() => null);
+      if (ses) {
+        const usr = await dbQueryOne<any>(`SELECT id, email, role FROM users WHERE id = ?`, [ses.user_id]).catch(() => null);
+        if (usr && (usr.role === 'super_admin' || (await isPlatformSuperAdminEmail(usr.email).catch(() => false)))) {
+          openapiAllowed = true;
+        } else if (usr) {
+          const dev = await dbQueryOne<any>(`SELECT id FROM developer_accounts WHERE user_id = ?`, [usr.id]).catch(() => null);
+          if (dev) {
+            const lic = await dbQueryOne<any>(
+              `SELECT id FROM api_licenses
+               WHERE developer_id = ? AND status = 'active'
+                 AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?)
+                 AND COALESCE(openapi_access, 0) = 1
+               LIMIT 1`,
+              [dev.id, nowIso]
+            ).catch(() => null);
+            if (lic) openapiAllowed = true;
+          }
+        }
+      }
+    }
+
+    if (!openapiAllowed) {
+      return res.status(403).json({
+        error: 'OpenAPI 3.1 schema access requires an active API plan with OpenAPI 3.1 access enabled (e.g. Enterprise Multi-Tenant Gateway).',
+        code: 'OPENAPI_PLAN_REQUIRED',
+      });
+    }
+
     const { getResolvedDomainConfig } = await import('./services/domainConfigService.ts');
     const domainCfg = await getResolvedDomainConfig().catch(() => null);
     const primaryDomain = domainCfg?.primaryDomain || 'https://krrglobal.online';
@@ -553,7 +621,7 @@ export function buildDeveloperMarketplaceRouter(): Router {
   router.post('/developer/apps', requireAuth, requirePasswordChanged, async (req, res, next) => {
     try {
       const dev = await ensureDeveloperAccountForUser(req.auth!.user);
-      const { appName, name, description, environment, targetSchoolId, callbackUrl } = req.body || {};
+      const { appName, name, description, environment, targetSchoolId, callbackUrl, ipAllowlist } = req.body || {};
       const resolvedAppName = String(appName || name || '').trim();
       if (resolvedAppName.length < 2) {
         return res.status(400).json({ error: 'Application name is required.' });
@@ -562,12 +630,23 @@ export function buildDeveloperMarketplaceRouter(): Router {
         const safe = await validateSafeWebhookUrl(callbackUrl);
         if (safe.ok === false) return res.status(400).json({ error: safe.reason });
       }
+      const parsedIps = Array.isArray(ipAllowlist)
+        ? ipAllowlist.map((s) => String(s || '').trim()).filter(Boolean)
+        : typeof ipAllowlist === 'string'
+        ? ipAllowlist.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean)
+        : [];
+      for (const ipEntry of parsedIps) {
+        const ipBase = ipEntry.split('/')[0];
+        if (net.isIP(ipBase) === 0) {
+          return res.status(400).json({ error: `Invalid IP allowlist entry '${ipEntry}'. Use valid IPv4/IPv6 or CIDR notation.` });
+        }
+      }
 
       const id = `app_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
       const now = new Date().toISOString();
       await dbExecute(
-        `INSERT INTO developer_apps (id, developer_id, app_name, description, environment, target_school_id, callback_url, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+        `INSERT INTO developer_apps (id, developer_id, app_name, description, environment, target_school_id, callback_url, ip_allowlist_json, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
         [
           id,
           dev.id,
@@ -576,12 +655,92 @@ export function buildDeveloperMarketplaceRouter(): Router {
           environment === 'production' ? 'production' : 'sandbox',
           targetSchoolId ? String(targetSchoolId).trim() : null,
           String(callbackUrl || '').trim(),
+          JSON.stringify(parsedIps),
           now,
           now,
         ]
       );
 
       res.status(201).json({ app: await dbQueryOne(`SELECT * FROM developer_apps WHERE id = ?`, [id]) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/developer/apps/:id', requireAuth, requirePasswordChanged, async (req, res, next) => {
+    try {
+      const dev = await ensureDeveloperAccountForUser(req.auth!.user);
+      const app = await dbQueryOne<any>(`SELECT * FROM developer_apps WHERE id = ? AND developer_id = ?`, [req.params.id, dev.id]);
+      if (!app) return res.status(404).json({ error: 'Developer application not found.' });
+
+      const b = req.body || {};
+      const nowIso = new Date().toISOString();
+      const appLicenses = await dbQueryAll<any>(
+        `SELECT * FROM api_licenses WHERE app_id = ? AND developer_id = ? AND status = 'active' AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?)`,
+        [app.id, dev.id, nowIso]
+      );
+
+      let nextAllowlistJson = app.ip_allowlist_json || '[]';
+      if (b.ipAllowlist !== undefined) {
+        const parsedIps = Array.isArray(b.ipAllowlist)
+          ? b.ipAllowlist.map((s: any) => String(s || '').trim()).filter(Boolean)
+          : typeof b.ipAllowlist === 'string'
+          ? b.ipAllowlist.split(/[\n,;]+/).map((s: string) => s.trim()).filter(Boolean)
+          : [];
+        if (parsedIps.length > 0 && !appLicenses.some((l) => Number(l.ip_allowlist_enabled || 0) === 1)) {
+          return res.status(403).json({
+            error: 'IP allowlisting requires an active API plan with IP allowlisting enabled.',
+            code: 'IP_ALLOWLIST_PLAN_REQUIRED',
+          });
+        }
+        for (const ipEntry of parsedIps) {
+          const ipBase = ipEntry.split('/')[0];
+          if (net.isIP(ipBase) === 0) {
+            return res.status(400).json({ error: `Invalid IP allowlist entry '${ipEntry}'.` });
+          }
+        }
+        nextAllowlistJson = JSON.stringify(parsedIps);
+      }
+
+      let nextSchoolId = app.target_school_id;
+      if (b.targetSchoolId !== undefined) {
+        const cleaned = b.targetSchoolId ? String(b.targetSchoolId).trim() : null;
+        if (!cleaned && !appLicenses.some((l) => Number(l.multi_tenant_access || 0) === 1)) {
+          return res.status(403).json({
+            error: 'Multi-school tenant access (unscoped app) requires an active Enterprise Multi-Tenant API plan.',
+            code: 'MULTI_TENANT_REQUIRED',
+          });
+        }
+        nextSchoolId = cleaned;
+      }
+
+      let nextCallbackUrl = app.callback_url || '';
+      if (b.callbackUrl !== undefined) {
+        const rawCb = String(b.callbackUrl || '').trim();
+        if (rawCb) {
+          const safe = await validateSafeWebhookUrl(rawCb);
+          if (safe.ok === false) return res.status(400).json({ error: safe.reason });
+          nextCallbackUrl = safe.normalized;
+        } else {
+          nextCallbackUrl = '';
+        }
+      }
+
+      await dbExecute(
+        `UPDATE developer_apps
+         SET app_name = ?, description = ?, target_school_id = ?, callback_url = ?, ip_allowlist_json = ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          b.appName !== undefined ? String(b.appName).trim() : app.app_name,
+          b.description !== undefined ? String(b.description).trim() : app.description,
+          nextSchoolId,
+          nextCallbackUrl,
+          nextAllowlistJson,
+          nowIso,
+          app.id,
+        ]
+      );
+      res.json({ app: await dbQueryOne(`SELECT * FROM developer_apps WHERE id = ?`, [app.id]) });
     } catch (err) {
       next(err);
     }
@@ -610,6 +769,7 @@ export function buildDeveloperMarketplaceRouter(): Router {
 
       const id = `lic_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
       const now = new Date().toISOString();
+      const currentMonth = now.slice(0, 7);
       const days = cycle === 'annual' ? 365 : 30;
       const expiresAt = autoApprove ? new Date(Date.now() + days * 86_400_000).toISOString() : null;
       const status = autoApprove ? 'active' : 'pending_approval';
@@ -618,13 +778,19 @@ export function buildDeveloperMarketplaceRouter(): Router {
         `INSERT INTO api_licenses (
            id, developer_id, app_id, plan_id, billing_cycle, amount, currency,
            payment_method_code, transaction_ref, payer_phone, status,
-           monthly_quota, quota_used, rate_limit_per_min, burst_limit,
+           monthly_quota, quota_used, quota_reset_month, rate_limit_per_min, burst_limit,
+           max_api_keys, ip_allowlist_enabled, openapi_access, multi_tenant_access, priority_support,
            allowed_products_json, allowed_scopes_json, verified_by, starts_at, expires_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id, dev.id, app.id, plan.id, cycle, amount, plan.currency || 'XAF',
           String(paymentMethodCode || 'free_sandbox'), String(transactionRef || 'SANDBOX-AUTO'), String(payerPhone || ''), status,
-          Number(plan.monthly_quota), Number(plan.rate_limit_per_min), Number(plan.burst_limit),
+          Number(plan.monthly_quota), currentMonth, Number(plan.rate_limit_per_min), Number(plan.burst_limit),
+          Math.max(1, Number(plan.max_api_keys ?? 2)),
+          Number(plan.ip_allowlist_enabled || 0),
+          Number(plan.openapi_access || 0),
+          Number(plan.multi_tenant_access || 0),
+          Number(plan.priority_support || 0),
           plan.included_products_json, plan.included_scopes_json,
           autoApprove ? 'system_auto' : null, autoApprove ? now : null, expiresAt, now, now,
         ]
@@ -664,6 +830,23 @@ export function buildDeveloperMarketplaceRouter(): Router {
       if (!lic) return res.status(404).json({ error: 'License not found for this application.' });
       if (lic.status !== 'active') {
         return res.status(403).json({ error: `License status is '${lic.status}'. Active approval is required before issuing API keys.` });
+      }
+      if (lic.expires_at && lic.expires_at <= new Date().toISOString()) {
+        return res.status(403).json({ error: 'This API license has expired. Renew before issuing new API keys.', code: 'API_LICENSE_EXPIRED' });
+      }
+
+      // Enforce per-license max_api_keys limit strictly against active keys in Neon PostgreSQL
+      const maxKeys = Math.max(1, Number(lic.max_api_keys ?? 2));
+      const activeKeyCountRow = await dbQueryOne<{ c: number | string }>(
+        `SELECT CAST(COUNT(*) AS INTEGER) as c FROM api_keys WHERE license_id = ? AND status = 'active' AND revoked_at IS NULL`,
+        [lic.id]
+      );
+      const activeKeyCount = Number(activeKeyCountRow?.c || 0);
+      if (activeKeyCount >= maxKeys) {
+        return res.status(403).json({
+          error: `API key limit reached: your active plan allows up to ${maxKeys} active API key(s) (${activeKeyCount}/${maxKeys} used). Revoke an existing key or upgrade your plan.`,
+          code: 'API_KEY_LIMIT_REACHED',
+        });
       }
 
       const licScopes: string[] = JSON.parse(lic.allowed_scopes_json || '[]');
@@ -881,9 +1064,11 @@ export function buildDeveloperMarketplaceRouter(): Router {
 
       const keyHash = hmacApiKey(rawKey);
       const row = await dbQueryOne<any>(
-        `SELECT k.*, a.status as app_status, a.target_school_id,
-                l.id as lic_id, l.status as lic_status, l.monthly_quota, l.quota_used, l.rate_limit_per_min,
-                l.burst_limit, l.allowed_products_json, l.allowed_scopes_json, l.expires_at as lic_expires_at
+        `SELECT k.*, a.status as app_status, a.target_school_id, a.ip_allowlist_json,
+                l.id as lic_id, l.status as lic_status, l.monthly_quota, l.quota_used, l.quota_reset_month,
+                l.rate_limit_per_min, l.burst_limit, l.max_api_keys, l.ip_allowlist_enabled,
+                l.openapi_access, l.multi_tenant_access, l.priority_support,
+                l.allowed_products_json, l.allowed_scopes_json, l.expires_at as lic_expires_at
          FROM api_keys k
          JOIN developer_apps a ON a.id = k.app_id
          JOIN api_licenses l ON l.id = k.license_id
@@ -931,9 +1116,45 @@ export function buildDeveloperMarketplaceRouter(): Router {
         return logAndReject(403, 'API_LICENSE_INACTIVE', 'API license is not active or has expired.');
       }
 
-      // Enforce Tenant Isolation if app is bound to a specific schoolId
-      if (req.params.schoolId && row.target_school_id && row.target_school_id !== req.params.schoolId) {
-        return logAndReject(403, 'TENANT_SCOPE_VIOLATION', 'API key is not authorized for the requested school tenant.');
+      // Enforce IP Allowlisting when enabled on plan & configured on developer app
+      if (Number(row.ip_allowlist_enabled || 0) === 1) {
+        let allowlist: string[] = [];
+        try {
+          const parsed = JSON.parse(row.ip_allowlist_json || '[]');
+          if (Array.isArray(parsed)) allowlist = parsed.map((s) => String(s).trim()).filter(Boolean);
+        } catch {
+          allowlist = [];
+        }
+        if (allowlist.length > 0) {
+          const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+          const clientIp = (xff || req.ip || req.socket.remoteAddress || '').replace(/^::ffff:/, '').trim();
+          const ipMatched = allowlist.some((entry) => {
+            const clean = entry.replace(/^::ffff:/, '').trim();
+            if (!clean.includes('/')) return clean === clientIp;
+            const [subnet, bitsStr] = clean.split('/');
+            const bits = Number(bitsStr);
+            if (!Number.isFinite(bits) || net.isIPv4(subnet) === false || net.isIPv4(clientIp) === false) return false;
+            const toInt = (ip: string) => ip.split('.').reduce((acc, oct) => (acc << 8) + Number(oct), 0) >>> 0;
+            const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+            return (toInt(subnet) & mask) === (toInt(clientIp) & mask);
+          });
+          if (!ipMatched) {
+            return logAndReject(403, 'IP_NOT_ALLOWLISTED', `Client IP '${clientIp || 'unknown'}' is not on this application's IP allowlist.`);
+          }
+        }
+      }
+
+      // Enforce Tenant Isolation & Multi-School Tenant Access Duty
+      const isMultiTenant = Number(row.multi_tenant_access || 0) === 1;
+      if (req.params.schoolId) {
+        if (!isMultiTenant) {
+          if (!row.target_school_id) {
+            return logAndReject(403, 'MULTI_TENANT_REQUIRED', 'Bind this app to a single target school or upgrade to a Multi-Tenant Enterprise API plan.');
+          }
+          if (row.target_school_id !== req.params.schoolId) {
+            return logAndReject(403, 'TENANT_SCOPE_VIOLATION', 'API key is not authorized for the requested school tenant. Upgrade to a Multi-Tenant Enterprise plan for cross-school access.');
+          }
+        }
       }
 
       // Enforce School Subscription Lifecycle on tenant gateway endpoints
@@ -953,14 +1174,25 @@ export function buildDeveloperMarketplaceRouter(): Router {
         return logAndReject(403, 'PRODUCT_NOT_LICENSED', `Licensed API plan does not include product '${requiredProduct}'.`);
       }
 
+      // Monthly quota rollover check (real calendar-month reset in Neon PostgreSQL)
+      const currentMonth = now.slice(0, 7);
+      let currentQuotaUsed = Number(row.quota_used || 0);
+      if (row.quota_reset_month !== currentMonth) {
+        currentQuotaUsed = 0;
+        await dbExecute(
+          `UPDATE api_licenses SET quota_used = 0, quota_reset_month = ?, updated_at = ? WHERE id = ?`,
+          [currentMonth, now, row.lic_id]
+        ).catch(() => {});
+      }
+
       // Burst + Per-Minute Rate Limiting
-      if (!checkRateLimit(`gw_burst:${row.lic_id}`, Math.max(5, Number(row.burst_limit || 20)), 5_000)) {
+      if (!checkRateLimit(`gw_burst:${row.lic_id}`, Math.max(5, Number(row.burst_limit || 60)), 5_000)) {
         return logAndReject(429, 'BURST_RATE_LIMITED', 'API burst rate limit exceeded.');
       }
       if (!checkRateLimit(`gw_min:${row.lic_id}`, Math.max(10, Number(row.rate_limit_per_min || 60)), 60_000)) {
         return logAndReject(429, 'RATE_LIMIT_EXCEEDED', 'Per-minute API rate limit exceeded.');
       }
-      if (Number(row.quota_used || 0) >= Number(row.monthly_quota || 0)) {
+      if (currentQuotaUsed >= Number(row.monthly_quota || 0)) {
         return logAndReject(429, 'MONTHLY_QUOTA_EXCEEDED', 'Monthly API call quota exhausted. Upgrade your API Marketplace plan.');
       }
 
@@ -969,14 +1201,14 @@ export function buildDeveloperMarketplaceRouter(): Router {
         developerId: row.developer_id,
         appId: row.app_id,
         licenseId: row.lic_id,
-        targetSchoolId: row.target_school_id || null,
+        targetSchoolId: isMultiTenant ? (req.params.schoolId || row.target_school_id || null) : (row.target_school_id || null),
         scopes: keyScopes,
         allowedProducts,
       };
 
       res.on('finish', () => {
         const ts = new Date().toISOString();
-        dbExecute(`UPDATE api_licenses SET quota_used = quota_used + 1, updated_at = ? WHERE id = ?`, [ts, row.lic_id]).catch(() => {});
+        dbExecute(`UPDATE api_licenses SET quota_used = quota_used + 1, quota_reset_month = ?, updated_at = ? WHERE id = ?`, [currentMonth, ts, row.lic_id]).catch(() => {});
         dbExecute(`UPDATE api_keys SET last_used_at = ? WHERE id = ?`, [ts, row.id]).catch(() => {});
         dbExecute(
           `INSERT INTO api_usage_logs (id, api_key_id, license_id, developer_id, app_id, school_id, endpoint, method, status_code, latency_ms, request_ip, created_at)
@@ -1183,7 +1415,20 @@ export function buildDeveloperMarketplaceRouter(): Router {
 
   router.patch('/admin/marketplace/licenses/:id', async (req, res, next) => {
     try {
-      const { decision, monthlyQuota, rateLimitPerMin, expiresAt } = req.body || {};
+      const {
+        decision,
+        monthlyQuota,
+        rateLimitPerMin,
+        burstLimit,
+        maxApiKeys,
+        ipAllowlistEnabled,
+        openapiAccess,
+        multiTenantAccess,
+        prioritySupport,
+        allowedProducts,
+        allowedScopes,
+        expiresAt,
+      } = req.body || {};
       const lic = await dbQueryOne<any>(`SELECT * FROM api_licenses WHERE id = ?`, [req.params.id]);
       if (!lic) return res.status(404).json({ error: 'API license not found.' });
 
@@ -1199,11 +1444,24 @@ export function buildDeveloperMarketplaceRouter(): Router {
       const defaultExp = new Date(Date.now() + (lic.billing_cycle === 'annual' ? 365 : 30) * 86_400_000).toISOString();
 
       await dbExecute(
-        `UPDATE api_licenses SET status = ?, monthly_quota = ?, rate_limit_per_min = ?, verified_by = ?, starts_at = COALESCE(starts_at, ?), expires_at = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE api_licenses SET
+           status = ?, monthly_quota = ?, rate_limit_per_min = ?, burst_limit = ?,
+           max_api_keys = ?, ip_allowlist_enabled = ?, openapi_access = ?, multi_tenant_access = ?, priority_support = ?,
+           allowed_products_json = ?, allowed_scopes_json = ?,
+           verified_by = ?, starts_at = COALESCE(starts_at, ?), expires_at = ?, updated_at = ?
+         WHERE id = ?`,
         [
           targetStatus,
-          monthlyQuota !== undefined ? Number(monthlyQuota) : lic.monthly_quota,
-          rateLimitPerMin !== undefined ? Number(rateLimitPerMin) : lic.rate_limit_per_min,
+          monthlyQuota !== undefined ? Math.max(0, Number(monthlyQuota)) : lic.monthly_quota,
+          rateLimitPerMin !== undefined ? Math.max(1, Number(rateLimitPerMin)) : lic.rate_limit_per_min,
+          burstLimit !== undefined ? Math.max(1, Number(burstLimit)) : lic.burst_limit,
+          maxApiKeys !== undefined ? Math.max(1, Number(maxApiKeys)) : (lic.max_api_keys ?? 2),
+          ipAllowlistEnabled !== undefined ? (ipAllowlistEnabled ? 1 : 0) : (lic.ip_allowlist_enabled ?? 0),
+          openapiAccess !== undefined ? (openapiAccess ? 1 : 0) : (lic.openapi_access ?? 0),
+          multiTenantAccess !== undefined ? (multiTenantAccess ? 1 : 0) : (lic.multi_tenant_access ?? 0),
+          prioritySupport !== undefined ? (prioritySupport ? 1 : 0) : (lic.priority_support ?? 0),
+          Array.isArray(allowedProducts) ? JSON.stringify(allowedProducts) : lic.allowed_products_json,
+          Array.isArray(allowedScopes) ? JSON.stringify(allowedScopes) : lic.allowed_scopes_json,
           req.auth!.user.email,
           now,
           expiresAt || lic.expires_at || defaultExp,
@@ -1222,7 +1480,7 @@ export function buildDeveloperMarketplaceRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Updated API license ${lic.id} status to ${targetStatus}.`,
-      });
+      }).catch(() => {});
 
       res.json({ license: await dbQueryOne(`SELECT * FROM api_licenses WHERE id = ?`, [lic.id]) });
     } catch (err) {
@@ -1245,7 +1503,7 @@ export function buildDeveloperMarketplaceRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Super Admin force-revoked API key ${key.key_prefix}...`,
-      });
+      }).catch(() => {});
       res.json({ ok: true });
     } catch (err) {
       next(err);
@@ -1257,17 +1515,37 @@ export function buildDeveloperMarketplaceRouter(): Router {
       const b = req.body || {};
       if (!b.code || !b.name) return res.status(400).json({ error: 'Plan code and name are required.' });
       const id = `api_plan_${Date.now()}`;
+      const parseList = (v: any, fallback: string[]) =>
+        Array.isArray(v)
+          ? v.map((s) => String(s).trim()).filter(Boolean)
+          : typeof v === 'string'
+          ? v.split(',').map((s) => s.trim()).filter(Boolean)
+          : fallback;
       await dbExecute(
-        `INSERT INTO api_plans (id, code, name, fr_name, description, fr_description, monthly_price, annual_price, currency, monthly_quota, rate_limit_per_min, burst_limit, included_products_json, included_scopes_json, requires_approval, is_active, sort_order, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 99, ?)`,
+        `INSERT INTO api_plans (
+           id, code, name, fr_name, description, fr_description,
+           monthly_price, annual_price, currency,
+           monthly_quota, rate_limit_per_min, burst_limit,
+           max_api_keys, ip_allowlist_enabled, openapi_access, multi_tenant_access, priority_support,
+           included_products_json, included_scopes_json, requires_approval, is_active, sort_order, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 99, ?)`,
         [
           id, String(b.code).trim(), String(b.name).trim(), String(b.frName || b.name).trim(),
           String(b.description || ''), String(b.frDescription || ''),
           Number(b.monthlyPrice || 0), Number(b.annualPrice || 0), b.currency || 'XAF',
-          Number(b.monthlyQuota || 10000), Number(b.rateLimitPerMin || 60), Number(b.burstLimit || 15),
-          JSON.stringify(Array.isArray(b.includedProducts) ? b.includedProducts : []),
-          JSON.stringify(Array.isArray(b.includedScopes) ? b.includedScopes : ['structure:read', 'verify:read']),
-          b.requiresApproval ? 1 : 0, new Date().toISOString(),
+          Math.max(0, Number(b.monthlyQuota ?? 25000)),
+          Math.max(1, Number(b.rateLimitPerMin ?? 60)),
+          Math.max(1, Number(b.burstLimit ?? 60)),
+          Math.max(1, Number(b.maxApiKeys ?? 2)),
+          b.ipAllowlistEnabled ? 1 : 0,
+          b.openapiAccess ? 1 : 0,
+          b.multiTenantAccess ? 1 : 0,
+          b.prioritySupport ? 1 : 0,
+          JSON.stringify(parseList(b.includedProducts, ['bilingual_structures', 'receipt_verification', 'report_card_verification'])),
+          JSON.stringify(parseList(b.includedScopes, ['structure:read', 'verify:read'])),
+          b.requiresApproval ? 1 : 0,
+          b.isActive === false ? 0 : 1,
+          new Date().toISOString(),
         ]
       );
       res.status(201).json({ plan: await dbQueryOne(`SELECT * FROM api_plans WHERE id = ?`, [id]) });
@@ -1281,15 +1559,41 @@ export function buildDeveloperMarketplaceRouter(): Router {
       const row = await dbQueryOne<any>(`SELECT * FROM api_plans WHERE id = ?`, [req.params.id]);
       if (!row) return res.status(404).json({ error: 'API plan not found.' });
       const b = req.body || {};
+      const parseList = (v: any, existingJson: string) =>
+        Array.isArray(v)
+          ? JSON.stringify(v.map((s) => String(s).trim()).filter(Boolean))
+          : typeof v === 'string'
+          ? JSON.stringify(v.split(',').map((s) => s.trim()).filter(Boolean))
+          : existingJson;
+
       await dbExecute(
-        `UPDATE api_plans SET name = ?, monthly_price = ?, annual_price = ?, monthly_quota = ?, rate_limit_per_min = ?, burst_limit = ?, is_active = ? WHERE id = ?`,
+        `UPDATE api_plans SET
+           name = ?, fr_name = ?, description = ?, fr_description = ?,
+           monthly_price = ?, annual_price = ?, currency = ?,
+           monthly_quota = ?, rate_limit_per_min = ?, burst_limit = ?,
+           max_api_keys = ?, ip_allowlist_enabled = ?, openapi_access = ?, multi_tenant_access = ?, priority_support = ?,
+           included_products_json = ?, included_scopes_json = ?,
+           requires_approval = ?, is_active = ?
+         WHERE id = ?`,
         [
           b.name ?? row.name,
+          b.frName ?? row.fr_name,
+          b.description ?? row.description,
+          b.frDescription ?? row.fr_description,
           b.monthlyPrice !== undefined ? Number(b.monthlyPrice) : row.monthly_price,
           b.annualPrice !== undefined ? Number(b.annualPrice) : row.annual_price,
-          b.monthlyQuota !== undefined ? Number(b.monthlyQuota) : row.monthly_quota,
-          b.rateLimitPerMin !== undefined ? Number(b.rateLimitPerMin) : row.rate_limit_per_min,
-          b.burstLimit !== undefined ? Number(b.burstLimit) : row.burst_limit,
+          b.currency ?? row.currency,
+          b.monthlyQuota !== undefined ? Math.max(0, Number(b.monthlyQuota)) : row.monthly_quota,
+          b.rateLimitPerMin !== undefined ? Math.max(1, Number(b.rateLimitPerMin)) : row.rate_limit_per_min,
+          b.burstLimit !== undefined ? Math.max(1, Number(b.burstLimit)) : row.burst_limit,
+          b.maxApiKeys !== undefined ? Math.max(1, Number(b.maxApiKeys)) : (row.max_api_keys ?? 2),
+          b.ipAllowlistEnabled !== undefined ? (b.ipAllowlistEnabled ? 1 : 0) : (row.ip_allowlist_enabled ?? 0),
+          b.openapiAccess !== undefined ? (b.openapiAccess ? 1 : 0) : (row.openapi_access ?? 0),
+          b.multiTenantAccess !== undefined ? (b.multiTenantAccess ? 1 : 0) : (row.multi_tenant_access ?? 0),
+          b.prioritySupport !== undefined ? (b.prioritySupport ? 1 : 0) : (row.priority_support ?? 0),
+          b.includedProducts !== undefined ? parseList(b.includedProducts, row.included_products_json) : row.included_products_json,
+          b.includedScopes !== undefined ? parseList(b.includedScopes, row.included_scopes_json) : row.included_scopes_json,
+          b.requiresApproval !== undefined ? (b.requiresApproval ? 1 : 0) : row.requires_approval,
           b.isActive !== undefined ? (b.isActive ? 1 : 0) : row.is_active,
           row.id,
         ]

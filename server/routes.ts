@@ -2320,18 +2320,306 @@ export function buildCoreRouter(): Router {
   });
 
   // ============================================================================
-  // SCHOOL MODULE & CONFIGURATION PERSISTENCE
+  // SCHOOL MODULE & CONFIGURATION PERSISTENCE (REAL NEON POSTGRESQL)
   // ============================================================================
+  const resolveConfigSchoolId = (req: Request, rawSchoolId?: unknown): string => {
+    const requested = typeof rawSchoolId === 'string' && rawSchoolId.trim() ? rawSchoolId.trim() : '';
+    if (requested && (req.auth!.isPlatformSuperAdmin || req.auth!.user.role === 'super_admin' || requested === req.auth!.schoolId)) {
+      return requested;
+    }
+    return req.auth!.schoolId;
+  };
+
   router.get('/config/current', requireAuth, async (req, res, next) => {
     try {
-      const row = await dbQueryOne<any>('SELECT * FROM school_configs WHERE school_id = ?', [req.auth!.schoolId]);
-      if (!row) return res.status(404).json({ error: 'Configuration not found.' });
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      const targetSchoolId = resolveConfigSchoolId(req, req.query.schoolId);
+      const [row, schoolRow] = await Promise.all([
+        dbQueryOne<any>('SELECT * FROM school_configs WHERE school_id = ?', [targetSchoolId]),
+        dbQueryOne<any>('SELECT * FROM schools WHERE id = ?', [targetSchoolId]),
+      ]);
+      if (!row && !schoolRow) return res.status(404).json({ error: 'Configuration not found.' });
+      const completeConfig = row?.complete_config_json ? safeParseJsonObj(row.complete_config_json) : null;
+      const draftConfig = row?.draft_config_json ? safeParseJsonObj(row.draft_config_json) : null;
+      const versionHistory = row?.version_history_json
+        ? (() => {
+            try {
+              const arr = JSON.parse(row.version_history_json);
+              return Array.isArray(arr) ? arr : [];
+            } catch {
+              return [];
+            }
+          })()
+        : [];
       res.json({
-        version: row.version,
-        modules: safeParseJsonObj(row.modules_json),
-        completeConfig: safeParseJsonObj(row.complete_config_json),
-        updatedAt: row.updated_at,
+        schoolId: targetSchoolId,
+        school: schoolRow ? { ...schoolRow, payload: safeParseJsonObj(schoolRow.payload_json) } : null,
+        version: Number(row?.version || 1),
+        modules: row?.modules_json ? safeParseJsonObj(row.modules_json) : {},
+        completeConfig: completeConfig && Object.keys(completeConfig).length > 0 ? completeConfig : null,
+        draftConfig: draftConfig && Object.keys(draftConfig).length > 0 ? draftConfig : null,
+        versionHistory,
+        updatedAt: row?.updated_at || schoolRow?.updated_at || new Date().toISOString(),
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/config/draft', requireAuth, requirePasswordChanged, requirePerm('settings', 'configure'), async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      const { draftConfig, schoolId } = req.body || {};
+      if (!draftConfig || typeof draftConfig !== 'object') {
+        return res.status(400).json({ error: 'draftConfig payload is required.' });
+      }
+      const targetSchoolId = resolveConfigSchoolId(req, schoolId);
+      const now = new Date().toISOString();
+      const existing = await dbQueryOne<any>('SELECT * FROM school_configs WHERE school_id = ?', [targetSchoolId]);
+      if (!existing) {
+        await dbExecute(
+          `INSERT INTO school_configs (school_id, version, modules_json, complete_config_json, draft_config_json, version_history_json, updated_at)
+           VALUES (?, 1, '{}', '{}', ?, '[]', ?)`,
+          [targetSchoolId, JSON.stringify(draftConfig), now]
+        );
+      } else {
+        await dbExecute(
+          'UPDATE school_configs SET draft_config_json = ?, updated_at = ? WHERE school_id = ?',
+          [JSON.stringify(draftConfig), now, targetSchoolId]
+        );
+      }
+      res.json({ ok: true, schoolId: targetSchoolId, updatedAt: now });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/config/publish', requireAuth, requirePasswordChanged, requirePerm('settings', 'configure'), async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      const { config: incomingConfig, changeSummary, schoolId } = req.body || {};
+      if (!incomingConfig || typeof incomingConfig !== 'object') {
+        return res.status(400).json({ error: 'Configuration payload is required.' });
+      }
+      const targetSchoolId = resolveConfigSchoolId(req, schoolId);
+      const now = new Date().toISOString();
+      const existing = await dbQueryOne<any>('SELECT * FROM school_configs WHERE school_id = ?', [targetSchoolId]);
+      const nextVersion = Number(existing?.version || 1) + 1;
+      const actorName = req.auth!.user.displayName || req.auth!.user.email;
+      const summaryText = String(changeSummary || `Published configuration version ${nextVersion}`).trim();
+
+      const publishedPayload: any = {
+        ...incomingConfig,
+        schoolId: targetSchoolId,
+        version: nextVersion,
+        status: 'published',
+        publishedAt: now,
+        updatedAt: now,
+        publishedBy: actorName,
+        changeSummary: summaryText,
+      };
+
+      let history: any[] = [];
+      try {
+        const parsed = existing?.version_history_json ? JSON.parse(existing.version_history_json) : [];
+        if (Array.isArray(parsed)) history = parsed;
+      } catch {
+        history = [];
+      }
+      history.unshift({
+        id: `snap_${targetSchoolId}_v${nextVersion}`,
+        schoolId: targetSchoolId,
+        version: nextVersion,
+        publishedAt: now,
+        publishedBy: actorName,
+        changeSummary: summaryText,
+        config: publishedPayload,
+      });
+      // Keep latest 25 immutable snapshots inside Neon PostgreSQL
+      const trimmedHistory = history.slice(0, 25);
+      const modulesObj =
+        publishedPayload?.modules?.enabledModules && typeof publishedPayload.modules.enabledModules === 'object'
+          ? publishedPayload.modules.enabledModules
+          : existing?.modules_json
+          ? safeParseJsonObj(existing.modules_json)
+          : {};
+
+      if (!existing) {
+        await dbExecute(
+          `INSERT INTO school_configs (school_id, version, modules_json, complete_config_json, draft_config_json, version_history_json, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [
+            targetSchoolId,
+            nextVersion,
+            JSON.stringify(modulesObj),
+            JSON.stringify(publishedPayload),
+            JSON.stringify(publishedPayload),
+            JSON.stringify(trimmedHistory),
+            now,
+          ]
+        );
+      } else {
+        await dbExecute(
+          `UPDATE school_configs
+           SET version = ?, modules_json = ?, complete_config_json = ?, draft_config_json = ?, version_history_json = ?, updated_at = ?
+           WHERE school_id = ?`,
+          [
+            nextVersion,
+            JSON.stringify(modulesObj),
+            JSON.stringify(publishedPayload),
+            JSON.stringify(publishedPayload),
+            JSON.stringify(trimmedHistory),
+            now,
+            targetSchoolId,
+          ]
+        );
+      }
+
+      // Sync core school profile & theme fields onto schools table so refreshes always reflect live branding
+      const schoolRow = await dbQueryOne<any>('SELECT * FROM schools WHERE id = ?', [targetSchoolId]);
+      if (schoolRow) {
+        const currentPayload = safeParseJsonObj(schoolRow.payload_json);
+        const prof = publishedPayload.profile || {};
+        const brand = publishedPayload.branding || {};
+        const nextSchoolPayload = {
+          ...currentPayload,
+          ...(prof.name ? { name: prof.name } : {}),
+          ...(prof.shortName ? { shortName: prof.shortName } : {}),
+          ...(prof.motto !== undefined ? { motto: prof.motto } : {}),
+          ...(prof.email !== undefined ? { email: prof.email } : {}),
+          ...(prof.phone !== undefined ? { phone: prof.phone } : {}),
+          ...(prof.website !== undefined ? { website: prof.website } : {}),
+          ...(prof.address ? { address: prof.address } : {}),
+          ...(brand.logoUrl ? { logoUrl: brand.logoUrl } : {}),
+          ...(brand.faviconUrl ? { faviconUrl: brand.faviconUrl } : {}),
+          ...(brand.schoolSealUrl ? { schoolSealUrl: brand.schoolSealUrl } : {}),
+          theme: {
+            ...(currentPayload.theme || {}),
+            ...(brand.primaryColor ? { primaryColor: brand.primaryColor } : {}),
+            ...(brand.secondaryColor ? { secondaryColor: brand.secondaryColor } : {}),
+            ...(brand.accentColor ? { accentColor: brand.accentColor } : {}),
+            ...(brand.backgroundColor ? { backgroundColor: brand.backgroundColor } : {}),
+            ...(brand.surfaceColor ? { surfaceColor: brand.surfaceColor } : {}),
+            ...(brand.textColor ? { textColor: brand.textColor } : {}),
+            ...(brand.fontBody ? { fontFamily: brand.fontBody } : {}),
+            ...(brand.borderRadius ? { borderRadius: brand.borderRadius } : {}),
+          },
+          ...(brand.loginScreen ? { loginScreen: { ...(currentPayload.loginScreen || {}), ...brand.loginScreen } } : publishedPayload.theme ? { loginScreen: { ...(currentPayload.loginScreen || {}), ...publishedPayload.theme } } : {}),
+        };
+        await dbExecute(
+          `UPDATE schools
+           SET name = ?, short_name = ?, motto = ?, email = ?, phone = ?, website = ?, payload_json = ?, updated_at = ?
+           WHERE id = ?`,
+          [
+            prof.name || schoolRow.name,
+            prof.shortName || schoolRow.short_name,
+            prof.motto ?? schoolRow.motto,
+            prof.email ?? schoolRow.email,
+            prof.phone ?? schoolRow.phone,
+            prof.website ?? schoolRow.website,
+            JSON.stringify(nextSchoolPayload),
+            now,
+            targetSchoolId,
+          ]
+        );
+      }
+
+      await writeAuditLog({
+        schoolId: targetSchoolId,
+        action: 'SCHOOL_CONFIG_PUBLISHED',
+        entityType: 'school_config',
+        entityId: targetSchoolId,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName,
+        actorRole: req.auth!.user.role,
+        details: `Published school configuration v${nextVersion}: ${summaryText}`,
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
+
+      res.json({
+        ok: true,
+        schoolId: targetSchoolId,
+        version: nextVersion,
+        publishedConfig: publishedPayload,
+        versionHistory: trimmedHistory,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/config/revert', requireAuth, requirePasswordChanged, requirePerm('settings', 'configure'), async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      const targetSchoolId = resolveConfigSchoolId(req, req.body?.schoolId);
+      const existing = await dbQueryOne<any>('SELECT * FROM school_configs WHERE school_id = ?', [targetSchoolId]);
+      if (!existing) return res.status(404).json({ error: 'Configuration not found.' });
+      const now = new Date().toISOString();
+      await dbExecute(
+        'UPDATE school_configs SET draft_config_json = complete_config_json, updated_at = ? WHERE school_id = ?',
+        [now, targetSchoolId]
+      );
+      res.json({
+        ok: true,
+        publishedConfig: safeParseJsonObj(existing.complete_config_json),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/config/rollback', requireAuth, requirePasswordChanged, requirePerm('settings', 'configure'), async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      const targetSchoolId = resolveConfigSchoolId(req, req.body?.schoolId);
+      const versionNumber = Number(req.body?.versionNumber);
+      if (!Number.isFinite(versionNumber)) return res.status(400).json({ error: 'Valid versionNumber is required.' });
+      const existing = await dbQueryOne<any>('SELECT * FROM school_configs WHERE school_id = ?', [targetSchoolId]);
+      if (!existing) return res.status(404).json({ error: 'Configuration not found.' });
+      let history: any[] = [];
+      try {
+        history = JSON.parse(existing.version_history_json || '[]');
+      } catch {
+        history = [];
+      }
+      const targetSnapshot = history.find((s) => Number(s?.version) === versionNumber);
+      if (!targetSnapshot || !targetSnapshot.config) {
+        return res.status(404).json({ error: `Configuration version ${versionNumber} not found in database history.` });
+      }
+      const nextVersion = Number(existing.version || 1) + 1;
+      const now = new Date().toISOString();
+      const actorName = req.auth!.user.displayName || req.auth!.user.email;
+      const rolledBack = {
+        ...targetSnapshot.config,
+        schoolId: targetSchoolId,
+        version: nextVersion,
+        status: 'published',
+        publishedAt: now,
+        updatedAt: now,
+        publishedBy: actorName,
+        changeSummary: `Rolled back to settings from v${versionNumber}`,
+      };
+      history.unshift({
+        id: `snap_${targetSchoolId}_v${nextVersion}`,
+        schoolId: targetSchoolId,
+        version: nextVersion,
+        publishedAt: now,
+        publishedBy: actorName,
+        changeSummary: rolledBack.changeSummary,
+        config: rolledBack,
+      });
+      const trimmedHistory = history.slice(0, 25);
+      const modulesObj =
+        rolledBack?.modules?.enabledModules && typeof rolledBack.modules.enabledModules === 'object'
+          ? rolledBack.modules.enabledModules
+          : safeParseJsonObj(existing.modules_json);
+      await dbExecute(
+        `UPDATE school_configs
+         SET version = ?, modules_json = ?, complete_config_json = ?, draft_config_json = ?, version_history_json = ?, updated_at = ?
+         WHERE school_id = ?`,
+        [nextVersion, JSON.stringify(modulesObj), JSON.stringify(rolledBack), JSON.stringify(rolledBack), JSON.stringify(trimmedHistory), now, targetSchoolId]
+      );
+      res.json({ ok: true, version: nextVersion, publishedConfig: rolledBack, versionHistory: trimmedHistory });
     } catch (err) {
       next(err);
     }
@@ -2339,34 +2627,38 @@ export function buildCoreRouter(): Router {
 
   router.put('/config/modules', requireAuth, requirePasswordChanged, requirePerm('settings', 'configure'), async (req, res, next) => {
     try {
-      const { modules } = req.body || {};
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      const { modules, schoolId } = req.body || {};
       if (!modules || typeof modules !== 'object') {
         return res.status(400).json({ error: 'Modules map required.' });
       }
-      const row = await dbQueryOne<any>('SELECT * FROM school_configs WHERE school_id = ?', [req.auth!.schoolId]);
+      const targetSchoolId = resolveConfigSchoolId(req, schoolId);
+      const row = await dbQueryOne<any>('SELECT * FROM school_configs WHERE school_id = ?', [targetSchoolId]);
       if (!row) return res.status(404).json({ error: 'Config not found.' });
 
       const complete = safeParseJsonObj(row.complete_config_json);
       complete.modules = { ...(complete.modules || {}), enabledModules: modules };
+      const draft = row.draft_config_json ? safeParseJsonObj(row.draft_config_json) : complete;
+      draft.modules = { ...(draft.modules || {}), enabledModules: modules };
       const nextVersion = (row.version || 1) + 1;
       const now = new Date().toISOString();
 
       await dbExecute(
-        'UPDATE school_configs SET version = ?, modules_json = ?, complete_config_json = ?, updated_at = ? WHERE school_id = ?',
-        [nextVersion, JSON.stringify(modules), JSON.stringify(complete), now, req.auth!.schoolId]
+        'UPDATE school_configs SET version = ?, modules_json = ?, complete_config_json = ?, draft_config_json = ?, updated_at = ? WHERE school_id = ?',
+        [nextVersion, JSON.stringify(modules), JSON.stringify(complete), JSON.stringify(draft), now, targetSchoolId]
       );
 
       await writeAuditLog({
-        schoolId: req.auth!.schoolId,
+        schoolId: targetSchoolId,
         action: 'MODULE_CONFIG_UPDATED',
         entityType: 'school_config',
-        entityId: req.auth!.schoolId,
+        entityId: targetSchoolId,
         actorUserId: req.auth!.user.id,
         actorEmail: req.auth!.user.email,
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Updated dynamic module entitlement configuration (v${nextVersion}).`,
-      });
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
 
       res.json({ ok: true, version: nextVersion, modules });
     } catch (err) {

@@ -46,6 +46,7 @@ interface TenantContextType {
   governancePolicy: TenantGovernancePolicy;
   refreshGovernancePolicy: () => Promise<void>;
   formatSchoolMoney: (amount: number | string | null | undefined, currencyOverride?: string | null) => string;
+  configSyncError: string | null;
 }
 
 const TenantContext = createContext<TenantContextType | undefined>(undefined);
@@ -61,6 +62,7 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [completeConfig, setCompleteConfig] = useState<CompleteSchoolConfiguration>(() =>
     configurationService.getWorkingDraft(selectedSchoolId)
   );
+  const [configSyncError, setConfigSyncError] = useState<string | null>(null);
 
   const currentSchool =
     dataEngine.getSchool(selectedSchoolId) ||
@@ -141,9 +143,35 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   useEffect(() => {
-    if (currentUser?.id && currentUser.id !== 'guest' && getApiAuthToken()) {
-      refreshGovernancePolicy();
+    let cancelled = false;
+    const isAuthed = Boolean(currentUser?.id && currentUser.id !== 'guest' && getApiAuthToken());
+    if (!isAuthed) {
+      setConfigSyncError(null);
+      return;
     }
+
+    refreshGovernancePolicy();
+
+    // Hydrate published config, working draft, version history, and school branding from live PostgreSQL
+    apiClient
+      .get(`/config/current?schoolId=${encodeURIComponent(selectedSchoolId)}`)
+      .then((res) => {
+        if (cancelled || !res) return;
+        const hydrated = configurationService.hydrateFromServer(selectedSchoolId, res);
+        setCompleteConfig(hydrated);
+        setAllSchools(dataEngine.getSchools());
+        setRefreshCounter((c) => c + 1);
+        setConfigSyncError(null);
+      })
+      .catch((err: any) => {
+        if (cancelled) return;
+        console.warn('Live config sync error:', err?.message || err);
+        setConfigSyncError(err?.message || 'Unable to load saved school configuration from the live database.');
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [selectedSchoolId, currentUser?.id]);
 
   // Apply school's dynamic white-label theme when authenticated as a school member
@@ -221,15 +249,67 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setAllSchools(dataEngine.getSchools());
     ConfigEngine.applySchoolTheme(updated.theme);
     setRefreshCounter((c) => c + 1);
+
+    if (getApiAuthToken()) {
+      const actor = currentUser?.name || 'School Administrator';
+      (async () => {
+        if (brandingUpdate.name || brandingUpdate.shortName || brandingUpdate.motto !== undefined || brandingUpdate.email || brandingUpdate.phone || brandingUpdate.website || brandingUpdate.address) {
+          await configurationService.saveDraftCategory(
+            currentSchool.id,
+            'profile',
+            {
+              ...(brandingUpdate.name ? { name: brandingUpdate.name } : {}),
+              ...(brandingUpdate.shortName ? { shortName: brandingUpdate.shortName } : {}),
+              ...(brandingUpdate.motto !== undefined ? { motto: brandingUpdate.motto } : {}),
+              ...(brandingUpdate.email ? { email: brandingUpdate.email } : {}),
+              ...(brandingUpdate.phone ? { phone: brandingUpdate.phone } : {}),
+              ...(brandingUpdate.website ? { website: brandingUpdate.website } : {}),
+              ...(brandingUpdate.address ? { address: brandingUpdate.address } : {}),
+            },
+            actor
+          );
+        }
+        if (brandingUpdate.logoUrl || brandingUpdate.faviconUrl || brandingUpdate.theme) {
+          await configurationService.saveDraftCategory(
+            currentSchool.id,
+            'branding',
+            {
+              ...(brandingUpdate.logoUrl ? { logoUrl: brandingUpdate.logoUrl } : {}),
+              ...(brandingUpdate.faviconUrl ? { faviconUrl: brandingUpdate.faviconUrl } : {}),
+              ...(brandingUpdate.theme?.primaryColor ? { primaryColor: brandingUpdate.theme.primaryColor } : {}),
+              ...(brandingUpdate.theme?.secondaryColor ? { secondaryColor: brandingUpdate.theme.secondaryColor } : {}),
+              ...(brandingUpdate.theme?.accentColor ? { accentColor: brandingUpdate.theme.accentColor } : {}),
+              ...(brandingUpdate.theme?.backgroundColor ? { backgroundColor: brandingUpdate.theme.backgroundColor } : {}),
+              ...(brandingUpdate.theme?.surfaceColor ? { surfaceColor: brandingUpdate.theme.surfaceColor } : {}),
+              ...(brandingUpdate.theme?.textColor ? { textColor: brandingUpdate.theme.textColor } : {}),
+              ...(brandingUpdate.theme?.fontFamily ? { fontBody: brandingUpdate.theme.fontFamily } : {}),
+              ...(brandingUpdate.theme?.borderRadius ? { borderRadius: brandingUpdate.theme.borderRadius } : {}),
+            },
+            actor
+          );
+        }
+        await configurationService.publishConfiguration(currentSchool.id, actor, 'Updated school branding & identity');
+        setConfigSyncError(null);
+      })().catch((err: any) => {
+        console.error('Branding persistence failed:', err?.message || err);
+        setConfigSyncError(err?.message || 'Failed to save branding changes to live database.');
+      });
+    }
   };
 
   const updateConfiguration = (configUpdate: Partial<SchoolConfiguration>) => {
     if (!currentSchool) return;
     dataEngine.updateConfiguration(currentSchool.id, configUpdate, currentUser);
     if (configUpdate.modules && getApiAuthToken()) {
-      apiClient.put('/config/modules', { modules: configUpdate.modules }).catch((err) => {
-        console.warn('Module sync deferred:', err.message);
-      });
+      apiClient
+        .put('/config/modules', { schoolId: currentSchool.id, modules: configUpdate.modules })
+        .then(() => {
+          setConfigSyncError(null);
+        })
+        .catch((err: any) => {
+          console.error('Module sync failed:', err?.message || err);
+          setConfigSyncError(err?.message || 'Failed to persist module settings to live database.');
+        });
     }
     setRefreshCounter((c) => c + 1);
   };
@@ -280,6 +360,7 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         governancePolicy,
         refreshGovernancePolicy,
         formatSchoolMoney,
+        configSyncError,
       }}
     >
       {children}

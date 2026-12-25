@@ -105,6 +105,7 @@ interface SaasPlan {
   targetAudience: string;
   monthlyPrice: number;
   annualPrice: number;
+  annualDurationDays?: number;
   currency: string;
   maxStudents: number;
   maxStaff: number;
@@ -1062,7 +1063,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                               <h3 className="text-lg font-bold text-slate-950">{plan.name}</h3>
                               {plan.isFeatured && (
                                 <span className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
-                                  Recommended
+                                  Popular
                                 </span>
                               )}
                             </div>
@@ -1073,10 +1074,10 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                                 {plan.currency} {price.toLocaleString()}
                               </span>
                               <span className="text-sm text-slate-500 ml-1.5">
-                                / {billingCycle === 'annual' ? 'year' : 'month'}
+                                / {billingCycle === 'annual' ? `${plan.annualDurationDays || 365}d` : 'month'}
                               </span>
                               <p className="text-xs text-slate-500 mt-1">
-                                {plan.targetAudience} · {plan.storageLimitGb} GB cloud vault
+                                Up to {plan.maxStudents.toLocaleString()} students · {plan.maxStaff.toLocaleString()} staff · {plan.storageLimitGb} GB storage
                               </p>
                             </div>
 
@@ -1416,14 +1417,21 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                       }`}
                     >
                       <div>
-                        <h2 className="text-xl font-bold text-slate-950">{plan.name}</h2>
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="text-xl font-bold text-slate-950">{plan.name}</h2>
+                          {plan.isFeatured && (
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
+                              Popular
+                            </span>
+                          )}
+                        </div>
                         <p className="text-sm text-slate-600 mt-1 mb-5">{plan.tagline}</p>
                         <div className="pb-5 mb-5 border-b border-slate-100 tabular-nums">
                           <span className="text-3xl font-extrabold text-slate-950">
                             {plan.currency} {price.toLocaleString()}
                           </span>
                           <span className="text-sm text-slate-500 ml-1">
-                            / {billingCycle === 'annual' ? 'year' : 'month'}
+                            / {billingCycle === 'annual' ? `${plan.annualDurationDays || 365}d` : 'month'}
                           </span>
                           <p className="text-xs text-slate-500 mt-1">
                             Up to {plan.maxStudents.toLocaleString()} students · {plan.maxStaff.toLocaleString()} staff · {plan.storageLimitGb} GB storage
