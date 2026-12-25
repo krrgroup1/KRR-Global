@@ -50,6 +50,8 @@ jobs:
           test -f dist/version.json
           test -f dist/sw.js
           test -f dist/ads.txt
+          test -f api/index.mjs
+          test -f api/_server.mjs
           touch dist/.nojekyll
           cp dist/index.html dist/404.html
 

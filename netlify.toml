@@ -4,6 +4,7 @@
 
 [build.environment]
   NODE_VERSION = "22"
+  NPM_FLAGS = "--include=dev"
 
 # Proxy API and dynamic SEO endpoints to your production KRR Global backend
 [[redirects]]

@@ -3,16 +3,15 @@
   "buildCommand": "rm -rf dist && npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/index.ts": {
-      "maxDuration": 30,
-      "memory": 1024
+    "api/index.mjs": {
+      "includeFiles": "{api/_server.mjs,node_modules/pdfkit/js/data/**}"
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index.ts" },
-    { "source": "/robots.txt", "destination": "/api/index.ts" },
-    { "source": "/sitemap.xml", "destination": "/api/index.ts" },
-    { "source": "/ads.txt", "destination": "/api/index.ts" },
+    { "source": "/api/(.*)", "destination": "/api/index.mjs" },
+    { "source": "/robots.txt", "destination": "/api/index.mjs" },
+    { "source": "/sitemap.xml", "destination": "/api/index.mjs" },
+    { "source": "/ads.txt", "destination": "/api/index.mjs" },
     {
       "source": "/((?!assets/|api/|sw\\.js$|workbox-[^/]+\\.js$|manifest\\.webmanifest$|registerSW\\.js$|version\\.json$|pwa-[^/]+\\.png$|apple-touch-icon\\.png$|icon\\.svg$|robots\\.txt$|sitemap\\.xml$|ads\\.txt$|_headers$|_redirects$).*)",
       "destination": "/index.html"
