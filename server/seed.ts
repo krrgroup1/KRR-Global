@@ -98,6 +98,30 @@ export const INITIAL_DEVELOPER_SUPER_ADMINS = [
   { id: 'psa_008', email: 'kasahreboya950@gmail.com', fullName: 'Kasah Reboya Super Admin', designation: 'Platform Super Admin' },
 ];
 
+export function getConfiguredSuperAdminAllowlist() {
+  const byEmail = new Map<string, { id: string; email: string; fullName: string; designation: string }>();
+  for (const sa of INITIAL_DEVELOPER_SUPER_ADMINS) {
+    const clean = sa.email.trim().toLowerCase();
+    if (clean) byEmail.set(clean, { ...sa, email: clean });
+  }
+  const extraRaw = `${process.env.SUPER_ADMIN_ALLOWLIST || ''},${process.env.PLATFORM_SUPER_ADMIN_EMAILS || ''}`;
+  let idx = 1;
+  for (const raw of extraRaw.split(/[\n,;]+/)) {
+    const clean = raw.trim().toLowerCase();
+    if (clean && clean.includes('@') && !byEmail.has(clean)) {
+      const slug = clean.split('@')[0].replace(/[^a-z0-9]/g, '_').slice(0, 20) || `env_${idx}`;
+      byEmail.set(clean, {
+        id: `psa_env_${slug}`,
+        email: clean,
+        fullName: clean.split('@')[0],
+        designation: 'Configured Platform Super Admin',
+      });
+      idx++;
+    }
+  }
+  return Array.from(byEmail.values());
+}
+
 export const DEFAULT_DUTY_POST_ROUTE_SLUGS: Record<string, { slug: string; sortOrder: number }> = {
   super_admin: { slug: '/super-admin', sortOrder: 1 },
   principal: { slug: '/principal', sortOrder: 2 },
@@ -137,26 +161,51 @@ export async function ensurePlatformConfigSeeds() {
     return cachedDefaultHash;
   };
 
-  // 1. Ensure Approved Super Admin Emails exist in allowlist AND users table
-  for (const sa of INITIAL_DEVELOPER_SUPER_ADMINS) {
+  // 1. Ensure Approved Super Admin Emails are active in allowlist AND users table
+  for (const sa of getConfiguredSuperAdminAllowlist()) {
+    const cleanEmail = sa.email.toLowerCase();
     await dbExecute(
       `INSERT INTO platform_super_admins (id, email, full_name, designation, status, email_verified, is_initialized, activated_at, added_by, created_at, updated_at)
        VALUES (?, ?, ?, ?, 'active', 1, 1, ?, 'system_bootstrap', ?, ?)
-       ON CONFLICT DO NOTHING`,
-      [sa.id, sa.email.toLowerCase(), sa.fullName, sa.designation, now, now, now]
-    );
+       ON CONFLICT (email) DO UPDATE SET
+         status = 'active',
+         email_verified = 1,
+         is_initialized = 1,
+         activated_at = COALESCE(platform_super_admins.activated_at, excluded.activated_at),
+         updated_at = excluded.updated_at`,
+      [sa.id, cleanEmail, sa.fullName, sa.designation, now, now, now]
+    ).catch(async () => {
+      await dbExecute(
+        `UPDATE platform_super_admins SET status = 'active', email_verified = 1, is_initialized = 1, activated_at = COALESCE(activated_at, ?), updated_at = ? WHERE LOWER(email) = ?`,
+        [now, now, cleanEmail]
+      ).catch(() => {});
+    });
 
-    const existingUser = await dbQueryOne<{ id: string }>(
-      `SELECT id FROM users WHERE LOWER(email) = ?`,
-      [sa.email.toLowerCase()]
+    const existingUser = await dbQueryOne<{ id: string; password_hash: string | null }>(
+      `SELECT id, password_hash FROM users WHERE LOWER(email) = ?`,
+      [cleanEmail]
     );
     if (!existingUser) {
       await dbExecute(
-        `INSERT INTO users (id, school_id, email, username, display_name, password_hash, role, duty_post_code, additional_roles_json, status, must_change_password, email_verified, created_at, updated_at)
-         VALUES (?, 'sch_oakridge', ?, ?, ?, ?, 'super_admin', 'super_admin', '[]', 'active', 0, 1, ?, ?)
+        `INSERT INTO users (id, school_id, email, username, display_name, password_hash, role, duty_post_code, additional_roles_json, status, must_change_password, email_verified, failed_attempts, locked_until, created_at, updated_at)
+         VALUES (?, 'sch_oakridge', ?, ?, ?, ?, 'super_admin', 'super_admin', '[]', 'active', 0, 1, 0, NULL, ?, ?)
          ON CONFLICT DO NOTHING`,
-        [`usr_${sa.id}`, sa.email.toLowerCase(), sa.email.split('@')[0], sa.fullName, getDefaultHash(), now, now]
+        [`usr_${sa.id}`, cleanEmail, cleanEmail.split('@')[0], sa.fullName, getDefaultHash(), now, now]
       );
+    } else {
+      await dbExecute(
+        `UPDATE users SET
+           status = 'active',
+           role = 'super_admin',
+           duty_post_code = 'super_admin',
+           email_verified = 1,
+           failed_attempts = 0,
+           locked_until = NULL,
+           password_hash = CASE WHEN password_hash IS NULL OR TRIM(password_hash) = '' THEN ? ELSE password_hash END,
+           updated_at = ?
+         WHERE id = ?`,
+        [getDefaultHash(), now, existingUser.id]
+      ).catch(() => {});
     }
   }
 
@@ -2146,7 +2195,7 @@ export async function ensureReportCardGovernanceSeeds(now = new Date().toISOStri
   }
 }
 
-export const PLATFORM_SEED_VERSION = '2026-12-25-v4';
+export const PLATFORM_SEED_VERSION = '2026-12-25-v5';
 
 async function ensureCriticalExistingDbSeeds(): Promise<void> {
   const now = new Date().toISOString();
@@ -2157,33 +2206,87 @@ async function ensureCriticalExistingDbSeeds(): Promise<void> {
     return cachedDefaultHash;
   };
 
+  const allowlist = getConfiguredSuperAdminAllowlist();
+  const allowlistEmails = allowlist.map((sa) => sa.email.toLowerCase());
+  const placeholders = allowlistEmails.map(() => '?').join(', ');
+
   // Fast batched check for critical SaaS plans, payment methods, AdSense site config, and Super Admin allowlist
-  const [planCnt, pmCnt, siteRow, psaRows] = await Promise.all([
+  const [planCnt, pmCnt, siteRow, psaRows, saUsers, defaultSchool] = await Promise.all([
     dbQueryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM saas_plans`).catch(() => ({ c: 1 })),
     dbQueryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM payment_methods`).catch(() => ({ c: 1 })),
     dbQueryOne<{ id: string; adsense_publisher_id: string }>(`SELECT id, adsense_publisher_id FROM public_site_config WHERE id = 'default'`).catch(() => null),
-    dbQueryAll<{ email: string }>(`SELECT LOWER(email) as email FROM platform_super_admins`).catch(() => []),
+    dbQueryAll<{ id: string; email: string; status: string; email_verified: number; is_initialized: number }>(
+      `SELECT id, LOWER(email) as email, status, email_verified, is_initialized FROM platform_super_admins`
+    ).catch(() => []),
+    allowlistEmails.length > 0
+      ? dbQueryAll<{ id: string; email: string; status: string; role: string; duty_post_code: string; email_verified: number; locked_until: string | null; failed_attempts: number; has_pw: number }>(
+          `SELECT id, LOWER(email) as email, status, role, duty_post_code, email_verified, locked_until, failed_attempts,
+                  CASE WHEN password_hash IS NULL OR TRIM(password_hash) = '' THEN 0 ELSE 1 END as has_pw
+           FROM users WHERE LOWER(email) IN (${placeholders})`,
+          allowlistEmails
+        ).catch(() => [])
+      : Promise.resolve([]),
+    dbQueryOne<{ id: string }>(`SELECT id FROM schools ORDER BY created_at ASC LIMIT 1`).catch(() => null),
   ]);
 
-  const existingPsa = new Set(psaRows.map((r) => String(r.email || '').toLowerCase()));
-  const missingPsa = INITIAL_DEVELOPER_SUPER_ADMINS.filter((sa) => !existingPsa.has(sa.email.toLowerCase()));
-  for (const sa of missingPsa) {
-    await dbExecute(
-      `INSERT INTO platform_super_admins (id, email, full_name, designation, status, email_verified, is_initialized, activated_at, added_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'active', 1, 1, ?, 'system_bootstrap', ?, ?)
-       ON CONFLICT DO NOTHING`,
-      [sa.id, sa.email.toLowerCase(), sa.fullName, sa.designation, now, now, now]
-    ).catch(() => {});
-    const existingUser = await dbQueryOne<{ id: string }>(`SELECT id FROM users WHERE LOWER(email) = ?`, [sa.email.toLowerCase()]).catch(() => null);
-    if (!existingUser) {
-      await dbExecute(
-        `INSERT INTO users (id, school_id, email, username, display_name, password_hash, role, duty_post_code, additional_roles_json, status, must_change_password, email_verified, created_at, updated_at)
-         VALUES (?, 'sch_oakridge', ?, ?, ?, ?, 'super_admin', 'super_admin', '[]', 'active', 0, 1, ?, ?)
-         ON CONFLICT DO NOTHING`,
-        [`usr_${sa.id}`, sa.email.toLowerCase(), sa.email.split('@')[0], sa.fullName, getDefaultHash(), now, now]
-      ).catch(() => {});
-    }
-  }
+  const targetSchoolId = defaultSchool?.id || 'sch_oakridge';
+  const psaByEmail = new Map<string, any>();
+  for (const r of psaRows) psaByEmail.set(String(r.email || '').toLowerCase(), r);
+  const userByEmail = new Map<string, any>();
+  for (const u of saUsers) userByEmail.set(String(u.email || '').toLowerCase(), u);
+
+  await Promise.all(
+    allowlist.map(async (sa) => {
+      const cleanEmail = sa.email.toLowerCase();
+      const existingPsa = psaByEmail.get(cleanEmail);
+      if (!existingPsa) {
+        await dbExecute(
+          `INSERT INTO platform_super_admins (id, email, full_name, designation, status, email_verified, is_initialized, activated_at, added_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'active', 1, 1, ?, 'system_bootstrap', ?, ?)
+           ON CONFLICT DO NOTHING`,
+          [sa.id, cleanEmail, sa.fullName, sa.designation, now, now, now]
+        ).catch(() => {});
+      } else if (existingPsa.status !== 'active' || Number(existingPsa.email_verified) !== 1 || Number(existingPsa.is_initialized) !== 1) {
+        await dbExecute(
+          `UPDATE platform_super_admins SET status = 'active', email_verified = 1, is_initialized = 1, activated_at = COALESCE(activated_at, ?), updated_at = ? WHERE id = ?`,
+          [now, now, existingPsa.id]
+        ).catch(() => {});
+      }
+
+      const existingUser = userByEmail.get(cleanEmail);
+      if (!existingUser) {
+        await dbExecute(
+          `INSERT INTO users (id, school_id, email, username, display_name, password_hash, role, duty_post_code, additional_roles_json, status, must_change_password, email_verified, failed_attempts, locked_until, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'super_admin', 'super_admin', '[]', 'active', 0, 1, 0, NULL, ?, ?)
+           ON CONFLICT DO NOTHING`,
+          [`usr_${sa.id}`, targetSchoolId, cleanEmail, cleanEmail.split('@')[0], sa.fullName, getDefaultHash(), now, now]
+        ).catch(() => {});
+      } else if (
+        existingUser.status !== 'active' ||
+        existingUser.role !== 'super_admin' ||
+        existingUser.duty_post_code !== 'super_admin' ||
+        Number(existingUser.email_verified) !== 1 ||
+        existingUser.locked_until ||
+        Number(existingUser.failed_attempts || 0) > 0 ||
+        Number(existingUser.has_pw) === 0
+      ) {
+        // Reactivate & unlock account while preserving any existing custom password
+        await dbExecute(
+          `UPDATE users SET
+             status = 'active',
+             role = 'super_admin',
+             duty_post_code = 'super_admin',
+             email_verified = 1,
+             failed_attempts = 0,
+             locked_until = NULL,
+             password_hash = CASE WHEN password_hash IS NULL OR TRIM(password_hash) = '' THEN ? ELSE password_hash END,
+             updated_at = ?
+           WHERE id = ?`,
+          [getDefaultHash(), now, existingUser.id]
+        ).catch(() => {});
+      }
+    })
+  );
 
   if (Number(pmCnt?.c || 0) === 0) {
     await dbExecute(

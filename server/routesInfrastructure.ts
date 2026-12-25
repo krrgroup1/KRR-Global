@@ -1117,7 +1117,12 @@ export function buildInfrastructureRouter(): Router {
               linkedUser.id,
             ]);
           }
-          if (status && status !== 'active') {
+          if (status === 'active') {
+            await tx.execute(
+              `UPDATE users SET status = 'active', role = 'super_admin', duty_post_code = 'super_admin', email_verified = 1, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = ?`,
+              [now, linkedUser.id]
+            );
+          } else if (status && status !== 'active') {
             await tx.execute(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, [now, linkedUser.id]);
           }
         }
