@@ -360,10 +360,18 @@ export async function getInitializedApp(): Promise<express.Express> {
 }
 
 // Start server when run directly (ignored under Vercel serverless or when START_SERVER=false)
-const currentFile = fileURLToPath(import.meta.url);
-const isMainModule =
-  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(currentFile);
-if (isMainModule && process.env.VERCEL !== '1' && process.env.START_SERVER !== 'false') {
+const isMainModule = (() => {
+  if (process.env.VERCEL === '1' || process.env.START_SERVER === 'false') return false;
+  if (!process.argv[1]) return false;
+  try {
+    const metaUrl = typeof import.meta !== 'undefined' && import.meta?.url ? import.meta.url : '';
+    if (!metaUrl) return false;
+    return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(metaUrl));
+  } catch {
+    return false;
+  }
+})();
+if (isMainModule) {
   const portFlagIdx = process.argv.indexOf('--port');
   const hostFlagIdx = process.argv.indexOf('--host');
   const cliPort = portFlagIdx !== -1 ? Number(process.argv[portFlagIdx + 1]) : NaN;
