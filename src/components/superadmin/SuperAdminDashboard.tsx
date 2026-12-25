@@ -108,7 +108,9 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onNavi
       a.download = `${currentSchool.tenantCode || 'school'}_backup_${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      setExportMessage('Full tenant JSON backup exported and recorded in the audit trail.');
+      setExportMessage(
+        `Full tenant JSON backup ${data.backupRecord?.id || ''} stored in ${String(data.backupRecord?.storageProvider || 'supabase').toUpperCase()} and recorded in the audit trail.`
+      );
     } catch (err: any) {
       setExportMessage(`Backup failed: ${err.message}`);
     }

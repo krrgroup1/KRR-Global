@@ -7,9 +7,11 @@ export default async function handler(req: any, res: any) {
   } catch (err: any) {
     console.error('[VERCEL API BOOT ERROR]', err?.stack || err?.message || err);
     if (!res.headersSent) {
-      res.status(503).json({
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.status(err?.status || 503).json({
         error: `Backend initialization failed: ${err?.message || 'Unknown database startup error.'}`,
-        code: 'BACKEND_INIT_FAILED',
+        code: err?.code || 'BACKEND_INIT_FAILED',
       });
     }
   }

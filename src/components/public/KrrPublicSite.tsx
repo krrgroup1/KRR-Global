@@ -200,6 +200,8 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
   const [plans, setPlans] = useState<SaasPlan[]>([]);
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
   const [loading, setLoading] = useState(true);
+  const [plansError, setPlansError] = useState<string | null>(null);
+  const [siteReloadTick, setSiteReloadTick] = useState(0);
 
   const [activeView, setActiveView] = useState<PublicView>('home');
   const [legalSlug, setLegalSlug] = useState<string>('privacy-policy');
@@ -237,9 +239,46 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
 
   useEffect(() => {
     let active = true;
-    apiClient
-      .get('/public/site')
-      .then((res) => {
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight = false;
+
+    const applyPaymentMethods = (methods: PaymentMethod[]) => {
+      setPaymentMethods(methods);
+      if (methods.length > 0) {
+        setSubForm((prev) => ({
+          ...prev,
+          paymentMethodCode: methods.some((pm: any) => pm.code === prev.paymentMethodCode)
+            ? prev.paymentMethodCode
+            : methods[0].code,
+        }));
+      }
+    };
+
+    const fetchPlansFallback = async (): Promise<boolean> => {
+      try {
+        const planRes = await apiClient.get('/public/plans');
+        if (!active) return false;
+        if (Array.isArray(planRes.paymentMethods) && planRes.paymentMethods.length > 0) {
+          applyPaymentMethods(planRes.paymentMethods);
+        }
+        if (Array.isArray(planRes.plans)) {
+          setPlans(planRes.plans);
+          setPlansError(null);
+          return planRes.plans.length > 0;
+        }
+      } catch (fallbackErr: any) {
+        if (!active) return false;
+        const msg = String(fallbackErr?.message || '').trim();
+        if (msg) setPlansError(msg);
+      }
+      return false;
+    };
+
+    const fetchLivePublicSite = async (attempt = 0) => {
+      if (inFlight && attempt === 0) return;
+      inFlight = true;
+      try {
+        const res = await apiClient.get('/public/site');
         if (!active) return;
         if (res.siteConfig) {
           setSiteConfig(res.siteConfig);
@@ -250,22 +289,63 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
         }
         if (Array.isArray(res.pages)) setPages(res.pages);
         if (Array.isArray(res.articles)) setArticles(res.articles);
-        if (Array.isArray(res.plans)) setPlans(res.plans);
         if (Array.isArray(res.paymentMethods)) {
-          setPaymentMethods(res.paymentMethods);
-          if (res.paymentMethods.length > 0) {
-            setSubForm((prev) => ({ ...prev, paymentMethodCode: res.paymentMethods[0].code }));
+          applyPaymentMethods(res.paymentMethods);
+        }
+        if (Array.isArray(res.plans) && res.plans.length > 0) {
+          setPlans(res.plans);
+          setPlansError(null);
+        } else {
+          // If /public/site returned empty plans, double-check the dedicated live Neon /public/plans endpoint
+          const ok = await fetchPlansFallback();
+          if (!ok && Array.isArray(res.plans)) {
+            setPlans(res.plans);
           }
         }
-      })
-      .catch(() => {})
-      .finally(() => {
+      } catch (err: any) {
+        if (!active) return;
+        const ok = await fetchPlansFallback();
+        if (!ok) {
+          const msg = String(err?.message || 'Unable to load subscription plans from the live database.').trim();
+          setPlansError(msg || 'Unable to load subscription plans from the live database.');
+          if (attempt < 2 && active) {
+            const delayMs = attempt === 0 ? 800 : 1800;
+            retryTimer = setTimeout(() => {
+              if (active) void fetchLivePublicSite(attempt + 1);
+            }, delayMs);
+          }
+        }
+      } finally {
+        inFlight = false;
         if (active) setLoading(false);
-      });
+      }
+    };
+
+    void fetchLivePublicSite(0);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void fetchLivePublicSite(0);
+    };
+    const onFocus = () => void fetchLivePublicSite(0);
+    const onSiteUpdated = () => void fetchLivePublicSite(0);
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === 'krr_cms_updated_at') void fetchLivePublicSite(0);
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('krr-public-site-updated', onSiteUpdated);
+    window.addEventListener('storage', onStorage);
+
     return () => {
       active = false;
+      if (retryTimer) clearTimeout(retryTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('krr-public-site-updated', onSiteUpdated);
+      window.removeEventListener('storage', onStorage);
     };
-  }, []);
+  }, [siteReloadTick]);
 
   // Sync browser URL path to public sections cleanly
   useEffect(() => {
@@ -374,12 +454,20 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
     let canonicalPath = '/';
     let dynamicSchema: Record<string, unknown> | null = null;
 
+    let ogImageUrl = `${baseDomain}/assets/images/krr_hero_campus_1797348959985.jpg`;
+
     if (activeView === 'article' && selectedArticleSlug) {
       canonicalPath = `/resources/${selectedArticleSlug}`;
       const art = articles.find((a) => a.slug === selectedArticleSlug);
       if (art) {
         title = `${art.title} | ${siteConfig.brandName}`;
         desc = art.summary;
+        const resolvedCover = art.coverImageUrl
+          ? /^https?:\/\//i.test(art.coverImageUrl)
+            ? art.coverImageUrl
+            : `${baseDomain}${art.coverImageUrl.startsWith('/') ? '' : '/'}${art.coverImageUrl}`
+          : ogImageUrl;
+        ogImageUrl = resolvedCover;
         dynamicSchema = {
           '@context': 'https://schema.org',
           '@graph': [
@@ -396,7 +484,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
               datePublished: art.publishedAt,
               dateModified: art.publishedAt,
               mainEntityOfPage: `${baseDomain}${canonicalPath}`,
-              image: art.coverImageUrl ? `${baseDomain}${art.coverImageUrl}` : `${baseDomain}/assets/images/krr_hero_campus_1797348959985.jpg`,
+              image: resolvedCover,
             },
             {
               '@type': 'BreadcrumbList',
@@ -454,11 +542,16 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
       if (el) el.setAttribute(attr, value);
     };
     setMeta('meta[name="description"]', 'content', desc);
+    if (siteConfig.seoKeywords) setMeta('meta[name="keywords"]', 'content', siteConfig.seoKeywords);
+    if (normalizedCaPubId) setMeta('meta[name="google-adsense-account"]', 'content', normalizedCaPubId);
+    setMeta('meta[property="og:site_name"]', 'content', siteConfig.brandName);
     setMeta('meta[property="og:title"]', 'content', title);
     setMeta('meta[property="og:description"]', 'content', desc);
     setMeta('meta[property="og:url"]', 'content', canonicalUrl);
+    setMeta('meta[property="og:image"]', 'content', ogImageUrl);
     setMeta('meta[name="twitter:title"]', 'content', title);
     setMeta('meta[name="twitter:description"]', 'content', desc);
+    setMeta('meta[name="twitter:image"]', 'content', ogImageUrl);
     setMeta('link[rel="canonical"]', 'href', canonicalUrl);
 
     const ldId = 'krr-dynamic-ld';
@@ -918,7 +1011,39 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                 </div>
 
                 {loading && plans.length === 0 ? (
-                  <div className="text-sm text-slate-500 py-8">Loading subscription plans...</div>
+                  <div className="text-sm text-slate-500 py-8">Loading live subscription plans...</div>
+                ) : plansError && plans.length === 0 ? (
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div>
+                      <p className="text-sm font-bold text-amber-900">Unable to load subscription plans from the live database.</p>
+                      <p className="text-xs text-amber-800 mt-1">{plansError}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLoading(true);
+                        setPlansError(null);
+                        setSiteReloadTick((t) => t + 1);
+                      }}
+                      className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                    >
+                      Retry Loading Plans
+                    </button>
+                  </div>
+                ) : plans.length === 0 ? (
+                  <div className="rounded-2xl border border-slate-200 bg-white p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <p className="text-sm text-slate-600">No active subscription plans are currently published. Please publish plans in the Super Admin dashboard or check back shortly.</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLoading(true);
+                        setSiteReloadTick((t) => t + 1);
+                      }}
+                      className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                    >
+                      Refresh Plans
+                    </button>
+                  </div>
                 ) : (
                   <div className="grid md:grid-cols-3 gap-6">
                     {plans.map((plan) => {
@@ -1245,50 +1370,86 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
               </div>
             </div>
 
-            <div className="grid md:grid-cols-3 gap-6">
-              {plans.map((plan) => {
-                const price = billingCycle === 'annual' ? plan.annualPrice : plan.monthlyPrice;
-                return (
-                  <div
-                    key={plan.id}
-                    className={`rounded-2xl p-7 bg-white flex flex-col justify-between ${
-                      plan.isFeatured ? 'border-2 border-blue-700 shadow-lg' : 'border border-slate-200'
-                    }`}
-                  >
-                    <div>
-                      <h2 className="text-xl font-bold text-slate-950">{plan.name}</h2>
-                      <p className="text-sm text-slate-600 mt-1 mb-5">{plan.tagline}</p>
-                      <div className="pb-5 mb-5 border-b border-slate-100 tabular-nums">
-                        <span className="text-3xl font-extrabold text-slate-950">
-                          {plan.currency} {price.toLocaleString()}
-                        </span>
-                        <span className="text-sm text-slate-500 ml-1">
-                          / {billingCycle === 'annual' ? 'year' : 'month'}
-                        </span>
-                        <p className="text-xs text-slate-500 mt-1">
-                          Up to {plan.maxStudents.toLocaleString()} students · {plan.maxStaff.toLocaleString()} staff · {plan.storageLimitGb} GB storage
-                        </p>
-                      </div>
-                      <ul className="space-y-2.5 text-sm text-slate-700 mb-8">
-                        {plan.features.map((f, i) => (
-                          <li key={i} className="flex items-start gap-2.5">
-                            <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                            <span>{f}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenSubscribe(plan)}
-                      className="w-full py-3 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold transition-colors cursor-pointer"
+            {loading && plans.length === 0 ? (
+              <div className="text-sm text-slate-500 py-8">Loading live subscription plans...</div>
+            ) : plansError && plans.length === 0 ? (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <p className="text-sm font-bold text-amber-900">Unable to load subscription plans from the live database.</p>
+                  <p className="text-xs text-amber-800 mt-1">{plansError}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoading(true);
+                    setPlansError(null);
+                    setSiteReloadTick((t) => t + 1);
+                  }}
+                  className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                >
+                  Retry Loading Plans
+                </button>
+              </div>
+            ) : plans.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <p className="text-sm text-slate-600">No active subscription plans are currently published. Please publish plans in the Super Admin dashboard or check back shortly.</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoading(true);
+                    setSiteReloadTick((t) => t + 1);
+                  }}
+                  className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                >
+                  Refresh Plans
+                </button>
+              </div>
+            ) : (
+              <div className="grid md:grid-cols-3 gap-6">
+                {plans.map((plan) => {
+                  const price = billingCycle === 'annual' ? plan.annualPrice : plan.monthlyPrice;
+                  return (
+                    <div
+                      key={plan.id}
+                      className={`rounded-2xl p-7 bg-white flex flex-col justify-between ${
+                        plan.isFeatured ? 'border-2 border-blue-700 shadow-lg' : 'border border-slate-200'
+                      }`}
                     >
-                      Subscribe & Submit Payment Ref
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+                      <div>
+                        <h2 className="text-xl font-bold text-slate-950">{plan.name}</h2>
+                        <p className="text-sm text-slate-600 mt-1 mb-5">{plan.tagline}</p>
+                        <div className="pb-5 mb-5 border-b border-slate-100 tabular-nums">
+                          <span className="text-3xl font-extrabold text-slate-950">
+                            {plan.currency} {price.toLocaleString()}
+                          </span>
+                          <span className="text-sm text-slate-500 ml-1">
+                            / {billingCycle === 'annual' ? 'year' : 'month'}
+                          </span>
+                          <p className="text-xs text-slate-500 mt-1">
+                            Up to {plan.maxStudents.toLocaleString()} students · {plan.maxStaff.toLocaleString()} staff · {plan.storageLimitGb} GB storage
+                          </p>
+                        </div>
+                        <ul className="space-y-2.5 text-sm text-slate-700 mb-8">
+                          {plan.features.map((f, i) => (
+                            <li key={i} className="flex items-start gap-2.5">
+                              <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                              <span>{f}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenSubscribe(plan)}
+                        className="w-full py-3 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold transition-colors cursor-pointer"
+                      >
+                        Subscribe & Submit Payment Ref
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Active Payment Channels Display */}
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-6 sm:p-8">

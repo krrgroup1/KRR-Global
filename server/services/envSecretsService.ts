@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getDatabaseDiagnostics } from '../db.ts';
+import { getDatabaseDiagnostics, resolveDatabaseUrl } from '../db.ts';
 import { getSupabaseCredentials } from './supabaseStorage.ts';
 import { getCloudinaryCredentials } from './cloudinaryService.ts';
 import { resolveSmtpConfig } from './emailService.ts';
@@ -47,7 +47,7 @@ export function validateStartupEnvironment(): {
   const warnings: string[] = [];
   const criticalMissing: string[] = [];
 
-  if ((isProd || strictNeon) && !process.env.DATABASE_URL?.trim()) {
+  if ((isProd || strictNeon) && !resolveDatabaseUrl()) {
     criticalMissing.push('DATABASE_URL (Neon PostgreSQL connection string)');
   }
   if (!process.env.MASTER_SECRET_KEY?.trim()) {
@@ -56,7 +56,7 @@ export function validateStartupEnvironment(): {
   if (!process.env.API_KEY_HMAC_SECRET?.trim()) {
     warnings.push('API_KEY_HMAC_SECRET is not set; API Marketplace key hashing falls back to runtime secret.');
   }
-  if (!process.env.SUPABASE_URL?.trim() || !process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) {
+  if (!getSupabaseCredentials().configured) {
     warnings.push('SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY missing; configure Supabase Storage credentials for cloud document uploads.');
   }
   if (!process.env.SMTP_HOST?.trim() && !process.env.SMTP_USER?.trim()) {
@@ -95,7 +95,7 @@ export async function getRedactedSecretsAudit(): Promise<{
       category: 'database',
       configured: Boolean(dbDiag?.neonConfigured),
       requiredInProduction: true,
-      maskedPreview: process.env.DATABASE_URL ? maskEnvSecret(process.env.DATABASE_URL.replace(/^postgres(ql)?:\/\/[^@]+@/, 'postgres://***@')) : 'Not configured',
+      maskedPreview: resolveDatabaseUrl() ? maskEnvSecret(resolveDatabaseUrl().replace(/^postgres(ql)?:\/\/[^@]+@/, 'postgres://***@')) : 'Not configured',
       status: dbDiag?.neonConfigured ? 'configured' : 'missing',
       lastValidatedAt: validatedAt,
       rotationHint: 'Rotate database credentials in Neon Console and update DATABASE_URL.',

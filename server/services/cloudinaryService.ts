@@ -6,9 +6,23 @@ export function getCloudinaryCredentials(): {
   apiSecret: string;
   configured: boolean;
 } {
-  const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
-  const apiKey = (process.env.CLOUDINARY_API_KEY || '').trim();
-  const apiSecret = (process.env.CLOUDINARY_API_SECRET || '').trim();
+  let cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
+  let apiKey = (process.env.CLOUDINARY_API_KEY || '').trim();
+  let apiSecret = (process.env.CLOUDINARY_API_SECRET || '').trim();
+
+  if ((!cloudName || !apiKey || !apiSecret) && process.env.CLOUDINARY_URL) {
+    try {
+      const parsed = new URL(process.env.CLOUDINARY_URL.trim());
+      if (parsed.protocol === 'cloudinary:') {
+        cloudName = cloudName || decodeURIComponent(parsed.hostname || '');
+        apiKey = apiKey || decodeURIComponent(parsed.username || '');
+        apiSecret = apiSecret || decodeURIComponent(parsed.password || '');
+      }
+    } catch {
+      // Ignore malformed CLOUDINARY_URL
+    }
+  }
+
   return {
     cloudName,
     apiKey,

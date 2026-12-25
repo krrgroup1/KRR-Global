@@ -1,10 +1,65 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import crypto from 'crypto';
 import path from 'path';
-import { defineConfig, type PluginOption } from 'vite';
+import { defineConfig, type Plugin, type PluginOption } from 'vite';
+
+function createBuildId(): string {
+  const sha = (
+    process.env.VERCEL_GIT_COMMIT_SHA ||
+    process.env.COMMIT_REF ||
+    process.env.GITHUB_SHA ||
+    ''
+  )
+    .trim()
+    .slice(0, 7);
+  const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
+  const nonce = crypto.randomBytes(3).toString('hex');
+  return sha ? `${stamp}-${sha}-${nonce}` : `${stamp}-${nonce}`;
+}
+
+function krrBuildVersionPlugin(buildId: string): Plugin {
+  const builtAt = new Date().toISOString();
+  const commitSha = (
+    process.env.VERCEL_GIT_COMMIT_SHA ||
+    process.env.COMMIT_REF ||
+    process.env.GITHUB_SHA ||
+    ''
+  ).trim();
+
+  return {
+    name: 'krr-build-version-manifest',
+    transformIndexHtml(html) {
+      return html.replace(
+        '</head>',
+        `    <meta name="krr-build-id" content="${buildId}" />\n  </head>`
+      );
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: JSON.stringify(
+          {
+            buildId,
+            builtAt,
+            ...(commitSha ? { commitSha } : {}),
+          },
+          null,
+          2
+        ),
+      });
+    },
+  };
+}
 
 export default defineConfig(async ({ command }) => {
-  const plugins: PluginOption[] = [react(), tailwindcss()];
+  const buildId = createBuildId();
+  const plugins: PluginOption[] = [
+    react(),
+    tailwindcss(),
+    krrBuildVersionPlugin(buildId),
+  ];
 
   // Load vite-plugin-pwa for production builds (avoids tsx/esbuild __dirname='.' crash during dev middleware startup)
   if (command === 'build') {
@@ -79,18 +134,32 @@ export default defineConfig(async ({ command }) => {
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,svg,png,jpg,jpeg,webp,woff2}'],
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [
-            /^\/api/,
-            /^\/robots\.txt$/,
-            /^\/sitemap\.xml$/,
-            /^\/ads\.txt$/,
-            /^\/workbox-/,
-            /^\/manifest\.webmanifest$/,
-            /^\/sw\.js$/,
+          // Do not precache index.html or dynamic verification files; serve HTML NetworkFirst so pushes take effect immediately.
+          globPatterns: ['**/*.{js,css,svg,png,jpg,jpeg,webp,woff2}'],
+          globIgnores: [
+            '**/version.json',
+            '**/ads.txt',
+            '**/robots.txt',
+            '**/sitemap.xml',
+            '**/_headers',
+            '**/_redirects',
           ],
+          navigateFallback: null,
           runtimeCaching: [
+            {
+              urlPattern: /\/(?:api\/|robots\.txt$|sitemap\.xml$|ads\.txt$|version\.json$|sw\.js$|registerSW\.js$|manifest\.webmanifest$)/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({ request }) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'krr-html-pages',
+                networkTimeoutSeconds: 4,
+                expiration: { maxEntries: 20, maxAgeSeconds: 60 * 60 * 24 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'StaleWhileRevalidate',
@@ -128,6 +197,9 @@ export default defineConfig(async ({ command }) => {
 
   return {
     plugins,
+    define: {
+      __KRR_BUILD_ID__: JSON.stringify(buildId),
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

@@ -2,6 +2,8 @@
 /robots.txt             https://krrglobal.online/robots.txt      200
 /sitemap.xml            https://krrglobal.online/sitemap.xml     200
 /ads.txt                https://krrglobal.online/ads.txt         200
+/version.json           /version.json                            200
+/registerSW.js          /registerSW.js                           200
 /sw.js                  /sw.js                                   200
 /workbox-*              /workbox-:splat                          200
 /manifest.webmanifest   /manifest.webmanifest                    200

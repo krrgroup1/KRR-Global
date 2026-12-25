@@ -1,6 +1,9 @@
 [build]
-  command = "npm run build"
+  command = "rm -rf dist && npm run build"
   publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
 
 # Proxy API and dynamic SEO endpoints to your production KRR Global backend
 [[redirects]]
@@ -27,7 +30,17 @@
   status = 200
   force = false
 
-# Explicit pass-through for static PWA assets before SPA fallback
+# Explicit pass-through for static PWA & version control files before SPA fallback
+[[redirects]]
+  from = "/version.json"
+  to = "/version.json"
+  status = 200
+
+[[redirects]]
+  from = "/registerSW.js"
+  to = "/registerSW.js"
+  status = 200
+
 [[redirects]]
   from = "/sw.js"
   to = "/sw.js"
@@ -65,6 +78,7 @@
   status = 200
   force = false
 
+# Default all HTML/SPA routes to never serve stale cached versions after a deploy
 [[headers]]
   for = "/*"
   [headers.values]
@@ -72,27 +86,53 @@
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "strict-origin-when-cross-origin"
     Permissions-Policy = "camera=(), microphone=(), geolocation=()"
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Pragma = "no-cache"
 
 [[headers]]
-  for = "/"
+  for = "/version.json"
   [headers.values]
+    Content-Type = "application/json; charset=utf-8"
     Cache-Control = "no-cache, no-store, must-revalidate"
-
-[[headers]]
-  for = "/index.html"
-  [headers.values]
-    Cache-Control = "no-cache, no-store, must-revalidate"
+    Pragma = "no-cache"
 
 [[headers]]
   for = "/registerSW.js"
   [headers.values]
     Cache-Control = "no-cache, no-store, must-revalidate"
+    Pragma = "no-cache"
 
 [[headers]]
   for = "/sw.js"
   [headers.values]
     Cache-Control = "no-cache, no-store, must-revalidate"
+    Pragma = "no-cache"
     Service-Worker-Allowed = "/"
+
+[[headers]]
+  for = "/manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json; charset=utf-8"
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Pragma = "no-cache"
+
+[[headers]]
+  for = "/api/*"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Pragma = "no-cache"
+
+[[headers]]
+  for = "/robots.txt"
+  [headers.values]
+    Content-Type = "text/plain; charset=utf-8"
+    Cache-Control = "no-cache, no-store, must-revalidate"
+
+[[headers]]
+  for = "/sitemap.xml"
+  [headers.values]
+    Content-Type = "application/xml; charset=utf-8"
+    Cache-Control = "no-cache, no-store, must-revalidate"
 
 [[headers]]
   for = "/ads.txt"
@@ -100,16 +140,11 @@
     Content-Type = "text/plain; charset=utf-8"
     Cache-Control = "no-cache, no-store, must-revalidate"
 
+# Long-cache ONLY content-hashed JS/CSS bundles and static icons/images
 [[headers]]
   for = "/workbox-*.js"
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
-
-[[headers]]
-  for = "/manifest.webmanifest"
-  [headers.values]
-    Content-Type = "application/manifest+json; charset=utf-8"
-    Cache-Control = "public, max-age=3600"
 
 [[headers]]
   for = "/pwa-*.png"
@@ -127,11 +162,11 @@
     Cache-Control = "public, max-age=2592000"
 
 [[headers]]
-  for = "/assets/images/*"
-  [headers.values]
-    Cache-Control = "public, max-age=2592000"
-
-[[headers]]
   for = "/assets/*"
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/assets/images/*"
+  [headers.values]
+    Cache-Control = "public, max-age=2592000"

@@ -202,11 +202,33 @@ export async function requirePlatformSuperAdmin(req: Request, res: Response, nex
   }
 }
 
+function safeParseJsonObj(raw: unknown): Record<string, any> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, any>;
+  if (typeof raw !== 'string') return {};
+  try {
+    const parsed = JSON.parse(raw || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function safeParseJsonArr(raw: unknown): any[] {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw !== 'string') return [];
+  try {
+    const parsed = JSON.parse(raw || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function getAuthPolicy() {
   const row = await dbQueryOne<{ value_json: string }>(
     `SELECT value_json FROM infrastructure_settings WHERE key = 'auth_policy'`
-  );
-  const parsed = row ? JSON.parse(row.value_json || '{}') : {};
+  ).catch(() => undefined);
+  const parsed = row ? safeParseJsonObj(row.value_json) : {};
   return {
     allowSelfRegistration: Boolean(parsed.allowSelfRegistration),
     requireEmailVerification: parsed.requireEmailVerification !== false,
@@ -248,15 +270,15 @@ function normalizeEmailTemplates(raw: any): Record<string, { en: { subject: stri
 export async function getInstitutionalGovernance(schoolId?: string) {
   const row = await dbQueryOne<{ value_json: string }>(
     `SELECT value_json FROM infrastructure_settings WHERE key = 'institutional_governance'`
-  );
-  const parsed = row ? JSON.parse(row.value_json || '{}') : {};
+  ).catch(() => undefined);
+  const parsed = row ? safeParseJsonObj(row.value_json) : {};
   const isGlobalInitialized = parsed.isInitialized !== false;
   let isSchoolInitialized = true;
   if (schoolId) {
     const sch = await dbQueryOne<{ is_initialized: number }>(
       `SELECT is_initialized FROM schools WHERE id = ?`,
       [schoolId]
-    );
+    ).catch(() => undefined);
     if (sch && sch.is_initialized === 0) {
       isSchoolInitialized = false;
     }
@@ -689,29 +711,44 @@ export function buildCoreRouter(): Router {
         return res.status(400).json({ error: 'Email/username and password are required.' });
       }
 
-      const userRow = await dbQueryOne<any>(
+      let userRow = await dbQueryOne<any>(
         `SELECT * FROM users WHERE (LOWER(email) = ? OR LOWER(username) = ?) ${
           schoolId ? 'AND school_id = ?' : ''
         } LIMIT 1`,
         schoolId ? [loginId, loginId, schoolId] : [loginId, loginId]
       );
 
+      // Allow active Platform Super Admins to authenticate regardless of which campus branding card was selected
+      if (!userRow && schoolId) {
+        const maybeSA = await isPlatformSuperAdminEmail(loginId).catch(() => false);
+        if (maybeSA) {
+          userRow = await dbQueryOne<any>(
+            `SELECT * FROM users WHERE LOWER(email) = ? OR LOWER(username) = ? LIMIT 1`,
+            [loginId, loginId]
+          );
+        }
+      }
+
       const recordAttempt = async (uid: string | null, schId: string, success: boolean, reason: string) => {
-        await dbExecute(
-          `INSERT INTO login_history (id, school_id, user_id, email, success, reason, ip_address, user_agent, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            `lgh_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-            schId,
-            uid,
-            loginId,
-            success ? 1 : 0,
-            reason,
-            ip,
-            String(req.headers['user-agent'] || '').slice(0, 200),
-            new Date().toISOString(),
-          ]
-        );
+        try {
+          await dbExecute(
+            `INSERT INTO login_history (id, school_id, user_id, email, success, reason, ip_address, user_agent, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              `lgh_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              schId || 'sch_oakridge',
+              uid,
+              loginId,
+              success ? 1 : 0,
+              reason,
+              ip,
+              String(req.headers['user-agent'] || '').slice(0, 200),
+              new Date().toISOString(),
+            ]
+          );
+        } catch (logErr: any) {
+          console.warn('[LOGIN HISTORY WARN]', logErr?.message || logErr);
+        }
       };
 
       if (!userRow) {
@@ -851,12 +888,12 @@ export function buildCoreRouter(): Router {
       await dbExecute(
         'UPDATE users SET failed_attempts = 0, locked_until = NULL, last_login_at = ?, updated_at = ? WHERE id = ?',
         [now, now, userRow.id]
-      );
+      ).catch((e: any) => console.warn('[LOGIN USER UPDATE WARN]', e?.message || e));
       if (isPlatformSA) {
         await dbExecute(
           `UPDATE platform_super_admins SET last_login_at = ?, email_verified = 1, is_initialized = 1, activated_at = COALESCE(activated_at, ?), updated_at = ? WHERE LOWER(email) = LOWER(?)`,
           [now, now, now, userRow.email]
-        );
+        ).catch((e: any) => console.warn('[LOGIN PSA UPDATE WARN]', e?.message || e));
       }
       await recordAttempt(userRow.id, userRow.school_id, true, 'Login successful');
 
@@ -886,9 +923,22 @@ export function buildCoreRouter(): Router {
         actorRole: safeUser.role,
         details: `Authenticated into ${portalResolution.assignedPortal} (duty post: ${safeUser.dutyPostCode})`,
         ipAddress: ip,
-      });
+      }).catch((e: any) => console.warn('[LOGIN AUDIT WARN]', e?.message || e));
 
-      const rawSubState = await syncAndGetSchoolSubscriptionState(safeUser.schoolId);
+      let rawSubState: any = {
+        schoolId: safeUser.schoolId,
+        status: 'none',
+        isBlocked: false,
+        daysRemaining: null,
+        subscription: null,
+        messageEn: '',
+        messageFr: '',
+      };
+      try {
+        rawSubState = await syncAndGetSchoolSubscriptionState(safeUser.schoolId);
+      } catch (subErr: any) {
+        console.warn('[LOGIN SUBSCRIPTION SYNC WARN]', subErr?.message || subErr);
+      }
       const subscriptionState = isPlatformSA || safeUser.role === 'developer' ? { ...rawSubState, isBlocked: false } : rawSubState;
 
       res.json({
@@ -1975,7 +2025,7 @@ export function buildCoreRouter(): Router {
 
       const nextRole = role || target.role;
       const nextDuty = dutyPostCode || target.duty_post_code;
-      const nextAdditional = additionalRoles ?? JSON.parse(target.additional_roles_json || '[]');
+      const nextAdditional = additionalRoles ?? safeParseJsonArr(target.additional_roles_json);
       const requestsSuperAdmin =
         nextRole === 'super_admin' || nextDuty === 'super_admin' || (Array.isArray(nextAdditional) && nextAdditional.includes('super_admin'));
 
@@ -2002,8 +2052,8 @@ export function buildCoreRouter(): Router {
           nextRole,
           nextDuty,
           JSON.stringify(nextAdditional),
-          JSON.stringify(customPermissions ?? JSON.parse(target.custom_permissions_json || '[]')),
-          JSON.stringify(deniedPermissions ?? JSON.parse(target.denied_permissions_json || '[]')),
+          JSON.stringify(customPermissions ?? safeParseJsonArr(target.custom_permissions_json)),
+          JSON.stringify(deniedPermissions ?? safeParseJsonArr(target.denied_permissions_json)),
           now,
           target.id,
         ]
@@ -2019,7 +2069,7 @@ export function buildCoreRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Updated duty post/roles for ${target.email} -> ${nextDuty}`,
-      });
+      }).catch(() => {});
 
       res.json({ user: sanitizeUserRow(await dbQueryOne('SELECT * FROM users WHERE id = ?', [target.id])) });
     } catch (err) {
@@ -2042,7 +2092,7 @@ export function buildCoreRouter(): Router {
         permissions: perms
           .filter((p) => p.role_id === r.id)
           .reduce((acc, p) => {
-            acc[p.module_key] = JSON.parse(p.actions_json || '[]');
+            acc[p.module_key] = safeParseJsonArr(p.actions_json);
             return acc;
           }, {} as Record<string, string[]>),
       }));
@@ -2278,8 +2328,8 @@ export function buildCoreRouter(): Router {
       if (!row) return res.status(404).json({ error: 'Configuration not found.' });
       res.json({
         version: row.version,
-        modules: JSON.parse(row.modules_json),
-        completeConfig: JSON.parse(row.complete_config_json),
+        modules: safeParseJsonObj(row.modules_json),
+        completeConfig: safeParseJsonObj(row.complete_config_json),
         updatedAt: row.updated_at,
       });
     } catch (err) {
@@ -2296,8 +2346,8 @@ export function buildCoreRouter(): Router {
       const row = await dbQueryOne<any>('SELECT * FROM school_configs WHERE school_id = ?', [req.auth!.schoolId]);
       if (!row) return res.status(404).json({ error: 'Config not found.' });
 
-      const complete = JSON.parse(row.complete_config_json);
-      complete.modules = { ...complete.modules, enabledModules: modules };
+      const complete = safeParseJsonObj(row.complete_config_json);
+      complete.modules = { ...(complete.modules || {}), enabledModules: modules };
       const nextVersion = (row.version || 1) + 1;
       const now = new Date().toISOString();
 

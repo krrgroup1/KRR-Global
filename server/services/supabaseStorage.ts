@@ -23,7 +23,12 @@ export const ORGANIZED_STORAGE_BUCKETS: SupabaseBucketPolicy[] = [
 ];
 
 export function getSupabaseCredentials(): { url: string; serviceRoleKey: string; configured: boolean } {
-  const url = (process.env.SUPABASE_URL || '').trim();
+  const url = (
+    process.env.SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    ''
+  ).trim();
   const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   return {
     url,

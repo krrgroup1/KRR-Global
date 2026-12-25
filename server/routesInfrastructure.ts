@@ -29,6 +29,7 @@ import {
   testCloudinaryConnection,
   getCloudinaryCredentials,
 } from './services/cloudinaryService.ts';
+import { storeFileUnified } from './services/storageRouter.ts';
 import {
   resolveSmtpConfig,
   testSmtpConnection,
@@ -67,25 +68,115 @@ function sanitizeInfraValue(key: string, val: any) {
   };
 }
 
+function safeParseJsonObj<T = Record<string, any>>(raw: unknown, fallback: T = {} as T): T {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as T;
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeParseJsonArr<T = any>(raw: unknown, fallback: T[] = []): T[] {
+  if (Array.isArray(raw)) return raw as T[];
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return Array.isArray(parsed) ? (parsed as T[]) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export function buildInfrastructureRouter(): Router {
   const router = Router();
 
   // ============================================================================
   // PUBLIC WEBSITE, SEO, ADSENSE & SAAS ONBOARDING ENDPOINTS (UNAUTHENTICATED)
   // ============================================================================
+  const safeParseFeatures = (raw: unknown): string[] => {
+    if (Array.isArray(raw)) {
+      return raw.map((item) => String(item ?? '').trim()).filter(Boolean);
+    }
+    if (typeof raw !== 'string') return [];
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed.map((item) => String(item ?? '').trim()).filter(Boolean);
+      }
+      if (typeof parsed === 'string') {
+        return parsed.split(',').map((s) => s.trim()).filter(Boolean);
+      }
+      return [];
+    } catch {
+      return trimmed.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+  };
+
+  const mapPublicPlan = (pl: any) => ({
+    id: pl.id,
+    code: pl.code,
+    name: pl.name,
+    tagline: pl.tagline || '',
+    targetAudience: pl.target_audience || '',
+    monthlyPrice: Number(pl.monthly_price || 0),
+    quarterlyPrice: Number(pl.quarterly_price || Number(pl.monthly_price || 0) * 3),
+    annualPrice: Number(pl.annual_price || 0),
+    currency: pl.currency || 'XAF',
+    trialDays: Number(pl.trial_days ?? 14),
+    maxStudents: Number(pl.max_students || 0),
+    maxStaff: Number(pl.max_staff || 0),
+    storageLimitGb: Number(pl.storage_limit_gb || 0),
+    features: safeParseFeatures(pl.features_json),
+    isFeatured: Boolean(pl.is_featured),
+  });
+
+  const mapPublicPaymentMethod = (pm: any) => ({
+    id: pm.id,
+    code: pm.code,
+    name: pm.name,
+    providerType: pm.provider_type,
+    accountName: pm.account_name,
+    accountNumber: pm.account_number,
+    ussdCode: pm.ussd_code,
+    instructions: pm.instructions,
+    currency: pm.currency,
+  });
+
   router.get('/public/site', async (_req, res, next) => {
     try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      let primaryErr: any = null;
+      const captureErr = <T,>(label: string, fallback: T) => (err: any): T => {
+        console.error(`[GET /public/site] ${label} query failed:`, err?.message || err);
+        if (!primaryErr) primaryErr = err;
+        return fallback;
+      };
+
       const [siteConfig, pages, articles, plans, paymentMethods] = await Promise.all([
-        dbQueryOne<any>(`SELECT * FROM public_site_config WHERE id = 'default'`),
-        dbQueryAll<any>(`SELECT slug, title, meta_description, category, body_markdown, is_published, updated_at FROM public_pages WHERE is_published = 1 ORDER BY category ASC, slug ASC`),
-        dbQueryAll<any>(`SELECT id, slug, title, category, summary, content_body, author_name, read_minutes, cover_image_url, published_at, updated_at FROM public_articles WHERE is_published = 1 ORDER BY published_at DESC`),
-        dbQueryAll<any>(`SELECT * FROM saas_plans WHERE is_active = 1 ORDER BY sort_order ASC, monthly_price ASC`),
-        dbQueryAll<any>(`SELECT id, code, name, provider_type, account_name, account_number, ussd_code, instructions, currency, display_order FROM payment_methods WHERE is_enabled = 1 ORDER BY display_order ASC, name ASC`),
+        dbQueryOne<any>(`SELECT * FROM public_site_config WHERE id = 'default'`).catch(captureErr('public_site_config', null)),
+        dbQueryAll<any>(`SELECT slug, title, meta_description, category, body_markdown, is_published, updated_at FROM public_pages WHERE is_published = 1 ORDER BY category ASC, slug ASC`).catch(captureErr('public_pages', [])),
+        dbQueryAll<any>(`SELECT id, slug, title, category, summary, content_body, author_name, read_minutes, cover_image_url, published_at, updated_at FROM public_articles WHERE is_published = 1 ORDER BY published_at DESC`).catch(captureErr('public_articles', [])),
+        dbQueryAll<any>(`SELECT * FROM saas_plans WHERE COALESCE(is_active, 1) = 1 ORDER BY sort_order ASC, monthly_price ASC`).catch(captureErr('saas_plans', [])),
+        dbQueryAll<any>(`SELECT id, code, name, provider_type, account_name, account_number, ussd_code, instructions, currency, display_order FROM payment_methods WHERE is_enabled = 1 ORDER BY display_order ASC, name ASC`).catch(captureErr('payment_methods', [])),
       ]);
+
+      // If database itself is unreachable across all core tables, bubble the real error (e.g. 503 DATABASE_URL_REQUIRED)
+      if (!siteConfig && plans.length === 0 && pages.length === 0 && articles.length === 0 && primaryErr) {
+        return next(primaryErr);
+      }
 
       const [smtpCfg, domainCfg] = await Promise.all([
         resolveSmtpConfig().catch(() => null),
-        getResolvedDomainConfig().catch(() => null),
+        getResolvedDomainConfig(true).catch(() => null),
       ]);
       res.json({
         siteConfig: siteConfig
@@ -149,34 +240,27 @@ export function buildInfrastructureRouter(): Router {
           coverImageUrl: a.cover_image_url,
           publishedAt: a.published_at,
         })),
-        plans: plans.map((pl) => ({
-          id: pl.id,
-          code: pl.code,
-          name: pl.name,
-          tagline: pl.tagline,
-          targetAudience: pl.target_audience,
-          monthlyPrice: Number(pl.monthly_price),
-          quarterlyPrice: Number(pl.quarterly_price || Number(pl.monthly_price) * 3),
-          annualPrice: Number(pl.annual_price),
-          currency: pl.currency,
-          trialDays: Number(pl.trial_days ?? 14),
-          maxStudents: pl.max_students,
-          maxStaff: pl.max_staff,
-          storageLimitGb: pl.storage_limit_gb,
-          features: JSON.parse(pl.features_json || '[]'),
-          isFeatured: Boolean(pl.is_featured),
-        })),
-        paymentMethods: paymentMethods.map((pm) => ({
-          id: pm.id,
-          code: pm.code,
-          name: pm.name,
-          providerType: pm.provider_type,
-          accountName: pm.account_name,
-          accountNumber: pm.account_number,
-          ussdCode: pm.ussd_code,
-          instructions: pm.instructions,
-          currency: pm.currency,
-        })),
+        plans: plans.map(mapPublicPlan),
+        paymentMethods: paymentMethods.map(mapPublicPaymentMethod),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/public/plans', async (_req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      const [plans, paymentMethods] = await Promise.all([
+        dbQueryAll<any>(`SELECT * FROM saas_plans WHERE COALESCE(is_active, 1) = 1 ORDER BY sort_order ASC, monthly_price ASC`),
+        dbQueryAll<any>(`SELECT id, code, name, provider_type, account_name, account_number, ussd_code, instructions, currency, display_order FROM payment_methods WHERE is_enabled = 1 ORDER BY display_order ASC, name ASC`).catch((err) => {
+          console.error('[GET /public/plans] payment_methods query failed:', err?.message || err);
+          return [];
+        }),
+      ]);
+      res.json({
+        plans: plans.map(mapPublicPlan),
+        paymentMethods: paymentMethods.map(mapPublicPaymentMethod),
       });
     } catch (err) {
       next(err);
@@ -453,7 +537,7 @@ export function buildInfrastructureRouter(): Router {
       res.json({
         subscriptionState,
         subscriptions: subs,
-        plans: plans.map((p: any) => ({ ...p, features: JSON.parse(p.features_json || '[]') })),
+        plans: plans.map((p: any) => ({ ...p, features: safeParseFeatures(p.features_json) })),
         paymentMethods: methods,
       });
     } catch (err) {
@@ -561,7 +645,7 @@ export function buildInfrastructureRouter(): Router {
 
       const settings: Record<string, any> = {};
       for (const r of settingsRows) {
-        const parsed = JSON.parse(r.value_json || '{}');
+        const parsed = safeParseJsonObj(r.value_json, {});
         settings[r.key] = sanitizeInfraValue(r.key, parsed);
       }
 
@@ -598,7 +682,7 @@ export function buildInfrastructureRouter(): Router {
         settings,
         migrationRuns: migrationRuns.map((m) => ({
           ...m,
-          reconciliation: JSON.parse(m.reconciliation_json || '[]'),
+          reconciliation: safeParseJsonArr(m.reconciliation_json, []),
         })),
         cloudBackups,
         filesStats,
@@ -658,7 +742,7 @@ export function buildInfrastructureRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Supabase bucket initialization: created=${result.created.length}, existing=${result.existing.length}, errors=${result.errors.length}.`,
-      });
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
       res.json(result);
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Unable to provision Supabase buckets.' });
@@ -724,7 +808,7 @@ export function buildInfrastructureRouter(): Router {
         return res.status(400).json({ error: 'Unknown infrastructure settings key.' });
       }
       const existingRow = await dbQueryOne<any>(`SELECT value_json FROM infrastructure_settings WHERE key = ?`, [key]);
-      const existingVal = existingRow ? JSON.parse(existingRow.value_json || '{}') : {};
+      const existingVal = existingRow ? safeParseJsonObj<Record<string, any>>(existingRow.value_json, {}) : {};
       const payload = { ...(req.body || {}) };
 
       if (key === 'smtp') {
@@ -830,7 +914,7 @@ export function buildInfrastructureRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Updated platform infrastructure configuration section '${key}'.`,
-      });
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
 
       const resolvedOut =
         key === 'api'
@@ -962,7 +1046,7 @@ export function buildInfrastructureRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Added ${cleanEmail} to Platform Super Admin developer allowlist.`,
-      });
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
 
       res.status(201).json({
         superAdmin: await dbQueryOne(`SELECT * FROM platform_super_admins WHERE id = ?`, [id]),
@@ -1049,7 +1133,7 @@ export function buildInfrastructureRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Updated Platform Super Admin ${row.email} -> ${nextEmail} (status=${status ?? row.status}).`,
-      });
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
 
       res.json({ superAdmin: await dbQueryOne(`SELECT * FROM platform_super_admins WHERE id = ?`, [row.id]) });
     } catch (err) {
@@ -1108,7 +1192,7 @@ export function buildInfrastructureRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Removed ${row.email} from Platform Super Admin allowlist and revoked active sessions.`,
-      });
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
 
       res.json({ ok: true });
     } catch (err) {
@@ -1148,7 +1232,7 @@ export function buildInfrastructureRouter(): Router {
       const existingGovRow = await dbQueryOne<{ value_json: string }>(
         `SELECT value_json FROM infrastructure_settings WHERE key = 'institutional_governance'`
       );
-      const existingGov = existingGovRow ? JSON.parse(existingGovRow.value_json || '{}') : {};
+      const existingGov = existingGovRow ? safeParseJsonObj<Record<string, any>>(existingGovRow.value_json, {}) : {};
       const mergedTemplates = b.emailTemplates
         ? { ...(existingGov.emailTemplates || {}) }
         : undefined;
@@ -1168,7 +1252,7 @@ export function buildInfrastructureRouter(): Router {
           }
         }
       }
-      const nextGov = {
+      const nextGov: Record<string, any> = {
         ...existingGov,
         ...(b.isInitialized !== undefined ? { isInitialized: Boolean(b.isInitialized) } : {}),
         ...(b.portalAccessMode !== undefined ? { portalAccessMode: b.portalAccessMode } : {}),
@@ -1204,7 +1288,7 @@ export function buildInfrastructureRouter(): Router {
         const existingAuthRow = await dbQueryOne<{ value_json: string }>(
           `SELECT value_json FROM infrastructure_settings WHERE key = 'auth_policy'`
         );
-        const existingAuth = existingAuthRow ? JSON.parse(existingAuthRow.value_json || '{}') : {};
+        const existingAuth = existingAuthRow ? safeParseJsonObj<Record<string, any>>(existingAuthRow.value_json, {}) : {};
         const mergedAuth = { ...existingAuth, ...b.authPolicy };
         await dbExecute(
           `INSERT INTO infrastructure_settings (key, value_json, updated_by, updated_at)
@@ -1240,7 +1324,7 @@ export function buildInfrastructureRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Updated institutional governance / auth policy (isInitialized=${nextGov.isInitialized}).`,
-      });
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
 
       res.json({
         governance: await getInstitutionalGovernance(schoolId),
@@ -1260,7 +1344,7 @@ export function buildInfrastructureRouter(): Router {
       const existingGovRow = await dbQueryOne<{ value_json: string }>(
         `SELECT value_json FROM infrastructure_settings WHERE key = 'institutional_governance'`
       );
-      const existingGov = existingGovRow ? JSON.parse(existingGovRow.value_json || '{}') : {};
+      const existingGov = existingGovRow ? safeParseJsonObj<Record<string, any>>(existingGovRow.value_json, {}) : {};
       const nextGov = {
         ...existingGov,
         isInitialized: true,
@@ -1291,7 +1375,7 @@ export function buildInfrastructureRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Institution ${schoolId} formally initialized for institutional portal access.`,
-      });
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
 
       res.json({ ok: true, governance: await getInstitutionalGovernance(schoolId) });
     } catch (err) {
@@ -1355,7 +1439,7 @@ export function buildInfrastructureRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Added configurable payment method '${name}' (${cleanCode}).`,
-      });
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
 
       res.status(201).json({ paymentMethod: await dbQueryOne(`SELECT * FROM payment_methods WHERE id = ?`, [id]) });
     } catch (err) {
@@ -1398,7 +1482,7 @@ export function buildInfrastructureRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Updated payment method '${name ?? row.name}' (enabled=${isEnabled ?? row.is_enabled}).`,
-      });
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
 
       res.json({ paymentMethod: await dbQueryOne(`SELECT * FROM payment_methods WHERE id = ?`, [row.id]) });
     } catch (err) {
@@ -1425,9 +1509,10 @@ export function buildInfrastructureRouter(): Router {
   // ============================================================================
   router.get('/admin/saas/plans', async (_req, res, next) => {
     try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       const rows = await dbQueryAll<any>(`SELECT * FROM saas_plans ORDER BY sort_order ASC, monthly_price ASC`);
       res.json({
-        plans: rows.map((p) => ({ ...p, features: JSON.parse(p.features_json || '[]') })),
+        plans: rows.map((p) => ({ ...p, features: safeParseFeatures(p.features_json) })),
       });
     } catch (err) {
       next(err);
@@ -1436,25 +1521,40 @@ export function buildInfrastructureRouter(): Router {
 
   router.post('/admin/saas/plans', async (req, res, next) => {
     try {
-      const { code, name, tagline, targetAudience, monthlyPrice, quarterlyPrice, annualPrice, currency, trialDays, maxStudents, maxStaff, storageLimitGb, features, isFeatured } = req.body || {};
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      const { code, name, tagline, targetAudience, monthlyPrice, quarterlyPrice, annualPrice, currency, trialDays, maxStudents, maxStaff, storageLimitGb, features, isFeatured, isActive } = req.body || {};
       if (!code || !name) return res.status(400).json({ error: 'Plan code and name are required.' });
 
       const cleanCode = String(code).trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
       const id = `plan_${cleanCode}_${Date.now().toString(36)}`;
       const now = new Date().toISOString();
       const monthlyNum = Number(monthlyPrice) || 0;
+      const normalizedFeatures = safeParseFeatures(features);
       await dbExecute(
         `INSERT INTO saas_plans (id, code, name, tagline, target_audience, monthly_price, quarterly_price, annual_price, currency, trial_days, max_students, max_staff, storage_limit_gb, features_json, is_featured, is_active, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 10, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 10, ?, ?)`,
         [
-          id, cleanCode, name, tagline || '', targetAudience || 'All campuses',
+          id, cleanCode, String(name).trim(), tagline || '', targetAudience || 'All campuses',
           monthlyNum, Number(quarterlyPrice) || monthlyNum * 3, Number(annualPrice) || 0, currency || 'XAF',
           trialDays !== undefined ? Number(trialDays) : 14,
           Number(maxStudents) || 500, Number(maxStaff) || 60, Number(storageLimitGb) || 25,
-          JSON.stringify(Array.isArray(features) ? features : []), isFeatured ? 1 : 0, now, now,
+          JSON.stringify(normalizedFeatures), isFeatured ? 1 : 0, isActive === false ? 0 : 1, now, now,
         ]
       );
-      res.status(201).json({ plan: await dbQueryOne(`SELECT * FROM saas_plans WHERE id = ?`, [id]) });
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId || 'system',
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName || req.auth!.user.email,
+        actorRole: req.auth!.user.role,
+        action: 'saas.plan.create',
+        entityType: 'saas_plan',
+        entityId: id,
+        details: `Created SaaS plan '${String(name).trim()}' (${cleanCode})`,
+        newState: { code: cleanCode, name: String(name).trim(), isActive: isActive !== false },
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
+      const created = await dbQueryOne<any>(`SELECT * FROM saas_plans WHERE id = ?`, [id]);
+      res.status(201).json({ plan: created ? { ...created, features: safeParseFeatures(created.features_json) } : null });
     } catch (err) {
       next(err);
     }
@@ -1462,10 +1562,12 @@ export function buildInfrastructureRouter(): Router {
 
   router.patch('/admin/saas/plans/:id', async (req, res, next) => {
     try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       const row = await dbQueryOne<any>(`SELECT * FROM saas_plans WHERE id = ?`, [req.params.id]);
       if (!row) return res.status(404).json({ error: 'Plan not found.' });
       const b = req.body || {};
       const now = new Date().toISOString();
+      const featuresJson = b.features !== undefined ? JSON.stringify(safeParseFeatures(b.features)) : row.features_json;
       await dbExecute(
         `UPDATE saas_plans SET name = ?, tagline = ?, target_audience = ?, monthly_price = ?, quarterly_price = ?, annual_price = ?, currency = ?, trial_days = ?, max_students = ?, max_staff = ?, storage_limit_gb = ?, features_json = ?, is_featured = ?, is_active = ?, updated_at = ? WHERE id = ?`,
         [
@@ -1480,14 +1582,31 @@ export function buildInfrastructureRouter(): Router {
           b.maxStudents !== undefined ? Number(b.maxStudents) : row.max_students,
           b.maxStaff !== undefined ? Number(b.maxStaff) : row.max_staff,
           b.storageLimitGb !== undefined ? Number(b.storageLimitGb) : row.storage_limit_gb,
-          b.features ? JSON.stringify(b.features) : row.features_json,
+          featuresJson,
           b.isFeatured !== undefined ? (b.isFeatured ? 1 : 0) : row.is_featured,
           b.isActive !== undefined ? (b.isActive ? 1 : 0) : row.is_active,
           now,
           row.id,
         ]
       );
-      res.json({ plan: await dbQueryOne(`SELECT * FROM saas_plans WHERE id = ?`, [row.id]) });
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId || 'system',
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName || req.auth!.user.email,
+        actorRole: req.auth!.user.role,
+        action: 'saas.plan.update',
+        entityType: 'saas_plan',
+        entityId: row.id,
+        details: `Updated SaaS plan '${b.name ?? row.name}'`,
+        newState: {
+          name: b.name ?? row.name,
+          isActive: b.isActive !== undefined ? Boolean(b.isActive) : Boolean(row.is_active),
+          isFeatured: b.isFeatured !== undefined ? Boolean(b.isFeatured) : Boolean(row.is_featured),
+        },
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
+      const updated = await dbQueryOne<any>(`SELECT * FROM saas_plans WHERE id = ?`, [row.id]);
+      res.json({ plan: updated ? { ...updated, features: safeParseFeatures(updated.features_json) } : null });
     } catch (err) {
       next(err);
     }
@@ -1747,7 +1866,7 @@ export function buildInfrastructureRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `${targetStatus.toUpperCase()} SaaS subscription ${sub.id} for '${sub.school_name}' (${sub.plan_name}, ref=${sub.transaction_ref}).`,
-      });
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
 
       res.json({
         subscription: await dbQueryOne(`SELECT * FROM saas_subscriptions WHERE id = ?`, [sub.id]),
@@ -1815,6 +1934,7 @@ export function buildInfrastructureRouter(): Router {
 
   router.get('/admin/cms/site', async (_req, res, next) => {
     try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       const existing = await dbQueryOne<any>(`SELECT * FROM public_site_config WHERE id = 'default'`);
       res.json({ siteConfig: mapPublicSiteRow(existing) });
     } catch (err) {
@@ -1822,11 +1942,78 @@ export function buildInfrastructureRouter(): Router {
     }
   });
 
+  // Upload public CMS media (article covers, site banners, brand graphics) exclusively to Cloudinary / Supabase
+  router.post('/admin/cms/media/upload', async (req, res, next) => {
+    try {
+      const { originalName, mimeType, base64Content, entityType } = req.body || {};
+      if (!originalName || !mimeType || !base64Content) {
+        return res.status(400).json({ error: 'originalName, mimeType, and base64Content are required.' });
+      }
+      if (!String(mimeType).startsWith('image/')) {
+        return res.status(400).json({ error: 'Only image files (PNG, JPEG, WEBP) are allowed for public CMS media.' });
+      }
+      const stored = await storeFileUnified({
+        schoolId: req.auth!.schoolId,
+        originalName: String(originalName),
+        mimeType: String(mimeType),
+        base64Content: String(base64Content),
+        bucket: 'school-media',
+        entityType: String(entityType || 'cms_media'),
+        accessLevel: 'public',
+        ownerUserId: req.auth!.user.id,
+        maxBytes: 10 * 1024 * 1024,
+      });
+      if (!stored.publicUrl) {
+        return res.status(502).json({
+          error: 'Cloud media provider did not return a public HTTPS URL. Check Cloudinary or Supabase school-media bucket permissions.',
+          code: 'CLOUD_PUBLIC_URL_MISSING',
+        });
+      }
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId,
+        action: 'CMS_MEDIA_UPLOADED',
+        entityType: 'file',
+        entityId: stored.id,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Uploaded CMS media '${stored.originalFilename}' via live ${stored.storageProvider} (${stored.storageBucket}).`,
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
+      res.status(201).json({ file: stored, url: stored.publicUrl });
+    } catch (err: any) {
+      return res.status(err?.status || 400).json({
+        error: err?.message || 'CMS media upload failed.',
+        ...(err?.code ? { code: err.code } : {}),
+      });
+    }
+  });
+
   router.put('/admin/cms/site', async (req, res, next) => {
     try {
       const b = req.body || {};
-      const existing = await dbQueryOne<any>(`SELECT * FROM public_site_config WHERE id = 'default'`);
-      if (!existing) return res.status(404).json({ error: 'Public site config missing.' });
+      const existingRow = await dbQueryOne<any>(`SELECT * FROM public_site_config WHERE id = 'default'`);
+      const existing = existingRow || {
+        brand_name: 'KRR Global',
+        tagline: 'Unified Multi-School Management Platform',
+        domain: 'https://krrglobal.online',
+        website_url: 'https://krrglobal.online',
+        support_email: '',
+        support_phone: '',
+        headquarters_address: '',
+        seo_title: 'KRR Global — School Management Platform',
+        seo_description: 'Unified multi-school academic, finance, attendance, and institutional governance platform.',
+        seo_keywords: '',
+        adsense_enabled: 0,
+        adsense_publisher_id: '',
+        ads_txt_content: '',
+        hero_title: 'Transform Every Campus with KRR Global',
+        hero_subtitle: 'One connected platform for academics, bursary, attendance, and governance.',
+        hero_cta_label: 'Onboard a School',
+        footer_text: '',
+        login_footer_text: '',
+        footer_links_json: '[]',
+      };
 
       const emailToSave = b.supportEmail !== undefined ? String(b.supportEmail).trim() : existing.support_email;
       if (emailToSave && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailToSave)) {
@@ -1864,11 +2051,11 @@ export function buildInfrastructureRouter(): Router {
 
       let domainVal = existing.domain;
       if (b.domain !== undefined && String(b.domain).trim()) {
-        const norm = normalizeOriginUrl(String(b.domain));
-        if (!norm) {
+        const normDomain = normalizeOriginUrl(String(b.domain));
+        if (!normDomain) {
           return res.status(400).json({ error: 'Canonical Public Domain must be a valid URL (e.g. https://krrglobal.online).' });
         }
-        domainVal = norm;
+        domainVal = normDomain;
       }
       let websiteUrlVal = existing.website_url || '';
       if (b.websiteUrl !== undefined) {
@@ -1896,13 +2083,21 @@ export function buildInfrastructureRouter(): Router {
 
       const now = new Date().toISOString();
       await dbExecute(
-        `UPDATE public_site_config SET
-          brand_name = ?, tagline = ?, domain = ?, website_url = ?, support_email = ?, support_phone = ?,
-          headquarters_address = ?, seo_title = ?, seo_description = ?, seo_keywords = ?,
-          adsense_enabled = ?, adsense_publisher_id = ?, ads_txt_content = ?,
-          hero_title = ?, hero_subtitle = ?, hero_cta_label = ?,
-          footer_text = ?, login_footer_text = ?, footer_links_json = ?, updated_at = ?
-         WHERE id = 'default'`,
+        `INSERT INTO public_site_config (
+          id, brand_name, tagline, domain, website_url, support_email, support_phone,
+          headquarters_address, seo_title, seo_description, seo_keywords,
+          adsense_enabled, adsense_publisher_id, ads_txt_content,
+          hero_title, hero_subtitle, hero_cta_label,
+          footer_text, login_footer_text, footer_links_json, updated_at
+        ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET
+          brand_name = excluded.brand_name, tagline = excluded.tagline, domain = excluded.domain, website_url = excluded.website_url,
+          support_email = excluded.support_email, support_phone = excluded.support_phone, headquarters_address = excluded.headquarters_address,
+          seo_title = excluded.seo_title, seo_description = excluded.seo_description, seo_keywords = excluded.seo_keywords,
+          adsense_enabled = excluded.adsense_enabled, adsense_publisher_id = excluded.adsense_publisher_id, ads_txt_content = excluded.ads_txt_content,
+          hero_title = excluded.hero_title, hero_subtitle = excluded.hero_subtitle, hero_cta_label = excluded.hero_cta_label,
+          footer_text = excluded.footer_text, login_footer_text = excluded.login_footer_text, footer_links_json = excluded.footer_links_json,
+          updated_at = excluded.updated_at`,
         [
           b.brandName !== undefined ? String(b.brandName).trim() : existing.brand_name,
           b.tagline !== undefined ? String(b.tagline).trim() : existing.tagline,
@@ -1937,7 +2132,7 @@ export function buildInfrastructureRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Updated KRR Global public site SEO/AdSense/Contact configuration (adsenseEnabled=${nextEnabled}, publisher=${norm.caPub || 'none'}).`,
-      });
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
 
       if (domainVal) {
         await syncPrimaryDomainAcrossSettings(domainVal, req.auth!.user.email);
@@ -1946,6 +2141,7 @@ export function buildInfrastructureRouter(): Router {
       }
 
       const updated = await dbQueryOne<any>(`SELECT * FROM public_site_config WHERE id = 'default'`);
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.json({ ok: true, siteConfig: mapPublicSiteRow(updated) });
     } catch (err) {
       next(err);
@@ -1954,6 +2150,7 @@ export function buildInfrastructureRouter(): Router {
 
   router.get('/admin/cms/pages', async (_req, res, next) => {
     try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.json({ pages: await dbQueryAll(`SELECT * FROM public_pages ORDER BY category ASC, slug ASC`) });
     } catch (err) {
       next(err);
@@ -1966,6 +2163,7 @@ export function buildInfrastructureRouter(): Router {
       const { title, metaDescription, category, bodyMarkdown, isPublished } = req.body || {};
       if (!title || !bodyMarkdown) return res.status(400).json({ error: 'Title and body content are required.' });
       const now = new Date().toISOString();
+      const publishedFlag = isPublished !== false ? 1 : 0;
 
       await dbExecute(
         `INSERT INTO public_pages (slug, title, meta_description, category, body_markdown, is_published, updated_by, updated_at)
@@ -1975,11 +2173,24 @@ export function buildInfrastructureRouter(): Router {
            body_markdown = excluded.body_markdown, is_published = excluded.is_published,
            updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
         [
-          slug, title, metaDescription || title, category || 'editorial',
-          bodyMarkdown, isPublished !== false ? 1 : 0, req.auth!.user.email, now,
+          slug, String(title).trim(), String(metaDescription || title).trim(), String(category || 'editorial').trim(),
+          String(bodyMarkdown), publishedFlag, req.auth!.user.email, now,
         ]
       );
 
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId,
+        action: publishedFlag ? 'CMS_PAGE_PUBLISHED' : 'CMS_PAGE_SAVED_DRAFT',
+        entityType: 'public_page',
+        entityId: slug,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Saved public page '/${slug}' (published=${Boolean(publishedFlag)}).`,
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
+
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.json({ page: await dbQueryOne(`SELECT * FROM public_pages WHERE slug = ?`, [slug]) });
     } catch (err) {
       next(err);
@@ -1988,6 +2199,7 @@ export function buildInfrastructureRouter(): Router {
 
   router.get('/admin/cms/articles', async (_req, res, next) => {
     try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.json({ articles: await dbQueryAll(`SELECT * FROM public_articles ORDER BY published_at DESC`) });
     } catch (err) {
       next(err);
@@ -1996,7 +2208,7 @@ export function buildInfrastructureRouter(): Router {
 
   router.post('/admin/cms/articles', async (req, res, next) => {
     try {
-      const { slug, title, category, summary, contentBody, authorName, readMinutes, coverImageUrl } = req.body || {};
+      const { slug, title, category, summary, contentBody, authorName, readMinutes, coverImageUrl, isPublished } = req.body || {};
       if (!title || !summary || !contentBody) {
         return res.status(400).json({ error: 'Title, summary, and article content are required.' });
       }
@@ -2007,16 +2219,32 @@ export function buildInfrastructureRouter(): Router {
         .slice(0, 80);
       const id = `art_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
       const now = new Date().toISOString();
+      const publishedFlag = isPublished !== false ? 1 : 0;
 
       await dbExecute(
         `INSERT INTO public_articles (id, slug, title, category, summary, content_body, author_name, read_minutes, cover_image_url, is_published, published_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
-          id, cleanSlug, title, category || 'Education Governance', summary, contentBody,
-          authorName || req.auth!.user.displayName, Number(readMinutes) || 5,
-          coverImageUrl || '/assets/images/krr_classroom_analytics_1797348961372.jpg', now, now,
+          id, cleanSlug, String(title).trim(), String(category || 'Education Governance').trim(), String(summary).trim(), String(contentBody),
+          String(authorName || req.auth!.user.displayName).trim(), Number(readMinutes) || 5,
+          coverImageUrl ? String(coverImageUrl).trim() : '/assets/images/krr_classroom_analytics_1797348961372.jpg',
+          publishedFlag, now, now,
         ]
       );
+
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId,
+        action: publishedFlag ? 'CMS_ARTICLE_PUBLISHED' : 'CMS_ARTICLE_SAVED_DRAFT',
+        entityType: 'public_article',
+        entityId: id,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Created article '${cleanSlug}' (published=${Boolean(publishedFlag)}).`,
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
+
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.status(201).json({ article: await dbQueryOne(`SELECT * FROM public_articles WHERE id = ?`, [id]) });
     } catch (err) {
       next(err);
@@ -2028,21 +2256,49 @@ export function buildInfrastructureRouter(): Router {
       const row = await dbQueryOne<any>(`SELECT * FROM public_articles WHERE id = ?`, [req.params.id]);
       if (!row) return res.status(404).json({ error: 'Article not found.' });
       const b = req.body || {};
+      const nextPublished = b.isPublished !== undefined ? (b.isPublished ? 1 : 0) : Number(row.is_published);
+      const now = new Date().toISOString();
+      const nextPublishedAt =
+        nextPublished === 1 && (Number(row.is_published) === 0 || b.republish === true) ? now : row.published_at;
+      const nextSlug = b.slug
+        ? String(b.slug)
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '')
+            .slice(0, 80)
+        : row.slug;
+
       await dbExecute(
-        `UPDATE public_articles SET title = ?, category = ?, summary = ?, content_body = ?, author_name = ?, read_minutes = ?, cover_image_url = ?, is_published = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE public_articles SET slug = ?, title = ?, category = ?, summary = ?, content_body = ?, author_name = ?, read_minutes = ?, cover_image_url = ?, is_published = ?, published_at = ?, updated_at = ? WHERE id = ?`,
         [
-          b.title ?? row.title,
-          b.category ?? row.category,
-          b.summary ?? row.summary,
-          b.contentBody ?? row.content_body,
-          b.authorName ?? row.author_name,
+          nextSlug || row.slug,
+          b.title !== undefined ? String(b.title).trim() : row.title,
+          b.category !== undefined ? String(b.category).trim() : row.category,
+          b.summary !== undefined ? String(b.summary).trim() : row.summary,
+          b.contentBody !== undefined ? String(b.contentBody) : row.content_body,
+          b.authorName !== undefined ? String(b.authorName).trim() : row.author_name,
           b.readMinutes !== undefined ? Number(b.readMinutes) : row.read_minutes,
-          b.coverImageUrl ?? row.cover_image_url,
-          b.isPublished !== undefined ? (b.isPublished ? 1 : 0) : row.is_published,
-          new Date().toISOString(),
+          b.coverImageUrl !== undefined ? String(b.coverImageUrl).trim() : row.cover_image_url,
+          nextPublished,
+          nextPublishedAt,
+          now,
           row.id,
         ]
       );
+
+      await writeAuditLog({
+        schoolId: req.auth!.schoolId,
+        action: nextPublished === 1 ? 'CMS_ARTICLE_REPUBLISHED' : 'CMS_ARTICLE_UNPUBLISHED',
+        entityType: 'public_article',
+        entityId: row.id,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Updated article '${nextSlug || row.slug}' (published=${Boolean(nextPublished)}, republish=${Boolean(b.republish)}).`,
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
+
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.json({ article: await dbQueryOne(`SELECT * FROM public_articles WHERE id = ?`, [row.id]) });
     } catch (err) {
       next(err);
@@ -2051,7 +2307,22 @@ export function buildInfrastructureRouter(): Router {
 
   router.delete('/admin/cms/articles/:id', async (req, res, next) => {
     try {
+      const existing = await dbQueryOne<any>(`SELECT id, slug, title FROM public_articles WHERE id = ?`, [req.params.id]);
       await dbExecute(`DELETE FROM public_articles WHERE id = ?`, [req.params.id]);
+      if (existing) {
+        await writeAuditLog({
+          schoolId: req.auth!.schoolId,
+          action: 'CMS_ARTICLE_DELETED',
+          entityType: 'public_article',
+          entityId: existing.id,
+          actorUserId: req.auth!.user.id,
+          actorEmail: req.auth!.user.email,
+          actorName: req.auth!.user.displayName,
+          actorRole: req.auth!.user.role,
+          details: `Deleted public article '${existing.slug}' (${existing.title}).`,
+        }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
+      }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.json({ ok: true });
     } catch (err) {
       next(err);
@@ -2187,7 +2458,7 @@ export function buildInfrastructureRouter(): Router {
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
         details: `Updated currency (${b.defaultCurrency ?? row.default_currency}, multi=${b.multiCurrencyEnabled ?? row.multi_currency_enabled}) and language (${b.defaultLanguage ?? row.default_language}, rcMode=${b.reportCardLanguageMode ?? row.report_card_language_mode}) policy.`,
-      });
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
       res.json({ school: await dbQueryOne(`SELECT * FROM schools WHERE id = ?`, [row.id]) });
     } catch (err) {
       next(err);

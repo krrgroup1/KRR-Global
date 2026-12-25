@@ -54,8 +54,9 @@ async function ensureNeonReady(): Promise<void> {
           seedDone = true;
         })
         .catch((err) => {
+          console.error('[SEED BACKFILL WARN] Continuing with live Neon DB:', err?.message || err);
+          seedDone = true;
           seedPromise = null;
-          throw err;
         });
     }
     await seedPromise;
@@ -113,13 +114,17 @@ export async function createApp(): Promise<express.Express> {
 
   // Live SEO & AdSense Compliance Endpoints (Root)
   app.get('/robots.txt', async (_req, res) => {
-    const domain = await getPrimaryDomain().catch(() => 'https://krrglobal.online');
-    res.type('text/plain').send(
-      `User-agent: *\nAllow: /\nDisallow: /api/v1/\nDisallow: /api/\nSitemap: ${domain}/sitemap.xml\n`
-    );
+    const domain = await getResolvedDomainConfig(true)
+      .then((c) => c.primaryDomain)
+      .catch(() => 'https://krrglobal.online');
+    res
+      .type('text/plain')
+      .set('Cache-Control', 'no-cache, no-store, must-revalidate')
+      .send(`User-agent: *\nAllow: /\nDisallow: /api/v1/\nDisallow: /api/\nSitemap: ${domain}/sitemap.xml\n`);
   });
 
   app.get('/ads.txt', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     const site = await dbQueryOne<{ adsense_enabled: number; adsense_publisher_id: string; ads_txt_content: string }>(
       `SELECT adsense_enabled, adsense_publisher_id, ads_txt_content FROM public_site_config WHERE id = 'default'`
     ).catch(() => null);
@@ -134,13 +139,15 @@ export async function createApp(): Promise<express.Express> {
     }
     return res
       .type('text/plain')
-      .set('Cache-Control', 'no-cache, no-store, must-revalidate')
       .send('google.com, pub-7227721489757915, DIRECT, f08c47fec0942fa0\n');
   });
 
   app.get('/sitemap.xml', async (_req, res) => {
     try {
-      const base = await getPrimaryDomain().catch(() => 'https://krrglobal.online');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      const base = await getResolvedDomainConfig(true)
+        .then((c) => c.primaryDomain)
+        .catch(() => 'https://krrglobal.online');
       const pages = await dbQueryAll<{ slug: string; updated_at: string }>(
         `SELECT slug, updated_at FROM public_pages WHERE is_published = 1`
       );
@@ -237,6 +244,13 @@ export async function createApp(): Promise<express.Express> {
   apiRouter.get('/health', healthHandler);
   apiRouter.get('/healthz', healthHandler);
 
+  // Prevent CDN/browser caching on all API endpoints so live Super Admin edits reflect immediately
+  apiRouter.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    next();
+  });
+
   // Ensure Neon PostgreSQL is connected & seeded (auto-retries transient serverless cold starts)
   apiRouter.use(async (req, res, next) => {
     if (req.path === '/health' || req.path === '/healthz') return next();
@@ -302,14 +316,31 @@ export async function createApp(): Promise<express.Express> {
     app.use(
       express.static(distDir, {
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (
+            normalized.endsWith('/index.html') ||
+            normalized.endsWith('/sw.js') ||
+            normalized.endsWith('/registerSW.js') ||
+            normalized.endsWith('/version.json') ||
+            normalized.endsWith('/manifest.webmanifest')
+          ) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            if (normalized.endsWith('/sw.js')) {
+              res.setHeader('Service-Worker-Allowed', '/');
+            }
+          } else if (
+            normalized.includes('/assets/') &&
+            !normalized.includes('/assets/images/')
+          ) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
       })
     );
     app.get('*', (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

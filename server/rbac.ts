@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { dbQueryAll, dbQueryOne, dbExecute } from './db.ts';
 import { writeAuditLog } from './security.ts';
 
@@ -115,7 +116,13 @@ export async function resolveUserPermissions(
 
     for (const p of perms) {
       if (!matrix[p.module_key]) matrix[p.module_key] = new Set();
-      const acts: string[] = JSON.parse(p.actions_json || '[]');
+      let acts: string[] = [];
+      try {
+        const parsed = typeof p.actions_json === 'string' ? JSON.parse(p.actions_json || '[]') : p.actions_json;
+        acts = Array.isArray(parsed) ? parsed : [];
+      } catch {
+        acts = [];
+      }
       for (const a of acts) matrix[p.module_key].add(a);
     }
   }
@@ -215,36 +222,40 @@ async function notifySuperAdminUnmappedDutyPost(
   dutyPostName: string,
   user: { id: string; email: string; displayName: string; role: string }
 ) {
-  const existing = await dbQueryOne<{ id: string }>(
-    `SELECT id FROM notifications WHERE school_id = ? AND target_role = 'super_admin' AND category = 'duty_post_fallback' AND title LIKE ? AND is_read = 0`,
-    [schoolId, `%${dutyPostCode}%`]
-  );
-
-  if (!existing) {
-    await dbExecute(
-      `INSERT INTO notifications (id, school_id, target_user_id, target_role, title, message, category, is_read, created_at)
-       VALUES (?, ?, NULL, 'super_admin', ?, ?, 'duty_post_fallback', 0, ?)`,
-      [
-        `ntf_${Date.now()}`,
-        schoolId,
-        `Unconfigured Duty Post Portal: ${dutyPostName} (${dutyPostCode})`,
-        `User ${user.displayName} (${user.email}) logged in under duty post '${dutyPostCode}' which lacks a dedicated portal mapping and was routed to the authorized fallback workspace.`,
-        new Date().toISOString(),
-      ]
+  try {
+    const existing = await dbQueryOne<{ id: string }>(
+      `SELECT id FROM notifications WHERE school_id = ? AND target_role = 'super_admin' AND category = 'duty_post_fallback' AND title LIKE ? AND is_read = 0`,
+      [schoolId, `%${dutyPostCode}%`]
     );
-  }
 
-  await writeAuditLog({
-    schoolId,
-    action: 'DUTY_POST_FALLBACK_ROUTED',
-    entityType: 'duty_post',
-    entityId: dutyPostCode,
-    actorUserId: user.id,
-    actorEmail: user.email,
-    actorName: user.displayName,
-    actorRole: user.role,
-    details: `Duty post '${dutyPostCode}' routed via fallback template and Super Admin notified.`,
-  });
+    if (!existing) {
+      await dbExecute(
+        `INSERT INTO notifications (id, school_id, target_user_id, target_role, title, message, category, is_read, created_at)
+         VALUES (?, ?, NULL, 'super_admin', ?, ?, 'duty_post_fallback', 0, ?)`,
+        [
+          `ntf_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          schoolId,
+          `Unconfigured Duty Post Portal: ${dutyPostName} (${dutyPostCode})`,
+          `User ${user.displayName} (${user.email}) logged in under duty post '${dutyPostCode}' which lacks a dedicated portal mapping and was routed to the authorized fallback workspace.`,
+          new Date().toISOString(),
+        ]
+      );
+    }
+
+    await writeAuditLog({
+      schoolId,
+      action: 'DUTY_POST_FALLBACK_ROUTED',
+      entityType: 'duty_post',
+      entityId: dutyPostCode,
+      actorUserId: user.id,
+      actorEmail: user.email,
+      actorName: user.displayName,
+      actorRole: user.role,
+      details: `Duty post '${dutyPostCode}' routed via fallback template and Super Admin notified.`,
+    });
+  } catch (err: any) {
+    console.warn('[RBAC] Non-fatal unmapped duty post notification error:', err?.message || err);
+  }
 }
 
 export async function isModuleEnabledForSchool(schoolId: string, moduleId: string): Promise<boolean> {
@@ -261,6 +272,10 @@ export async function isModuleEnabledForSchool(schoolId: string, moduleId: strin
   );
 
   if (!row) return true;
-  const mods = JSON.parse(row.modules_json || '{}');
-  return mods[moduleId] !== false;
+  try {
+    const mods = typeof row.modules_json === 'string' ? JSON.parse(row.modules_json || '{}') : row.modules_json || {};
+    return mods?.[moduleId] !== false;
+  } catch {
+    return true;
+  }
 }

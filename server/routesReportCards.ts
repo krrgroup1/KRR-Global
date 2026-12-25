@@ -1074,7 +1074,13 @@ export function buildReportCardsRouter(): Router {
         maxBytes: 5 * 1024 * 1024,
       });
 
-      const resolvedUrl = stored.publicUrl || (String(base64Content).startsWith('data:') ? String(base64Content) : `data:${mimeType};base64,${base64Content}`);
+      if (!stored.publicUrl) {
+        return res.status(502).json({
+          error: 'Cloud media provider did not return a public URL for the uploaded asset. Check Cloudinary or Supabase school-media bucket configuration.',
+          code: 'CLOUD_PUBLIC_URL_MISSING',
+        });
+      }
+      const resolvedUrl = stored.publicUrl;
       const now = new Date().toISOString();
 
       await dbExecute(

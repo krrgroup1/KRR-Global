@@ -25,7 +25,7 @@ export interface ResolvedDomainSnapshot extends LiveDomainConfig {
 }
 
 const DEFAULT_PRIMARY_DOMAIN = 'https://krrglobal.online';
-const CACHE_TTL_MS = 10_000;
+const CACHE_TTL_MS = 0;
 
 let cachedSnapshot: { data: ResolvedDomainSnapshot; expiresAt: number } | null = null;
 

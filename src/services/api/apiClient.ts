@@ -93,19 +93,23 @@ export function setConfiguredSiteDomain(domain?: string | null, explicitApiBase?
     configuredApiBaseUrl = `${configuredPrimaryDomain}${relPath}`;
   }
 
-  // Activate the Super Admin-configured API base for live deployed hosts and same-origin matches.
-  // Inside local dev / AI Studio preview, keep same-origin /api unless explicitly running on the configured host
-  // so admins never accidentally lock themselves out while editing domains.
+  // Activate the Super Admin-configured API base when running on the configured custom domain
+  // or static GitHub Pages. On Vercel, Netlify, and local/preview hosts, keep same-origin /api
+  // so each deployment reliably hits its own serverless function or rewrite proxy.
   if (typeof window !== 'undefined' && configuredApiBaseUrl) {
     const currentOrigin = window.location.origin.toLowerCase();
     const currentHost = window.location.hostname.toLowerCase();
     const isStaticGithubPages = currentHost.endsWith('.github.io');
+    const isVercelHost = currentHost.endsWith('.vercel.app');
+    const isNetlifyHost = currentHost.endsWith('.netlify.app');
     const matchesConfiguredDomain = Boolean(configuredPrimaryDomain) && currentOrigin === configuredPrimaryDomain;
 
-    if (matchesConfiguredDomain || isStaticGithubPages || (!isLocalOrPreviewHost() && /^https?:\/\//i.test(configuredApiBaseUrl))) {
+    if (matchesConfiguredDomain || isStaticGithubPages) {
       runtimeApiBase = configuredApiBaseUrl;
-    } else if (!isLocalOrPreviewHost()) {
+    } else if (isVercelHost || isNetlifyHost || isLocalOrPreviewHost()) {
       runtimeApiBase = DEFAULT_API_BASE;
+    } else if (/^https?:\/\//i.test(configuredApiBaseUrl)) {
+      runtimeApiBase = configuredApiBaseUrl;
     } else {
       runtimeApiBase = DEFAULT_API_BASE;
     }
@@ -133,7 +137,7 @@ export async function bootstrapConfiguredSiteDomain(): Promise<void> {
   if (domainBootstrapped || typeof window === 'undefined') return;
   domainBootstrapped = true;
   try {
-    const res = await fetch(`${DEFAULT_API_BASE}/public/site`, { method: 'GET' });
+    const res = await fetch(`${DEFAULT_API_BASE}/public/site`, { method: 'GET', cache: 'no-store' });
     if (!res.ok) return;
     const ct = res.headers.get('content-type') || '';
     if (!ct.includes('application/json')) return;
@@ -249,16 +253,34 @@ async function request<T = any>(path: string, options: RequestInit = {}): Promis
     headers.Authorization = `Bearer ${memoryAuthToken}`;
   }
 
+  const activeBase = getApiBaseUrl();
+  const method = String(options.method || 'GET').toUpperCase();
+  const isPublicGet = method === 'GET' && path.startsWith('/public/');
   let res: Response;
   try {
-    res = await fetch(`${getApiBaseUrl()}${path}`, {
+    res = await fetch(`${activeBase}${path}`, {
+      cache: 'no-store',
       ...options,
       headers,
     });
+    const ct = res.headers.get('content-type') || '';
+    // If a cross-origin GET /public/* fails (404/5xx or non-JSON HTML error page), retry against same-origin /api
+    if (
+      isPublicGet &&
+      activeBase !== DEFAULT_API_BASE &&
+      ((!res.ok && (res.status === 404 || res.status >= 500)) || !ct.includes('application/json'))
+    ) {
+      res = await fetch(`${DEFAULT_API_BASE}${path}`, {
+        cache: 'no-store',
+        ...options,
+        headers,
+      });
+    }
   } catch (err) {
     // Safety fallback if a newly saved cross-origin domain is not reachable yet
-    if (getApiBaseUrl() !== DEFAULT_API_BASE) {
+    if (activeBase !== DEFAULT_API_BASE) {
       res = await fetch(`${DEFAULT_API_BASE}${path}`, {
+        cache: 'no-store',
         ...options,
         headers,
       });
@@ -274,7 +296,21 @@ async function request<T = any>(path: string, options: RequestInit = {}): Promis
     if (res.status === 401 && onUnauthorizedHandler && !path.startsWith('/auth/login')) {
       onUnauthorizedHandler();
     }
-    const errMsg = typeof data === 'object' && data?.error ? data.error : `Request failed (${res.status})`;
+    let errMsg = `Request failed (${res.status})`;
+    if (typeof data === 'object' && data?.error) {
+      errMsg = String(data.error);
+    } else if (typeof data === 'string' && data.trim()) {
+      const stripped = data
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (stripped) {
+        const snippet = stripped.length > 180 ? `${stripped.slice(0, 177)}...` : stripped;
+        errMsg = `Server error (${res.status}): ${snippet}`;
+      }
+    }
     const errCode = typeof data === 'object' ? data?.code : undefined;
     if (res.status === 402 && errCode === 'SUBSCRIPTION_EXPIRED' && onSubscriptionBlockedHandler) {
       onSubscriptionBlockedHandler(data);

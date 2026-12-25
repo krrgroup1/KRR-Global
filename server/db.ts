@@ -45,8 +45,22 @@ export function isPostgresUrl(url?: string): boolean {
   return trimmed.startsWith('postgres://') || trimmed.startsWith('postgresql://');
 }
 
+export function resolveDatabaseUrl(): string {
+  const candidates = [
+    process.env.DATABASE_URL,
+    process.env.POSTGRES_URL,
+    process.env.NEON_DATABASE_URL,
+    process.env.POSTGRES_PRISMA_URL,
+  ];
+  for (const raw of candidates) {
+    const trimmed = String(raw || '').trim();
+    if (isPostgresUrl(trimmed)) return trimmed;
+  }
+  return '';
+}
+
 export function isDatabaseConfigured(): boolean {
-  return isPostgresUrl(process.env.DATABASE_URL?.trim());
+  return Boolean(resolveDatabaseUrl());
 }
 
 /**
@@ -124,7 +138,7 @@ export async function initializeDatabase(): Promise<void> {
   if (dbInitialized && pgPool) return;
   if (initPromise) return initPromise;
   initPromise = (async () => {
-    const dbUrl = process.env.DATABASE_URL?.trim() || '';
+    const dbUrl = resolveDatabaseUrl();
     if (!isPostgresUrl(dbUrl)) {
       const msg =
         'DATABASE_URL must be configured as a Neon PostgreSQL connection string (postgresql://...).';
@@ -240,7 +254,7 @@ export async function testNeonConnection(customConnectionString?: string): Promi
   hostMasked: string;
   error?: string;
 }> {
-  const targetUrl = (customConnectionString || process.env.DATABASE_URL || '').trim();
+  const targetUrl = (customConnectionString || resolveDatabaseUrl() || '').trim();
   if (!isPostgresUrl(targetUrl)) {
     return {
       connected: false,
@@ -295,7 +309,7 @@ export async function getDatabaseDiagnostics(): Promise<{
   poolStats: { totalCount: number; idleCount: number; waitingCount: number } | null;
   lastError: string | null;
 }> {
-  const dbUrl = process.env.DATABASE_URL?.trim() || '';
+  const dbUrl = resolveDatabaseUrl();
   const neonConfigured = isPostgresUrl(dbUrl);
   let neonConnected = false;
   let postgresVersion: string | null = null;
@@ -1345,7 +1359,7 @@ export async function initializeSchemaOnExecutor(
       file_name TEXT NOT NULL,
       mime_type TEXT NOT NULL,
       file_size INTEGER NOT NULL DEFAULT 0,
-      storage_provider TEXT DEFAULT 'local_confined',
+      storage_provider TEXT DEFAULT 'supabase',
       storage_path TEXT,
       approval_status TEXT NOT NULL DEFAULT 'approved',
       uploaded_by TEXT NOT NULL,

@@ -227,6 +227,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
     storageLimitGb: '25',
     featuresCsv: 'Neon Cloud DB, Role-Based Access, Academic Structure Engine',
     isFeatured: false,
+    isActive: true,
   });
   const [editingPlan, setEditingPlan] = useState<any>(null);
   const [saasReceiptPreview, setSaasReceiptPreview] = useState<any>(null);
@@ -254,7 +255,26 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
   // CMS Forms
   const [selectedPageSlug, setSelectedPageSlug] = useState<string>('about');
   const [pageForm, setPageForm] = useState({ title: '', metaDescription: '', category: 'editorial', bodyMarkdown: '', isPublished: true });
-  const [newArticle, setNewArticle] = useState({ title: '', category: 'School Governance', summary: '', contentBody: '', readMinutes: '5' });
+  const [editingArticleId, setEditingArticleId] = useState<string | null>(null);
+  const [articleUploadingCover, setArticleUploadingCover] = useState(false);
+  const [newArticle, setNewArticle] = useState({
+    title: '',
+    category: 'School Governance',
+    summary: '',
+    contentBody: '',
+    readMinutes: '5',
+    coverImageUrl: '',
+    isPublished: true,
+  });
+
+  const notifyPublicSiteUpdated = () => {
+    try {
+      window.dispatchEvent(new CustomEvent('krr-public-site-updated'));
+      window.localStorage.setItem('krr_cms_updated_at', String(Date.now()));
+    } catch {
+      // ignore storage errors in restricted contexts
+    }
+  };
 
   useEffect(() => {
     setTab(initialTab);
@@ -509,7 +529,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
       URL.revokeObjectURL(url);
       setBanner({
         type: 'ok',
-        text: `Backup ${data.backupRecord?.id || ''} exported (provider: ${data.backupRecord?.storageProvider || 'local'}).`,
+        text: `Backup ${data.backupRecord?.id || ''} stored in live ${String(data.backupRecord?.storageProvider || 'supabase').toUpperCase()} cloud bucket (system-backups).`,
       });
       await loadAll();
     } catch (err: any) {
@@ -636,6 +656,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
     setBanner(null);
     try {
       await apiClient.put(`/infrastructure/settings/${key}`, payload);
+      if (key === 'api') notifyPublicSiteUpdated();
       setBanner({ type: 'ok', text: msg });
       await loadAll();
     } catch (err: any) {
@@ -832,6 +853,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
     try {
       await apiClient.patch(`/admin/payment-methods/${pm.id}`, { isEnabled: !pm.is_enabled });
       setBanner({ type: 'ok', text: `${pm.name} ${!pm.is_enabled ? 'enabled' : 'disabled'}.` });
+      notifyPublicSiteUpdated();
       await loadAll();
     } catch (err: any) {
       setBanner({ type: 'err', text: err.message });
@@ -842,6 +864,22 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
     try {
       await apiClient.delete(`/admin/payment-methods/${pm.id}`);
       setBanner({ type: 'ok', text: `Deleted custom payment method '${pm.name}'.` });
+      notifyPublicSiteUpdated();
+      await loadAll();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err.message });
+    }
+  };
+
+  const handleTogglePlanActive = async (pl: any) => {
+    try {
+      const nextActive = !Boolean(pl.is_active);
+      await apiClient.patch(`/admin/saas/plans/${pl.id}`, { isActive: nextActive });
+      setBanner({
+        type: 'ok',
+        text: `${pl.name} is now ${nextActive ? 'LIVE on the public website' : 'hidden from the public website'}.`,
+      });
+      notifyPublicSiteUpdated();
       await loadAll();
     } catch (err: any) {
       setBanner({ type: 'err', text: err.message });
@@ -871,7 +909,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
           isActive: Boolean(editingPlan.is_active),
         });
         setEditingPlan(null);
-        setBanner({ type: 'ok', text: 'SaaS subscription plan updated.' });
+        setBanner({ type: 'ok', text: 'SaaS subscription plan updated and synced to the live website.' });
       } else {
         await apiClient.post('/admin/saas/plans', {
           code: newPlan.code,
@@ -888,6 +926,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
           storageLimitGb: Number(newPlan.storageLimitGb),
           features: newPlan.featuresCsv.split(',').map((s) => s.trim()).filter(Boolean),
           isFeatured: newPlan.isFeatured,
+          isActive: newPlan.isActive,
         });
         setNewPlan({
           code: '',
@@ -904,9 +943,11 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
           storageLimitGb: '25',
           featuresCsv: 'Neon Cloud DB, Role-Based Access, Academic Structure Engine',
           isFeatured: false,
+          isActive: true,
         });
-        setBanner({ type: 'ok', text: 'New SaaS subscription plan published.' });
+        setBanner({ type: 'ok', text: 'New SaaS subscription plan published and synced to the live website.' });
       }
+      notifyPublicSiteUpdated();
       await loadAll();
     } catch (err: any) {
       setBanner({ type: 'err', text: err.message });
@@ -1099,7 +1140,8 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
             : '',
         });
       }
-      setBanner({ type: 'ok', text: 'Public site branding, live contact details, SEO meta & AdSense settings saved and published.' });
+      notifyPublicSiteUpdated();
+      setBanner({ type: 'ok', text: 'Public site branding, live contact details, SEO meta & AdSense settings saved to Neon PostgreSQL and published live.' });
       await loadAll();
     } catch (err: any) {
       setBanner({ type: 'err', text: err.message });
@@ -1115,7 +1157,8 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
     setBanner(null);
     try {
       await apiClient.patch(`/admin/payment-methods/${pmId}`, draft);
-      setBanner({ type: 'ok', text: `Updated ${label} merchant contact details across Pricing, Parent Portal & Subscriptions.` });
+      notifyPublicSiteUpdated();
+      setBanner({ type: 'ok', text: `Updated ${label} merchant contact details in Neon PostgreSQL across Pricing, Parent Portal & Subscriptions.` });
       await loadAll();
     } catch (err: any) {
       setBanner({ type: 'err', text: err.message });
@@ -1130,7 +1173,97 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
     setBanner(null);
     try {
       await apiClient.put(`/admin/cms/pages/${selectedPageSlug}`, pageForm);
-      setBanner({ type: 'ok', text: `Public page '/${selectedPageSlug}' saved and updated.` });
+      notifyPublicSiteUpdated();
+      setBanner({
+        type: 'ok',
+        text: pageForm.isPublished
+          ? `Public page '/${selectedPageSlug}' saved to Neon PostgreSQL and published live.`
+          : `Public page '/${selectedPageSlug}' saved as draft (hidden from public site).`,
+      });
+      await loadAll();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err.message });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUploadArticleCover = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setArticleUploadingCover(true);
+    setBanner(null);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = String(reader.result || '');
+          resolve(result.includes(',') ? result.split(',')[1] : result);
+        };
+        reader.onerror = () => reject(new Error('Cover image read failed.'));
+        reader.readAsDataURL(file);
+      });
+      const res = await apiClient.post('/admin/cms/media/upload', {
+        originalName: file.name,
+        mimeType: file.type || 'image/jpeg',
+        base64Content: base64,
+        entityType: 'cms_article_cover',
+      });
+      setNewArticle((prev) => ({ ...prev, coverImageUrl: res.url }));
+      setBanner({
+        type: 'ok',
+        text: `Cover image uploaded to live ${String(res.file?.storageProvider || 'cloud').toUpperCase()} (${res.file?.storageBucket || 'school-media'}).`,
+      });
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err.message || 'Cloud cover image upload failed.' });
+    } finally {
+      setArticleUploadingCover(false);
+      e.target.value = '';
+    }
+  };
+
+  const resetArticleForm = () => {
+    setEditingArticleId(null);
+    setNewArticle({
+      title: '',
+      category: 'School Governance',
+      summary: '',
+      contentBody: '',
+      readMinutes: '5',
+      coverImageUrl: '',
+      isPublished: true,
+    });
+  };
+
+  const handleEditArticle = (art: any) => {
+    setEditingArticleId(art.id);
+    setNewArticle({
+      title: art.title || '',
+      category: art.category || 'School Governance',
+      summary: art.summary || '',
+      contentBody: art.content_body || '',
+      readMinutes: String(art.read_minutes || 5),
+      coverImageUrl: art.cover_image_url || '',
+      isPublished: Boolean(art.is_published),
+    });
+  };
+
+  const handleToggleArticlePublish = async (art: any) => {
+    setBusyAction(`toggle_art_${art.id}`);
+    setBanner(null);
+    try {
+      const nextPublished = !Boolean(art.is_published);
+      await apiClient.put(`/admin/cms/articles/${art.id}`, {
+        isPublished: nextPublished,
+        republish: nextPublished,
+      });
+      notifyPublicSiteUpdated();
+      setBanner({
+        type: 'ok',
+        text: nextPublished
+          ? `Article '${art.title}' republished live to Public Site & Sitemap.`
+          : `Article '${art.title}' unpublished and saved as draft in Neon PostgreSQL.`,
+      });
       await loadAll();
     } catch (err: any) {
       setBanner({ type: 'err', text: err.message });
@@ -1144,15 +1277,33 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
     setBusyAction('save_article');
     setBanner(null);
     try {
-      await apiClient.post('/admin/cms/articles', {
+      const payload = {
         title: newArticle.title,
         category: newArticle.category,
         summary: newArticle.summary,
         contentBody: newArticle.contentBody,
         readMinutes: Number(newArticle.readMinutes) || 5,
+        coverImageUrl: newArticle.coverImageUrl || undefined,
+        isPublished: newArticle.isPublished,
+        ...(editingArticleId ? { republish: newArticle.isPublished } : {}),
+      };
+      if (editingArticleId) {
+        await apiClient.put(`/admin/cms/articles/${editingArticleId}`, payload);
+      } else {
+        await apiClient.post('/admin/cms/articles', payload);
+      }
+      resetArticleForm();
+      notifyPublicSiteUpdated();
+      setBanner({
+        type: 'ok',
+        text: editingArticleId
+          ? newArticle.isPublished
+            ? 'Article updated and republished live to Neon PostgreSQL, Public Site & Sitemap.'
+            : 'Article updated and saved as draft in Neon PostgreSQL.'
+          : newArticle.isPublished
+            ? 'New editorial resource article published live to Neon PostgreSQL, Public Site & Sitemap.'
+            : 'New editorial resource article saved as draft in Neon PostgreSQL.',
       });
-      setNewArticle({ title: '', category: 'School Governance', summary: '', contentBody: '', readMinutes: '5' });
-      setBanner({ type: 'ok', text: 'New editorial resource article published to Public Site & Sitemap.' });
       await loadAll();
     } catch (err: any) {
       setBanner({ type: 'err', text: err.message });
@@ -1164,7 +1315,9 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
   const handleDeleteArticle = async (id: string) => {
     try {
       await apiClient.delete(`/admin/cms/articles/${id}`);
-      setBanner({ type: 'ok', text: 'Article deleted.' });
+      if (editingArticleId === id) resetArticleForm();
+      notifyPublicSiteUpdated();
+      setBanner({ type: 'ok', text: 'Article deleted from Neon PostgreSQL and removed from live site.' });
       await loadAll();
     } catch (err: any) {
       setBanner({ type: 'err', text: err.message });
@@ -3358,25 +3511,42 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
           {/* SaaS Plans Grid + Creator */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4 h-fit">
-              {saasPlans.map((pl) => (
+              {saasPlans.map((pl) => {
+                const isLive = pl.is_active === undefined || pl.is_active === null ? true : Boolean(pl.is_active);
+                return (
                 <div key={pl.id} className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-start justify-between gap-2">
                     <div>
-                      <span className="text-sm font-bold text-slate-900">{pl.name}</span>
-                      <span className="ml-2 text-[11px] font-mono text-slate-500">{pl.code}</span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-slate-900">{pl.name}</span>
+                        <span className="text-[11px] font-mono text-slate-500">{pl.code}</span>
+                        <span className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${isLive ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>
+                          {isLive ? 'Live' : 'Hidden'}
+                        </span>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setEditingPlan({
-                          ...pl,
-                          featuresCsv: Array.isArray(pl.features) ? pl.features.join(', ') : '',
-                        })
-                      }
-                      className="text-xs font-semibold text-blue-700 hover:underline"
-                    >
-                      Edit
-                    </button>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePlanActive(pl)}
+                        className="text-xs font-semibold text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
+                      >
+                        {isLive ? 'Hide' : 'Show'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingPlan({
+                            ...pl,
+                            is_active: isLive,
+                            featuresCsv: Array.isArray(pl.features) ? pl.features.join(', ') : '',
+                          })
+                        }
+                        className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                    </div>
                   </div>
                   <div className="text-xs text-slate-500">{pl.tagline}</div>
                   <div className="text-sm font-bold text-slate-900 tabular-nums">
@@ -3386,7 +3556,8 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                     Limits: {pl.max_students} students · {pl.max_staff} staff · {pl.storage_limit_gb} GB · {pl.trial_days ?? 14}-day trial
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             <form onSubmit={handleCreateOrUpdatePlan} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 h-fit">
@@ -3534,7 +3705,35 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                   className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
                 />
               </div>
-              <button type="submit" className="w-full py-2 bg-slate-900 text-white text-xs font-bold rounded-lg">
+              <div className="flex flex-wrap items-center gap-4 pt-1">
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editingPlan ? Boolean(editingPlan.is_active) : Boolean(newPlan.isActive)}
+                    onChange={(e) =>
+                      editingPlan
+                        ? setEditingPlan({ ...editingPlan, is_active: e.target.checked })
+                        : setNewPlan({ ...newPlan, isActive: e.target.checked })
+                    }
+                    className="rounded border-slate-300"
+                  />
+                  Visible on Live Site
+                </label>
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editingPlan ? Boolean(editingPlan.is_featured) : Boolean(newPlan.isFeatured)}
+                    onChange={(e) =>
+                      editingPlan
+                        ? setEditingPlan({ ...editingPlan, is_featured: e.target.checked })
+                        : setNewPlan({ ...newPlan, isFeatured: e.target.checked })
+                    }
+                    className="rounded border-slate-300"
+                  />
+                  Featured / Recommended
+                </label>
+              </div>
+              <button type="submit" disabled={busyAction === 'save_plan'} className="w-full py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-bold rounded-lg cursor-pointer">
                 {editingPlan ? 'Save Plan Updates' : '+ Publish SaaS Plan'}
               </button>
             </form>
@@ -4351,8 +4550,8 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
           {/* Legal & Editorial Pages + Resource Articles */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <form onSubmit={handleSavePage} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900">Edit Public & Policy Pages</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900">Edit &amp; Publish Public Pages</h3>
                 <select
                   value={selectedPageSlug}
                   onChange={(e) => {
@@ -4373,50 +4572,121 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                 >
                   {cmsPages.map((p) => (
                     <option key={p.slug} value={p.slug}>
-                      /{p.slug} ({p.title})
+                      /{p.slug} — {p.title} ({p.is_published ? 'Live' : 'Draft'})
                     </option>
                   ))}
                 </select>
               </div>
               <input
                 type="text"
+                required
                 value={pageForm.title}
                 onChange={(e) => setPageForm({ ...pageForm, title: e.target.value })}
                 placeholder="Page Title"
                 className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
               />
+              <input
+                type="text"
+                value={pageForm.metaDescription}
+                onChange={(e) => setPageForm({ ...pageForm, metaDescription: e.target.value })}
+                placeholder="SEO Meta Description (120-160 characters)"
+                className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <select
+                  value={pageForm.category}
+                  onChange={(e) => setPageForm({ ...pageForm, category: e.target.value })}
+                  className="px-2.5 py-1 text-xs border border-slate-300 rounded-lg"
+                >
+                  <option value="editorial">Editorial</option>
+                  <option value="legal">Legal / Compliance</option>
+                  <option value="product">Product</option>
+                </select>
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pageForm.isPublished}
+                    onChange={(e) => setPageForm({ ...pageForm, isPublished: e.target.checked })}
+                  />
+                  <span>Published on Live Site &amp; Sitemap</span>
+                </label>
+              </div>
               <textarea
                 rows={7}
+                required
                 value={pageForm.bodyMarkdown}
                 onChange={(e) => setPageForm({ ...pageForm, bodyMarkdown: e.target.value })}
                 className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
               />
-              <button type="submit" className="px-4 py-2 bg-slate-900 text-white text-xs font-bold rounded-lg">
-                Save Public Page
+              <button
+                type="submit"
+                disabled={busyAction === 'save_page'}
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-bold rounded-lg cursor-pointer"
+              >
+                {busyAction === 'save_page'
+                  ? 'Saving to Neon…'
+                  : pageForm.isPublished
+                    ? 'Save & Publish Page Live'
+                    : 'Save Page as Draft'}
               </button>
             </form>
 
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-              <h3 className="text-sm font-bold text-slate-900">Editorial Resource Articles ({cmsArticles.length})</h3>
-              <div className="space-y-2 max-h-40 overflow-y-auto">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900">Editorial Resource Articles ({cmsArticles.length})</h3>
+                {editingArticleId && (
+                  <button
+                    type="button"
+                    onClick={resetArticleForm}
+                    className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 underline cursor-pointer"
+                  >
+                    + New Article
+                  </button>
+                )}
+              </div>
+              <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
                 {cmsArticles.map((art) => (
                   <div key={art.id} className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-2 text-xs">
                     <div className="min-w-0">
-                      <div className="font-semibold text-slate-900 truncate">{art.title}</div>
-                      <div className="text-[11px] text-slate-500">{art.category} · {art.read_minutes} min read</div>
+                      <div className="font-semibold text-slate-900 truncate flex items-center gap-1.5">
+                        <span className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${art.is_published ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                        <span className="truncate">{art.title}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {art.is_published ? 'Published' : 'Draft'} · {art.category} · {art.read_minutes} min read
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteArticle(art.id)}
-                      className="text-rose-700 hover:underline text-[11px] font-semibold shrink-0"
-                    >
-                      Delete
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleEditArticle(art)}
+                        className="text-blue-700 hover:underline text-[11px] font-semibold cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction === `toggle_art_${art.id}`}
+                        onClick={() => handleToggleArticlePublish(art)}
+                        className="text-emerald-700 hover:underline text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {art.is_published ? 'Unpublish' : 'Republish'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteArticle(art.id)}
+                        className="text-rose-700 hover:underline text-[11px] font-semibold cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
               <form onSubmit={handlePublishArticle} className="space-y-2 pt-3 border-t border-slate-200">
-                <div className="text-xs font-bold text-slate-800">Publish New SEO Resource Article</div>
+                <div className="text-xs font-bold text-slate-800">
+                  {editingArticleId ? 'Edit & Republish Resource Article' : 'Publish New SEO Resource Article'}
+                </div>
                 <input
                   type="text"
                   required
@@ -4425,6 +4695,24 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                   placeholder="Article Headline"
                   className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
                 />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={newArticle.category}
+                    onChange={(e) => setNewArticle({ ...newArticle, category: e.target.value })}
+                    placeholder="Category"
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={newArticle.readMinutes}
+                    onChange={(e) => setNewArticle({ ...newArticle, readMinutes: e.target.value })}
+                    placeholder="Read mins"
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
                 <input
                   type="text"
                   required
@@ -4433,17 +4721,59 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                   placeholder="Concise summary for search snippets"
                   className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
                 />
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="url"
+                    value={newArticle.coverImageUrl}
+                    onChange={(e) => setNewArticle({ ...newArticle, coverImageUrl: e.target.value })}
+                    placeholder="Cover Image URL (upload to Cloudinary / Supabase below)"
+                    className="flex-1 min-w-[180px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg font-mono"
+                  />
+                  <label className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 text-[11px] font-bold rounded-lg cursor-pointer inline-flex items-center gap-1.5 shrink-0">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{articleUploadingCover ? 'Uploading…' : 'Upload Cover'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handleUploadArticleCover}
+                      className="hidden"
+                      disabled={articleUploadingCover}
+                    />
+                  </label>
+                </div>
                 <textarea
-                  rows={3}
+                  rows={4}
                   required
                   value={newArticle.contentBody}
                   onChange={(e) => setNewArticle({ ...newArticle, contentBody: e.target.value })}
                   placeholder="Original educational governance content..."
                   className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
                 />
-                <button type="submit" className="px-4 py-1.5 bg-blue-700 text-white text-xs font-bold rounded-lg">
-                  Publish Article
-                </button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newArticle.isPublished}
+                      onChange={(e) => setNewArticle({ ...newArticle, isPublished: e.target.checked })}
+                    />
+                    <span>Publish Live immediately</span>
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={busyAction === 'save_article'}
+                    className="px-4 py-1.5 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-bold rounded-lg cursor-pointer"
+                  >
+                    {busyAction === 'save_article'
+                      ? 'Saving…'
+                      : editingArticleId
+                        ? newArticle.isPublished
+                          ? 'Save & Republish Live'
+                          : 'Update Draft'
+                        : newArticle.isPublished
+                          ? 'Publish Article Live'
+                          : 'Save Draft'}
+                  </button>
+                </div>
               </form>
             </div>
           </div>

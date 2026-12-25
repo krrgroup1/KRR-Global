@@ -1,7 +1,5 @@
 import { Router } from 'express';
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
 import {
   dbQueryAll,
   dbQueryOne,
@@ -10,7 +8,6 @@ import {
   getActiveEngine,
   getDatabaseDiagnostics,
   getTableCounts,
-  getBackupRoot,
 } from './db.ts';
 import { writeAuditLog } from './security.ts';
 import {
@@ -432,7 +429,7 @@ export function buildOperationsRouter(): Router {
   });
 
   // ============================================================================
-  // UNIFIED CLOUD FILES, DOCUMENTS & CERTIFICATES (SUPABASE + CLOUDINARY + LOCAL FALLBACK)
+  // UNIFIED CLOUD FILES, DOCUMENTS & CERTIFICATES (LIVE CLOUDINARY + SUPABASE ONLY)
   // ============================================================================
   router.get('/files', requirePerm('documents', 'view'), async (req, res, next) => {
     try {
@@ -478,19 +475,19 @@ export function buildOperationsRouter(): Router {
 
       res.status(201).json({ file: stored });
     } catch (err: any) {
-      return res.status(400).json({ error: err?.message || 'File upload failed.' });
+      return res.status(err?.status || 400).json({
+        error: err?.message || 'File upload failed.',
+        ...(err?.code ? { code: err.code } : {}),
+      });
     }
   });
 
   router.get('/files/:id/access', requirePerm('documents', 'download'), async (req, res, next) => {
     try {
-      const access = await getSignedOrLocalAccess(req.params.id, req.auth!.schoolId, 300);
-      if (access.mode === 'redirect') {
-        return res.json({ mode: 'url', url: access.url, fileName: access.file.original_filename });
-      }
-      return res.download(access.absolutePath, access.file.original_filename);
+      const access = await getSignedOrLocalAccess(req.params.id, req.auth!.schoolId);
+      return res.json({ mode: 'url', url: access.url, fileName: access.file.original_filename });
     } catch (err: any) {
-      return res.status(404).json({ error: err?.message || 'File not accessible.' });
+      return res.status(err?.status || 404).json({ error: err?.message || 'File not accessible.' });
     }
   });
 
@@ -550,7 +547,10 @@ export function buildOperationsRouter(): Router {
           safeFileName = stored.originalFilename;
           fileSize = stored.fileSize;
         } catch (err: any) {
-          return res.status(400).json({ error: err.message });
+          return res.status(err?.status || 400).json({
+            error: err.message,
+            ...(err?.code ? { code: err.code } : {}),
+          });
         }
       }
 
@@ -582,11 +582,8 @@ export function buildOperationsRouter(): Router {
       }
       if (String(docRow.storage_path).startsWith('file:')) {
         const fileId = String(docRow.storage_path).slice(5);
-        const access = await getSignedOrLocalAccess(fileId, req.auth!.schoolId, 300);
-        if (access.mode === 'redirect') {
-          return res.redirect(access.url);
-        }
-        return res.download(access.absolutePath, access.file.original_filename);
+        const access = await getSignedOrLocalAccess(fileId, req.auth!.schoolId);
+        return res.redirect(access.url);
       }
       return res.status(404).json({ error: 'Document binary not found in cloud registry.' });
     } catch (err: any) {
@@ -878,20 +875,24 @@ export function buildOperationsRouter(): Router {
       const checksumSha256 = crypto.createHash('sha256').update(jsonBuf).digest('hex');
       const fileName = `krr_backup_${sid}_${Date.now()}.json`;
 
-      let storageProvider = 'local_backup_archive';
-      let storagePath = path.join(getBackupRoot(), fileName);
-
       const supaCreds = getSupabaseCredentials();
-      if (supaCreds.configured) {
-        try {
-          const uploaded = await uploadToSupabaseBucket('system-backups', `${sid}/${fileName}`, jsonBuf, 'application/json');
-          storageProvider = 'supabase';
-          storagePath = uploaded.objectKey;
-        } catch {
-          fs.writeFileSync(storagePath, jsonBuf);
-        }
-      } else {
-        fs.writeFileSync(storagePath, jsonBuf);
+      if (!supaCreds.configured) {
+        return res.status(503).json({
+          error: 'Live Supabase Storage is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in environment variables before creating cloud backups.',
+          code: 'CLOUD_STORAGE_REQUIRED',
+        });
+      }
+
+      let storageProvider: 'supabase' = 'supabase';
+      let storagePath = `${sid}/${fileName}`;
+      try {
+        const uploaded = await uploadToSupabaseBucket('system-backups', storagePath, jsonBuf, 'application/json');
+        storagePath = uploaded.objectKey;
+      } catch (uploadErr: any) {
+        return res.status(502).json({
+          error: `Supabase backup upload failed: ${uploadErr?.message || 'Unable to store backup in system-backups bucket.'}`,
+          code: 'BACKUP_UPLOAD_FAILED',
+        });
       }
 
       const backupId = `bkp_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;

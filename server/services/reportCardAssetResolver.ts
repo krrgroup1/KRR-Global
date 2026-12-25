@@ -111,14 +111,7 @@ export async function resolveRasterAssetBuffer(
     const fileId = decodeURIComponent(fileApiMatch[1]);
     try {
       const access = await getSignedOrLocalAccess(fileId, schoolId, 120);
-      if (access.mode === 'local_file') {
-        const buf = fs.readFileSync(access.absolutePath);
-        const fmt = detectImageFormat(buf);
-        return fmt ? { buffer: buf, format: fmt } : null;
-      }
-      if (access.mode === 'redirect') {
-        return await fetchAllowedHttpsBuffer(access.url);
-      }
+      return await fetchAllowedHttpsBuffer(access.url);
     } catch {
       return null;
     }

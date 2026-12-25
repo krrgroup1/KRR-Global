@@ -131,14 +131,18 @@ export const DEFAULT_DUTY_POST_ROUTE_SLUGS: Record<string, { slug: string; sortO
 export async function ensurePlatformConfigSeeds() {
   const now = new Date().toISOString();
   const defaultDemoPass = process.env.DEFAULT_SEED_PASSWORD || 'KrrSchool#2026';
-  const defaultHash = hashPassword(defaultDemoPass);
+  let cachedDefaultHash: string | null = null;
+  const getDefaultHash = () => {
+    if (!cachedDefaultHash) cachedDefaultHash = hashPassword(defaultDemoPass);
+    return cachedDefaultHash;
+  };
 
   // 1. Ensure Approved Super Admin Emails exist in allowlist AND users table
   for (const sa of INITIAL_DEVELOPER_SUPER_ADMINS) {
     await dbExecute(
       `INSERT INTO platform_super_admins (id, email, full_name, designation, status, email_verified, is_initialized, activated_at, added_by, created_at, updated_at)
        VALUES (?, ?, ?, ?, 'active', 1, 1, ?, 'system_bootstrap', ?, ?)
-       ON CONFLICT (email) DO NOTHING`,
+       ON CONFLICT DO NOTHING`,
       [sa.id, sa.email.toLowerCase(), sa.fullName, sa.designation, now, now, now]
     );
 
@@ -149,8 +153,9 @@ export async function ensurePlatformConfigSeeds() {
     if (!existingUser) {
       await dbExecute(
         `INSERT INTO users (id, school_id, email, username, display_name, password_hash, role, duty_post_code, additional_roles_json, status, must_change_password, email_verified, created_at, updated_at)
-         VALUES (?, 'sch_oakridge', ?, ?, ?, ?, 'super_admin', 'super_admin', '[]', 'active', 0, 1, ?, ?)`,
-        [`usr_${sa.id}`, sa.email.toLowerCase(), sa.email.split('@')[0], sa.fullName, defaultHash, now, now]
+         VALUES (?, 'sch_oakridge', ?, ?, ?, ?, 'super_admin', 'super_admin', '[]', 'active', 0, 1, ?, ?)
+         ON CONFLICT DO NOTHING`,
+        [`usr_${sa.id}`, sa.email.toLowerCase(), sa.email.split('@')[0], sa.fullName, getDefaultHash(), now, now]
       );
     }
   }
@@ -161,19 +166,21 @@ export async function ensurePlatformConfigSeeds() {
      WHERE id = 'usr_director_01' AND LOWER(email) = 'director@oakridge.edu'
        AND NOT EXISTS (SELECT 1 FROM platform_super_admins psa WHERE LOWER(psa.email) = LOWER(users.email) AND psa.status = 'active')`,
     [now]
-  );
+  ).catch(() => {});
 
   // 2. Payment Methods: ONLY configurable MTN MoMo and Orange Money by default
   const existingPm = await dbQueryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM payment_methods`);
   if (Number(existingPm?.c || 0) === 0) {
     await dbExecute(
       `INSERT INTO payment_methods (id, school_id, code, name, provider_type, account_name, account_number, ussd_code, instructions, currency, is_enabled, is_system, display_order, created_at, updated_at)
-       VALUES (?, 'global', 'momo', 'MTN Mobile Money (MoMo)', 'mobile_money', 'KRR Global Ltd', '+237 670 000 100', '*126#', 'Dial *126#, select Transfer Money, enter the KRR Global merchant number, verify the account name, and paste your MoMo Transaction ID below.', 'XAF', 1, 1, 1, ?, ?)`,
+       VALUES (?, 'global', 'momo', 'MTN Mobile Money (MoMo)', 'mobile_money', 'KRR Global Ltd', '+237 670 000 100', '*126#', 'Dial *126#, select Transfer Money, enter the KRR Global merchant number, verify the account name, and paste your MoMo Transaction ID below.', 'XAF', 1, 1, 1, ?, ?)
+       ON CONFLICT DO NOTHING`,
       ['pm_momo', now, now]
     );
     await dbExecute(
       `INSERT INTO payment_methods (id, school_id, code, name, provider_type, account_name, account_number, ussd_code, instructions, currency, is_enabled, is_system, display_order, created_at, updated_at)
-       VALUES (?, 'global', 'om', 'Orange Money (OM)', 'mobile_money', 'KRR Global Ltd', '+237 699 000 200', '#150#', 'Dial #150#, authorize the payment to the KRR Global Orange Money merchant line, and submit your OM Transaction Reference below.', 'XAF', 1, 1, 2, ?, ?)`,
+       VALUES (?, 'global', 'om', 'Orange Money (OM)', 'mobile_money', 'KRR Global Ltd', '+237 699 000 200', '#150#', 'Dial #150#, authorize the payment to the KRR Global Orange Money merchant line, and submit your OM Transaction Reference below.', 'XAF', 1, 1, 2, ?, ?)
+       ON CONFLICT DO NOTHING`,
       ['pm_om', now, now]
     );
   }
@@ -251,10 +258,11 @@ export async function ensurePlatformConfigSeeds() {
     ];
     for (const p of plans) {
       await dbExecute(
-        `INSERT INTO saas_plans (id, code, name, tagline, target_audience, monthly_price, annual_price, currency, max_students, max_staff, storage_limit_gb, features_json, is_featured, is_active, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+        `INSERT INTO saas_plans (id, code, name, tagline, target_audience, monthly_price, quarterly_price, annual_price, currency, max_students, max_staff, storage_limit_gb, features_json, is_featured, is_active, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+         ON CONFLICT (id) DO NOTHING`,
         [
-          p.id, p.code, p.name, p.tagline, p.targetAudience, p.monthlyPrice, p.annualPrice, p.currency,
+          p.id, p.code, p.name, p.tagline, p.targetAudience, p.monthlyPrice, p.monthlyPrice * 3, p.annualPrice, p.currency,
           p.maxStudents, p.maxStaff, p.storageLimitGb, JSON.stringify(p.features), p.isFeatured, p.sortOrder, now, now,
         ]
       );
@@ -2138,10 +2146,98 @@ export async function ensureReportCardGovernanceSeeds(now = new Date().toISOStri
   }
 }
 
-export const PLATFORM_SEED_VERSION = '2026-12-22-v3';
+export const PLATFORM_SEED_VERSION = '2026-12-25-v4';
+
+async function ensureCriticalExistingDbSeeds(): Promise<void> {
+  const now = new Date().toISOString();
+  const defaultDemoPass = process.env.DEFAULT_SEED_PASSWORD || 'KrrSchool#2026';
+  let cachedDefaultHash: string | null = null;
+  const getDefaultHash = () => {
+    if (!cachedDefaultHash) cachedDefaultHash = hashPassword(defaultDemoPass);
+    return cachedDefaultHash;
+  };
+
+  // Fast batched check for critical SaaS plans, payment methods, AdSense site config, and Super Admin allowlist
+  const [planCnt, pmCnt, siteRow, psaRows] = await Promise.all([
+    dbQueryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM saas_plans`).catch(() => ({ c: 1 })),
+    dbQueryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM payment_methods`).catch(() => ({ c: 1 })),
+    dbQueryOne<{ id: string; adsense_publisher_id: string }>(`SELECT id, adsense_publisher_id FROM public_site_config WHERE id = 'default'`).catch(() => null),
+    dbQueryAll<{ email: string }>(`SELECT LOWER(email) as email FROM platform_super_admins`).catch(() => []),
+  ]);
+
+  const existingPsa = new Set(psaRows.map((r) => String(r.email || '').toLowerCase()));
+  const missingPsa = INITIAL_DEVELOPER_SUPER_ADMINS.filter((sa) => !existingPsa.has(sa.email.toLowerCase()));
+  for (const sa of missingPsa) {
+    await dbExecute(
+      `INSERT INTO platform_super_admins (id, email, full_name, designation, status, email_verified, is_initialized, activated_at, added_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'active', 1, 1, ?, 'system_bootstrap', ?, ?)
+       ON CONFLICT DO NOTHING`,
+      [sa.id, sa.email.toLowerCase(), sa.fullName, sa.designation, now, now, now]
+    ).catch(() => {});
+    const existingUser = await dbQueryOne<{ id: string }>(`SELECT id FROM users WHERE LOWER(email) = ?`, [sa.email.toLowerCase()]).catch(() => null);
+    if (!existingUser) {
+      await dbExecute(
+        `INSERT INTO users (id, school_id, email, username, display_name, password_hash, role, duty_post_code, additional_roles_json, status, must_change_password, email_verified, created_at, updated_at)
+         VALUES (?, 'sch_oakridge', ?, ?, ?, ?, 'super_admin', 'super_admin', '[]', 'active', 0, 1, ?, ?)
+         ON CONFLICT DO NOTHING`,
+        [`usr_${sa.id}`, sa.email.toLowerCase(), sa.email.split('@')[0], sa.fullName, getDefaultHash(), now, now]
+      ).catch(() => {});
+    }
+  }
+
+  if (Number(pmCnt?.c || 0) === 0) {
+    await dbExecute(
+      `INSERT INTO payment_methods (id, school_id, code, name, provider_type, account_name, account_number, ussd_code, instructions, currency, is_enabled, is_system, display_order, created_at, updated_at)
+       VALUES ('pm_momo', 'global', 'momo', 'MTN Mobile Money (MoMo)', 'mobile_money', 'KRR Global Ltd', '+237 670 000 100', '*126#', 'Dial *126#, select Transfer Money, enter the KRR Global merchant number, verify the account name, and paste your MoMo Transaction ID below.', 'XAF', 1, 1, 1, ?, ?)
+       ON CONFLICT DO NOTHING`,
+      [now, now]
+    ).catch(() => {});
+    await dbExecute(
+      `INSERT INTO payment_methods (id, school_id, code, name, provider_type, account_name, account_number, ussd_code, instructions, currency, is_enabled, is_system, display_order, created_at, updated_at)
+       VALUES ('pm_om', 'global', 'om', 'Orange Money (OM)', 'mobile_money', 'KRR Global Ltd', '+237 699 000 200', '#150#', 'Dial #150#, authorize the payment to the KRR Global Orange Money merchant line, and submit your OM Transaction Reference below.', 'XAF', 1, 1, 2, ?, ?)
+       ON CONFLICT DO NOTHING`,
+      [now, now]
+    ).catch(() => {});
+  }
+
+  if (Number(planCnt?.c || 0) === 0) {
+    const defaultPlans = [
+      { id: 'plan_starter', code: 'starter', name: 'Starter Campus', tagline: 'For growing primary & community schools digitizing records', target: 'Up to 400 students', m: 35000, a: 350000, students: 400, staff: 45, gb: 15, feat: ['Student & Guardian Master Registry', 'Configurable Academic Terms & Grading', 'MoMo & Orange Money Fee Tracking', 'Principal, Teacher & Parent Portals', '15 GB Supabase Cloud Storage'], featured: 0, order: 1 },
+      { id: 'plan_institutional', code: 'institutional_pro', name: 'Institutional Pro', tagline: 'Complete multi-portal SMIS for secondary & bilingual colleges', target: 'Up to 2,000 students', m: 85000, a: 850000, students: 2000, staff: 180, gb: 100, feat: ['All 12 Professional Duty Portals', 'White-Label Branding, Login & Domain Controls', 'Cloudinary Photo Optimization & PDF Storage', 'Bursary Ledger, Payroll & Reversal Audit', '100 GB Cloud Document Storage & Backups'], featured: 1, order: 2 },
+      { id: 'plan_enterprise', code: 'enterprise_network', name: 'Enterprise Network', tagline: 'Dedicated multi-campus architecture with priority SLA', target: 'Unlimited campuses & 10,000+ students', m: 195000, a: 1950000, students: 15000, staff: 1200, gb: 500, feat: ['Multi-Campus Tenant Provisioning', 'Custom Duty Posts & Granular RBAC Matrix', 'Automated Neon PostgreSQL Point-in-Time Backups', 'Dedicated Onboarding & Priority Support', '500 GB Enterprise Document & Media Vault'], featured: 0, order: 3 },
+    ];
+    for (const p of defaultPlans) {
+      await dbExecute(
+        `INSERT INTO saas_plans (id, code, name, tagline, target_audience, monthly_price, quarterly_price, annual_price, currency, max_students, max_staff, storage_limit_gb, features_json, is_featured, is_active, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'XAF', ?, ?, ?, ?, ?, 1, ?, ?, ?)
+         ON CONFLICT DO NOTHING`,
+        [p.id, p.code, p.name, p.tagline, p.target, p.m, p.m * 3, p.a, p.students, p.staff, p.gb, JSON.stringify(p.feat), p.featured, p.order, now, now]
+      ).catch(() => {});
+    }
+  }
+
+  if (!siteRow) {
+    await dbExecute(
+      `INSERT INTO public_site_config (id, brand_name, tagline, domain, support_email, support_phone, headquarters_address, seo_title, seo_description, seo_keywords, adsense_enabled, adsense_publisher_id, ads_txt_content, hero_title, hero_subtitle, hero_cta_label, updated_at)
+       VALUES ('default', 'KRR Global', 'Enterprise School Management & Academic Governance Platform', 'https://krrglobal.online', 'kreboya603@gmail.com', '+237 670 000 100', 'KRR Global Education Technology Center, Yaounde & Douala', 'KRR Global – Cloud School Management Information System (SMIS)', 'KRR Global delivers unified academic administration, bursary ledgers with MoMo & Orange Money billing, role-based portals, and cloud document management for schools.', 'KRR Global, school management system, SMIS, school SaaS, academic administration, bursary MoMo OM', 1, 'ca-pub-7227721489757915', 'google.com, pub-7227721489757915, DIRECT, f08c47fec0942fa0\n', 'Unified School Governance & Academic Operations on One Cloud Platform', 'Manage admissions, timetables, grading scales, staff payroll, bursary collections via MTN MoMo and Orange Money, and parent engagement with enterprise role-based access control.', 'Subscribe Your School', ?)
+       ON CONFLICT DO NOTHING`,
+      [now]
+    ).catch(() => {});
+  } else if (!siteRow.adsense_publisher_id || !String(siteRow.adsense_publisher_id).trim()) {
+    await dbExecute(
+      `UPDATE public_site_config
+       SET adsense_enabled = 1,
+           adsense_publisher_id = 'ca-pub-7227721489757915',
+           ads_txt_content = 'google.com, pub-7227721489757915, DIRECT, f08c47fec0942fa0\n',
+           updated_at = ?
+       WHERE id = 'default'`,
+      [now]
+    ).catch(() => {});
+  }
+}
 
 export async function seedDatabaseIfEmpty() {
-  // Fast-path: 1 single query check skips 100+ idempotent seed queries & scrypt hashing on serverless cold starts
+  // Fast-path: 1 single query check skips all seed queries & scrypt hashing on serverless cold starts
   try {
     const seedMeta = await dbQueryOne<{ version: string }>(
       `SELECT version FROM _krr_schema_meta WHERE id = 'seed'`
@@ -2155,7 +2251,8 @@ export async function seedDatabaseIfEmpty() {
 
   const row = await dbQueryOne<{ cnt: number | string }>('SELECT CAST(COUNT(*) AS INTEGER) as cnt FROM schools');
   if (Number(row?.cnt || 0) > 0) {
-    await ensurePlatformConfigSeeds();
+    // Existing live DB: run lightweight (<300ms) critical backfill instead of 150+ sequential seed round-trips
+    await ensureCriticalExistingDbSeeds();
     await dbExecute(
       `INSERT INTO _krr_schema_meta (id, version, updated_at)
        VALUES ('seed', ?, ?)

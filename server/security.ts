@@ -10,15 +10,20 @@ export function hashPassword(password: string): string {
   return `${salt}:${derived}`;
 }
 
-export function verifyPassword(password: string, storedHash: string): boolean {
+export function verifyPassword(password: string, storedHash: string | null | undefined): boolean {
+  if (!password || !storedHash || typeof storedHash !== 'string') return false;
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
   const [salt, keyHex] = parts;
-  if (!salt || !keyHex) return false;
-  const keyBuf = Buffer.from(keyHex, 'hex');
-  const derivedBuf = crypto.scryptSync(password, salt, 64);
-  if (keyBuf.length !== derivedBuf.length) return false;
-  return crypto.timingSafeEqual(keyBuf, derivedBuf);
+  if (!salt || !keyHex || !/^[0-9a-f]+$/i.test(keyHex)) return false;
+  try {
+    const keyBuf = Buffer.from(keyHex, 'hex');
+    const derivedBuf = crypto.scryptSync(password, salt, 64);
+    if (keyBuf.length !== derivedBuf.length) return false;
+    return crypto.timingSafeEqual(keyBuf, derivedBuf);
+  } catch {
+    return false;
+  }
 }
 
 export function generateOpaqueToken(bytes = 32): string {
@@ -206,29 +211,6 @@ export function validateUploadPayload(
   return { buffer: rawBuffer, safeFileName, expectedExt, sha256 };
 }
 
-export function saveConfinedLocalFile(
-  schoolId: string,
-  safeFileName: string,
-  rawBuffer: Buffer
-): { storagePath: string } {
-  const safeSchoolDir = schoolId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const root = getUploadRoot();
-  const schoolDir = path.resolve(root, safeSchoolDir);
-  if (!schoolDir.startsWith(root + path.sep)) {
-    throw new Error('Invalid school storage path.');
-  }
-  const fileId = crypto.randomUUID();
-  const fullPath = path.resolve(schoolDir, `${fileId}_${safeFileName}`);
-  if (!fullPath.startsWith(schoolDir + path.sep)) {
-    throw new Error('Path traversal attempt rejected.');
-  }
-  if (!fs.existsSync(schoolDir)) {
-    fs.mkdirSync(schoolDir, { recursive: true });
-  }
-  fs.writeFileSync(fullPath, rawBuffer);
-  return { storagePath: path.relative(root, fullPath) };
-}
-
 export function resolveSafeUploadPath(relativeStoragePath: string): string {
   const root = getUploadRoot();
   const resolved = path.resolve(root, relativeStoragePath);
@@ -236,6 +218,28 @@ export function resolveSafeUploadPath(relativeStoragePath: string): string {
     throw new Error('Invalid download path.');
   }
   return resolved;
+}
+
+function safeJsonSerialize(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return null;
+  }
+}
+
+function safeJsonArray(raw: unknown): any[] {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw !== 'string') return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  try {
+    const parsed = JSON.parse(trimmed);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
 // Append-only audit logger
@@ -254,29 +258,33 @@ export async function writeAuditLog(params: {
   ipAddress?: string;
 }): Promise<string> {
   const id = `aud_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-  await dbExecute(
-    `INSERT INTO audit_logs (
-      id, school_id, action, entity_type, entity_id,
-      actor_user_id, actor_email, actor_name, actor_role,
-      details, previous_state_json, new_state_json, ip_address, timestamp
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      id,
-      params.schoolId,
-      params.action,
-      params.entityType,
-      params.entityId,
-      params.actorUserId,
-      params.actorEmail,
-      params.actorName,
-      params.actorRole,
-      params.details,
-      params.previousState ? JSON.stringify(params.previousState) : null,
-      params.newState ? JSON.stringify(params.newState) : null,
-      params.ipAddress || '',
-      new Date().toISOString(),
-    ]
-  );
+  try {
+    await dbExecute(
+      `INSERT INTO audit_logs (
+        id, school_id, action, entity_type, entity_id,
+        actor_user_id, actor_email, actor_name, actor_role,
+        details, previous_state_json, new_state_json, ip_address, timestamp
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        params.schoolId || 'system',
+        params.action,
+        params.entityType,
+        params.entityId,
+        params.actorUserId || '',
+        params.actorEmail || '',
+        params.actorName || params.actorEmail || 'System',
+        params.actorRole || 'system',
+        params.details || '',
+        safeJsonSerialize(params.previousState),
+        safeJsonSerialize(params.newState),
+        params.ipAddress || '',
+        new Date().toISOString(),
+      ]
+    );
+  } catch (err: any) {
+    console.warn(`[AUDIT LOG WARN] Failed to persist ${params.action}:`, err?.message || err);
+  }
   return id;
 }
 
@@ -289,12 +297,12 @@ export function sanitizeUserRow(row: any) {
     schoolId: safe.school_id,
     email: safe.email,
     username: safe.username,
-    displayName: safe.display_name,
+    displayName: safe.display_name || safe.email || 'User',
     role: safe.role,
     dutyPostCode: safe.duty_post_code,
-    additionalRoles: JSON.parse(safe.additional_roles_json || '[]'),
-    customPermissions: JSON.parse(safe.custom_permissions_json || '[]'),
-    deniedPermissions: JSON.parse(safe.denied_permissions_json || '[]'),
+    additionalRoles: safeJsonArray(safe.additional_roles_json),
+    customPermissions: safeJsonArray(safe.custom_permissions_json),
+    deniedPermissions: safeJsonArray(safe.denied_permissions_json),
     status: safe.status,
     mustChangePassword: Boolean(safe.must_change_password),
     emailVerified: safe.email_verified === undefined ? true : Boolean(safe.email_verified),
@@ -303,7 +311,7 @@ export function sanitizeUserRow(row: any) {
     linkedGuardianId: safe.linked_guardian_id,
     avatarUrl: safe.avatar_url,
     lastLoginAt: safe.last_login_at,
-    failedAttempts: safe.failed_attempts,
+    failedAttempts: Number(safe.failed_attempts || 0),
     createdAt: safe.created_at,
     updatedAt: safe.updated_at,
   };

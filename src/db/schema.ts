@@ -921,7 +921,7 @@ export const files = pgTable('files', {
   id: text('id').primaryKey(),
   schoolId: text('school_id').notNull(),
   originalFilename: text('original_filename').notNull(),
-  storageProvider: text('storage_provider').notNull(), // supabase | cloudinary | local_confined
+  storageProvider: text('storage_provider').notNull(), // supabase | cloudinary
   storageBucket: text('storage_bucket').notNull(),
   objectKey: text('object_key').notNull(),
   publicUrl: text('public_url'),
@@ -951,7 +951,7 @@ export const documents = pgTable('documents', {
   fileName: text('file_name').notNull(),
   mimeType: text('mime_type').notNull(),
   fileSize: integer('file_size').notNull().default(0),
-  storageProvider: text('storage_provider').default('local_confined'),
+  storageProvider: text('storage_provider').default('supabase'),
   storagePath: text('storage_path'),
   approvalStatus: text('approval_status').notNull().default('approved'),
   uploadedBy: text('uploaded_by').notNull(),
