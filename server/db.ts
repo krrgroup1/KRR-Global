@@ -468,6 +468,18 @@ export const ALL_MANAGED_TABLES = [
   'whatsapp_ai_logs',
   'whatsapp_webhook_events',
   'whatsapp_audit_logs',
+  'education_levels',
+  'school_education_levels',
+  'nursery_learning_areas',
+  'nursery_assessment_scales',
+  'nursery_assessments',
+  'nursery_report_cards',
+  'student_authorized_pickups',
+  'student_checkins',
+  'primary_assessments',
+  'primary_report_cards',
+  'student_promotions',
+  'education_level_role_scopes',
 ] as const;
 
 export async function getTableCounts(): Promise<Record<string, number>> {
@@ -483,7 +495,7 @@ export async function getTableCounts(): Promise<Record<string, number>> {
   return counts;
 }
 
-export const CORE_SCHEMA_VERSION = '2026-12-29-v7';
+export const CORE_SCHEMA_VERSION = '2026-12-29-v8';
 
 export async function initializeSchemaOnExecutor(
   exec: DbExecutor
@@ -3105,7 +3117,289 @@ async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_wa_audit_school_created ON whatsapp_audit_logs (school_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS education_levels (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      name_fr TEXT NOT NULL DEFAULT '',
+      description TEXT DEFAULT '',
+      assessment_mode TEXT NOT NULL DEFAULT 'continuous_and_exam',
+      default_naming_convention TEXT DEFAULT '',
+      age_range_min INTEGER DEFAULT 3,
+      age_range_max INTEGER DEFAULT 18,
+      admission_requirements_json TEXT NOT NULL DEFAULT '[]',
+      grading_policy_json TEXT NOT NULL DEFAULT '{}',
+      attendance_policy_json TEXT NOT NULL DEFAULT '{}',
+      timetable_policy_json TEXT NOT NULL DEFAULT '{}',
+      promotion_policy_json TEXT NOT NULL DEFAULT '{}',
+      report_card_policy_json TEXT NOT NULL DEFAULT '{}',
+      language_policy_json TEXT NOT NULL DEFAULT '{}',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      is_system INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS school_education_levels (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      education_level_id TEXT NOT NULL,
+      education_level_code TEXT NOT NULL,
+      is_enabled INTEGER NOT NULL DEFAULT 1,
+      naming_convention TEXT DEFAULT '',
+      report_language_mode TEXT NOT NULL DEFAULT 'bilingual',
+      assessment_config_json TEXT NOT NULL DEFAULT '{}',
+      grading_config_json TEXT NOT NULL DEFAULT '{}',
+      promotion_config_json TEXT NOT NULL DEFAULT '{}',
+      admission_requirements_json TEXT NOT NULL DEFAULT '[]',
+      attendance_config_json TEXT NOT NULL DEFAULT '{}',
+      timetable_config_json TEXT NOT NULL DEFAULT '{}',
+      fee_policy_json TEXT NOT NULL DEFAULT '{}',
+      student_portal_enabled INTEGER NOT NULL DEFAULT 1,
+      parent_portal_enabled INTEGER NOT NULL DEFAULT 1,
+      module_flags_json TEXT NOT NULL DEFAULT '{}',
+      updated_by TEXT DEFAULT 'system',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE (school_id, education_level_code)
+    );
+
+    CREATE TABLE IF NOT EXISTS nursery_learning_areas (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL DEFAULT 'global',
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      name_fr TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT 'development',
+      description TEXT DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE (school_id, code)
+    );
+
+    CREATE TABLE IF NOT EXISTS nursery_assessment_scales (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL DEFAULT 'global',
+      code TEXT NOT NULL,
+      label TEXT NOT NULL,
+      label_fr TEXT NOT NULL DEFAULT '',
+      description TEXT DEFAULT '',
+      color_hex TEXT NOT NULL DEFAULT '#2563eb',
+      rank_order INTEGER NOT NULL DEFAULT 1,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE (school_id, code)
+    );
+
+    CREATE TABLE IF NOT EXISTS nursery_assessments (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      student_id TEXT NOT NULL,
+      class_level_id TEXT NOT NULL,
+      class_section_id TEXT DEFAULT '',
+      academic_year_id TEXT NOT NULL,
+      period_id TEXT NOT NULL,
+      learning_area_id TEXT NOT NULL,
+      scale_code TEXT NOT NULL,
+      scale_label TEXT NOT NULL,
+      teacher_comment TEXT DEFAULT '',
+      head_teacher_comment TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'draft',
+      recorded_by TEXT NOT NULL,
+      approved_by TEXT,
+      approved_at TEXT,
+      updated_at TEXT NOT NULL,
+      UNIQUE (school_id, student_id, learning_area_id, academic_year_id, period_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_na_school_period ON nursery_assessments (school_id, academic_year_id, period_id);
+
+    CREATE TABLE IF NOT EXISTS nursery_report_cards (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      report_number TEXT NOT NULL UNIQUE,
+      verification_code TEXT NOT NULL UNIQUE,
+      student_id TEXT NOT NULL,
+      class_level_id TEXT NOT NULL,
+      class_section_id TEXT DEFAULT '',
+      academic_year_id TEXT NOT NULL,
+      period_id TEXT NOT NULL,
+      language_mode TEXT NOT NULL DEFAULT 'bilingual',
+      items_json TEXT NOT NULL DEFAULT '[]',
+      attendance_summary_json TEXT NOT NULL DEFAULT '{}',
+      teacher_comment TEXT DEFAULT '',
+      head_teacher_comment TEXT DEFAULT '',
+      teacher_name TEXT DEFAULT '',
+      head_teacher_name TEXT DEFAULT '',
+      teacher_signature_url TEXT DEFAULT '',
+      head_teacher_signature_url TEXT DEFAULT '',
+      issued_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'issued',
+      created_by TEXT NOT NULL,
+      approved_by TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_nrc_school_student ON nursery_report_cards (school_id, student_id, academic_year_id);
+
+    CREATE TABLE IF NOT EXISTS student_authorized_pickups (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      student_id TEXT NOT NULL,
+      full_name TEXT NOT NULL,
+      relationship TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      id_type TEXT DEFAULT 'National ID',
+      id_number_masked TEXT DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sap_school_student ON student_authorized_pickups (school_id, student_id);
+
+    CREATE TABLE IF NOT EXISTS student_checkins (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      student_id TEXT NOT NULL,
+      education_level_code TEXT NOT NULL DEFAULT 'nursery',
+      check_date TEXT NOT NULL,
+      check_in_time TEXT,
+      check_in_by TEXT DEFAULT '',
+      dropped_off_by TEXT DEFAULT '',
+      check_out_time TEXT,
+      check_out_by TEXT DEFAULT '',
+      collected_by_name TEXT DEFAULT '',
+      collected_by_relationship TEXT DEFAULT '',
+      id_verified INTEGER NOT NULL DEFAULT 0,
+      authorized_person_id TEXT,
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sci_school_date ON student_checkins (school_id, check_date, student_id);
+
+    CREATE TABLE IF NOT EXISTS primary_assessments (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      student_id TEXT NOT NULL,
+      subject_id TEXT NOT NULL,
+      class_level_id TEXT NOT NULL,
+      class_section_id TEXT DEFAULT '',
+      academic_year_id TEXT NOT NULL,
+      period_id TEXT NOT NULL,
+      assessment_type TEXT NOT NULL DEFAULT 'ca',
+      title TEXT NOT NULL,
+      score DOUBLE PRECISION NOT NULL DEFAULT 0,
+      max_score DOUBLE PRECISION NOT NULL DEFAULT 20,
+      weight_pct DOUBLE PRECISION NOT NULL DEFAULT 10,
+      teacher_remarks TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'draft',
+      recorded_by TEXT NOT NULL,
+      approved_by TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pa_school_student_period ON primary_assessments (school_id, student_id, academic_year_id, period_id);
+
+    CREATE TABLE IF NOT EXISTS primary_report_cards (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      report_number TEXT NOT NULL UNIQUE,
+      verification_code TEXT NOT NULL UNIQUE,
+      student_id TEXT NOT NULL,
+      class_level_id TEXT NOT NULL,
+      class_section_id TEXT DEFAULT '',
+      academic_year_id TEXT NOT NULL,
+      period_id TEXT NOT NULL,
+      language_mode TEXT NOT NULL DEFAULT 'bilingual',
+      subjects_json TEXT NOT NULL DEFAULT '[]',
+      total_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+      max_possible_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+      average_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+      average_out_of DOUBLE PRECISION NOT NULL DEFAULT 20,
+      grade_label TEXT DEFAULT '',
+      class_position INTEGER,
+      class_size INTEGER,
+      conduct TEXT DEFAULT 'Good',
+      attendance_summary_json TEXT NOT NULL DEFAULT '{}',
+      teacher_comment TEXT DEFAULT '',
+      head_teacher_comment TEXT DEFAULT '',
+      promotion_decision TEXT DEFAULT 'pending',
+      teacher_name TEXT DEFAULT '',
+      head_teacher_name TEXT DEFAULT '',
+      issued_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'issued',
+      created_by TEXT NOT NULL,
+      approved_by TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_prc_school_student ON primary_report_cards (school_id, student_id, academic_year_id);
+
+    CREATE TABLE IF NOT EXISTS student_promotions (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      student_id TEXT NOT NULL,
+      education_level_code TEXT NOT NULL,
+      from_academic_year_id TEXT NOT NULL,
+      to_academic_year_id TEXT DEFAULT '',
+      from_class_level_id TEXT NOT NULL,
+      to_class_level_id TEXT DEFAULT '',
+      from_section_id TEXT DEFAULT '',
+      to_section_id TEXT DEFAULT '',
+      decision TEXT NOT NULL DEFAULT 'promoted',
+      average_score DOUBLE PRECISION,
+      attendance_rate DOUBLE PRECISION,
+      reason TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      requested_by TEXT NOT NULL,
+      approved_by TEXT,
+      approved_at TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sp_school_student ON student_promotions (school_id, student_id, status);
+
+    CREATE TABLE IF NOT EXISTS education_level_role_scopes (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      role_code TEXT NOT NULL,
+      user_id TEXT DEFAULT '',
+      education_level_code TEXT NOT NULL,
+      allowed_class_ids_json TEXT NOT NULL DEFAULT '[]',
+      allowed_department_ids_json TEXT NOT NULL DEFAULT '[]',
+      can_view_medical INTEGER NOT NULL DEFAULT 0,
+      updated_by TEXT DEFAULT 'system',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_elrs_school_role ON education_level_role_scopes (school_id, role_code, user_id);
   `);
+
+  // Safe additive column migrations (existing records seamlessly default to 'secondary')
+  const additiveAlters = [
+    `ALTER TABLE class_levels ADD COLUMN IF NOT EXISTS education_level_code TEXT NOT NULL DEFAULT 'secondary'`,
+    `ALTER TABLE class_levels ADD COLUMN IF NOT EXISTS age_min INTEGER`,
+    `ALTER TABLE class_levels ADD COLUMN IF NOT EXISTS age_max INTEGER`,
+    `ALTER TABLE class_levels ADD COLUMN IF NOT EXISTS naming_convention TEXT DEFAULT ''`,
+    `ALTER TABLE class_levels ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 1`,
+    `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS education_level_code TEXT NOT NULL DEFAULT 'secondary'`,
+    `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS subject_group TEXT DEFAULT ''`,
+    `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS name_fr TEXT DEFAULT ''`,
+    `ALTER TABLE students ADD COLUMN IF NOT EXISTS education_level_code TEXT NOT NULL DEFAULT 'secondary'`,
+    `ALTER TABLE students ADD COLUMN IF NOT EXISTS nationality TEXT DEFAULT 'Cameroonian'`,
+    `ALTER TABLE students ADD COLUMN IF NOT EXISTS previous_school TEXT DEFAULT ''`,
+    `ALTER TABLE students ADD COLUMN IF NOT EXISTS previous_academic_records TEXT DEFAULT ''`,
+    `ALTER TABLE students ADD COLUMN IF NOT EXISTS allergies TEXT DEFAULT ''`,
+    `ALTER TABLE fee_structures ADD COLUMN IF NOT EXISTS education_level_code TEXT NOT NULL DEFAULT 'secondary'`,
+    `ALTER TABLE fee_structures ADD COLUMN IF NOT EXISTS meals_fee DOUBLE PRECISION NOT NULL DEFAULT 0`,
+    `ALTER TABLE fee_structures ADD COLUMN IF NOT EXISTS materials_fee DOUBLE PRECISION NOT NULL DEFAULT 0`,
+    `ALTER TABLE report_card_templates ADD COLUMN IF NOT EXISTS education_level_code TEXT NOT NULL DEFAULT 'secondary'`,
+    `ALTER TABLE admissions ADD COLUMN IF NOT EXISTS education_level_code TEXT NOT NULL DEFAULT 'secondary'`,
+  ];
+  for (const stmt of additiveAlters) {
+    await exec.execRaw(stmt).catch(() => {});
+  }
 
   // Stamp schema version so subsequent serverless cold starts complete in 1 single query
   const now = new Date().toISOString();

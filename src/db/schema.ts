@@ -2372,3 +2372,300 @@ export const whatsappAuditLogs = pgTable(
   (t) => [index('idx_wa_audit_school_created').on(t.schoolId, t.createdAt)]
 );
 
+// =========================================================================
+// NURSERY, PRIMARY & SECONDARY EDUCATION LEVEL ARCHITECTURE
+// =========================================================================
+
+export const educationLevels = pgTable('education_levels', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull().unique(),
+  name: text('name').notNull(),
+  nameFr: text('name_fr').notNull().default(''),
+  description: text('description').default(''),
+  assessmentMode: text('assessment_mode').notNull().default('continuous_and_exam'),
+  defaultNamingConvention: text('default_naming_convention').default(''),
+  ageRangeMin: integer('age_range_min').default(3),
+  ageRangeMax: integer('age_range_max').default(18),
+  admissionRequirementsJson: text('admission_requirements_json').notNull().default('[]'),
+  gradingPolicyJson: text('grading_policy_json').notNull().default('{}'),
+  attendancePolicyJson: text('attendance_policy_json').notNull().default('{}'),
+  timetablePolicyJson: text('timetable_policy_json').notNull().default('{}'),
+  promotionPolicyJson: text('promotion_policy_json').notNull().default('{}'),
+  reportCardPolicyJson: text('report_card_policy_json').notNull().default('{}'),
+  languagePolicyJson: text('language_policy_json').notNull().default('{}'),
+  isActive: integer('is_active').notNull().default(1),
+  isSystem: integer('is_system').notNull().default(0),
+  sortOrder: integer('sort_order').notNull().default(1),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const schoolEducationLevels = pgTable(
+  'school_education_levels',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    educationLevelId: text('education_level_id').notNull(),
+    educationLevelCode: text('education_level_code').notNull(),
+    isEnabled: integer('is_enabled').notNull().default(1),
+    namingConvention: text('naming_convention').default(''),
+    reportLanguageMode: text('report_language_mode').notNull().default('bilingual'),
+    assessmentConfigJson: text('assessment_config_json').notNull().default('{}'),
+    gradingConfigJson: text('grading_config_json').notNull().default('{}'),
+    promotionConfigJson: text('promotion_config_json').notNull().default('{}'),
+    admissionRequirementsJson: text('admission_requirements_json').notNull().default('[]'),
+    attendanceConfigJson: text('attendance_config_json').notNull().default('{}'),
+    timetableConfigJson: text('timetable_config_json').notNull().default('{}'),
+    feePolicyJson: text('fee_policy_json').notNull().default('{}'),
+    studentPortalEnabled: integer('student_portal_enabled').notNull().default(1),
+    parentPortalEnabled: integer('parent_portal_enabled').notNull().default(1),
+    moduleFlagsJson: text('module_flags_json').notNull().default('{}'),
+    updatedBy: text('updated_by').default('system'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [uniqueIndex('idx_sel_school_code').on(t.schoolId, t.educationLevelCode)]
+);
+
+export const nurseryLearningAreas = pgTable(
+  'nursery_learning_areas',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull().default('global'),
+    code: text('code').notNull(),
+    name: text('name').notNull(),
+    nameFr: text('name_fr').notNull().default(''),
+    category: text('category').notNull().default('development'),
+    description: text('description').default(''),
+    isActive: integer('is_active').notNull().default(1),
+    sortOrder: integer('sort_order').notNull().default(1),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [uniqueIndex('idx_nla_school_code').on(t.schoolId, t.code)]
+);
+
+export const nurseryAssessmentScales = pgTable(
+  'nursery_assessment_scales',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull().default('global'),
+    code: text('code').notNull(),
+    label: text('label').notNull(),
+    labelFr: text('label_fr').notNull().default(''),
+    description: text('description').default(''),
+    colorHex: text('color_hex').notNull().default('#2563eb'),
+    rankOrder: integer('rank_order').notNull().default(1),
+    isActive: integer('is_active').notNull().default(1),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [uniqueIndex('idx_nas_school_code').on(t.schoolId, t.code)]
+);
+
+export const nurseryAssessments = pgTable(
+  'nursery_assessments',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    studentId: text('student_id').notNull(),
+    classLevelId: text('class_level_id').notNull(),
+    classSectionId: text('class_section_id').default(''),
+    academicYearId: text('academic_year_id').notNull(),
+    periodId: text('period_id').notNull(),
+    learningAreaId: text('learning_area_id').notNull(),
+    scaleCode: text('scale_code').notNull(),
+    scaleLabel: text('scale_label').notNull(),
+    teacherComment: text('teacher_comment').default(''),
+    headTeacherComment: text('head_teacher_comment').default(''),
+    status: text('status').notNull().default('draft'),
+    recordedBy: text('recorded_by').notNull(),
+    approvedBy: text('approved_by'),
+    approvedAt: text('approved_at'),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('idx_na_unique').on(t.schoolId, t.studentId, t.learningAreaId, t.academicYearId, t.periodId),
+    index('idx_na_school_period').on(t.schoolId, t.academicYearId, t.periodId),
+  ]
+);
+
+export const nurseryReportCards = pgTable(
+  'nursery_report_cards',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    reportNumber: text('report_number').notNull().unique(),
+    verificationCode: text('verification_code').notNull().unique(),
+    studentId: text('student_id').notNull(),
+    classLevelId: text('class_level_id').notNull(),
+    classSectionId: text('class_section_id').default(''),
+    academicYearId: text('academic_year_id').notNull(),
+    periodId: text('period_id').notNull(),
+    languageMode: text('language_mode').notNull().default('bilingual'),
+    itemsJson: text('items_json').notNull().default('[]'),
+    attendanceSummaryJson: text('attendance_summary_json').notNull().default('{}'),
+    teacherComment: text('teacher_comment').default(''),
+    headTeacherComment: text('head_teacher_comment').default(''),
+    teacherName: text('teacher_name').default(''),
+    headTeacherName: text('head_teacher_name').default(''),
+    teacherSignatureUrl: text('teacher_signature_url').default(''),
+    headTeacherSignatureUrl: text('head_teacher_signature_url').default(''),
+    issuedAt: text('issued_at').notNull(),
+    status: text('status').notNull().default('issued'),
+    createdBy: text('created_by').notNull(),
+    approvedBy: text('approved_by'),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('idx_nrc_school_student').on(t.schoolId, t.studentId, t.academicYearId)]
+);
+
+export const studentAuthorizedPickups = pgTable(
+  'student_authorized_pickups',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    studentId: text('student_id').notNull(),
+    fullName: text('full_name').notNull(),
+    relationship: text('relationship').notNull(),
+    phone: text('phone').notNull(),
+    idType: text('id_type').default('National ID'),
+    idNumberMasked: text('id_number_masked').default(''),
+    isActive: integer('is_active').notNull().default(1),
+    createdBy: text('created_by').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('idx_sap_school_student').on(t.schoolId, t.studentId)]
+);
+
+export const studentCheckins = pgTable(
+  'student_checkins',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    studentId: text('student_id').notNull(),
+    educationLevelCode: text('education_level_code').notNull().default('nursery'),
+    checkDate: text('check_date').notNull(),
+    checkInTime: text('check_in_time'),
+    checkInBy: text('check_in_by').default(''),
+    droppedOffBy: text('dropped_off_by').default(''),
+    checkOutTime: text('check_out_time'),
+    checkOutBy: text('check_out_by').default(''),
+    collectedByName: text('collected_by_name').default(''),
+    collectedByRelationship: text('collected_by_relationship').default(''),
+    idVerified: integer('id_verified').notNull().default(0),
+    authorizedPersonId: text('authorized_person_id'),
+    notes: text('notes').default(''),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('idx_sci_school_date').on(t.schoolId, t.checkDate, t.studentId)]
+);
+
+export const primaryAssessments = pgTable(
+  'primary_assessments',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    studentId: text('student_id').notNull(),
+    subjectId: text('subject_id').notNull(),
+    classLevelId: text('class_level_id').notNull(),
+    classSectionId: text('class_section_id').default(''),
+    academicYearId: text('academic_year_id').notNull(),
+    periodId: text('period_id').notNull(),
+    assessmentType: text('assessment_type').notNull().default('ca'),
+    title: text('title').notNull(),
+    score: doublePrecision('score').notNull().default(0),
+    maxScore: doublePrecision('max_score').notNull().default(20),
+    weightPct: doublePrecision('weight_pct').notNull().default(10),
+    teacherRemarks: text('teacher_remarks').default(''),
+    status: text('status').notNull().default('draft'),
+    recordedBy: text('recorded_by').notNull(),
+    approvedBy: text('approved_by'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [index('idx_pa_school_student_period').on(t.schoolId, t.studentId, t.academicYearId, t.periodId)]
+);
+
+export const primaryReportCards = pgTable(
+  'primary_report_cards',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    reportNumber: text('report_number').notNull().unique(),
+    verificationCode: text('verification_code').notNull().unique(),
+    studentId: text('student_id').notNull(),
+    classLevelId: text('class_level_id').notNull(),
+    classSectionId: text('class_section_id').default(''),
+    academicYearId: text('academic_year_id').notNull(),
+    periodId: text('period_id').notNull(),
+    languageMode: text('language_mode').notNull().default('bilingual'),
+    subjectsJson: text('subjects_json').notNull().default('[]'),
+    totalScore: doublePrecision('total_score').notNull().default(0),
+    maxPossibleScore: doublePrecision('max_possible_score').notNull().default(0),
+    averageScore: doublePrecision('average_score').notNull().default(0),
+    averageOutOf: doublePrecision('average_out_of').notNull().default(20),
+    gradeLabel: text('grade_label').default(''),
+    classPosition: integer('class_position'),
+    classSize: integer('class_size'),
+    conduct: text('conduct').default('Good'),
+    attendanceSummaryJson: text('attendance_summary_json').notNull().default('{}'),
+    teacherComment: text('teacher_comment').default(''),
+    headTeacherComment: text('head_teacher_comment').default(''),
+    promotionDecision: text('promotion_decision').default('pending'),
+    teacherName: text('teacher_name').default(''),
+    headTeacherName: text('head_teacher_name').default(''),
+    issuedAt: text('issued_at').notNull(),
+    status: text('status').notNull().default('issued'),
+    createdBy: text('created_by').notNull(),
+    approvedBy: text('approved_by'),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('idx_prc_school_student').on(t.schoolId, t.studentId, t.academicYearId)]
+);
+
+export const studentPromotions = pgTable(
+  'student_promotions',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    studentId: text('student_id').notNull(),
+    educationLevelCode: text('education_level_code').notNull(),
+    fromAcademicYearId: text('from_academic_year_id').notNull(),
+    toAcademicYearId: text('to_academic_year_id').default(''),
+    fromClassLevelId: text('from_class_level_id').notNull(),
+    toClassLevelId: text('to_class_level_id').default(''),
+    fromSectionId: text('from_section_id').default(''),
+    toSectionId: text('to_section_id').default(''),
+    decision: text('decision').notNull().default('promoted'),
+    averageScore: doublePrecision('average_score'),
+    attendanceRate: doublePrecision('attendance_rate'),
+    reason: text('reason').default(''),
+    status: text('status').notNull().default('pending'),
+    requestedBy: text('requested_by').notNull(),
+    approvedBy: text('approved_by'),
+    approvedAt: text('approved_at'),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('idx_sp_school_student').on(t.schoolId, t.studentId, t.status)]
+);
+
+export const educationLevelRoleScopes = pgTable(
+  'education_level_role_scopes',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    roleCode: text('role_code').notNull(),
+    userId: text('user_id').default(''),
+    educationLevelCode: text('education_level_code').notNull(),
+    allowedClassIdsJson: text('allowed_class_ids_json').notNull().default('[]'),
+    allowedDepartmentIdsJson: text('allowed_department_ids_json').notNull().default('[]'),
+    canViewMedical: integer('can_view_medical').notNull().default(0),
+    updatedBy: text('updated_by').default('system'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [index('idx_elrs_school_role').on(t.schoolId, t.roleCode, t.userId)]
+);
+
+

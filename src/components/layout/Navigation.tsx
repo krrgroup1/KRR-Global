@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTenant } from '../../context/TenantContext.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { apiClient } from '../../services/api/apiClient.ts';
 import {
   ShieldCheck,
   Palette,
@@ -49,9 +50,35 @@ export const Navigation: React.FC<NavigationProps> = ({ activeTab, setActiveTab 
   const { currentConfig, hasPendingDraftChanges, completeConfig } = useTenant();
   const { currentUser, activeRole, hasPerm, portalResolution } = useAuth();
   const [showDisabledForAdmins, setShowDisabledForAdmins] = useState(false);
+  const [enabledLevelCodes, setEnabledLevelCodes] = useState<string[] | null>(null);
 
   const isTrueSuperAdmin = currentUser.role === 'super_admin' || activeRole === 'super_admin';
   const isAdmin = isTrueSuperAdmin || ['school_admin', 'principal'].includes(activeRole);
+
+  useEffect(() => {
+    let active = true;
+    apiClient
+      .get('/education/my-levels')
+      .then((res) => {
+        if (!active) return;
+        const list = Array.isArray(res?.enabledLevels) ? res.enabledLevels.map((l: any) => String(l.code)) : [];
+        setEnabledLevelCodes(list);
+      })
+      .catch(() => {
+        if (active) setEnabledLevelCodes(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.id, currentConfig?.schoolId]);
+
+  const hasNurseryLevel = isTrueSuperAdmin || (enabledLevelCodes ? enabledLevelCodes.includes('nursery') : false);
+  const hasPrimaryLevel = isTrueSuperAdmin || (enabledLevelCodes ? enabledLevelCodes.includes('primary') : false);
+  const isParentOrLeader =
+    isTrueSuperAdmin ||
+    ['guardian', 'parent', 'school_admin', 'principal', 'vice_principal', 'head_teacher', 'school_proprietor'].includes(
+      activeRole
+    );
 
   const isModuleActive = (moduleId: string) => {
     return currentConfig.modules[moduleId as any] ?? true;
@@ -130,6 +157,12 @@ export const Navigation: React.FC<NavigationProps> = ({ activeTab, setActiveTab 
         ...(['school_admin', 'principal'].includes(activeRole) || hasPerm('administration', 'manage')
           ? [{ id: 'super_parent_services', label: 'Parent Services & Portal', icon: Users }]
           : []),
+        ...(hasNurseryLevel ? [{ id: 'mod_nursery', label: 'Nursery Management', icon: GraduationCap }] : []),
+        ...(hasPrimaryLevel ? [{ id: 'mod_primary', label: 'Primary Management', icon: Layers }] : []),
+        ...(isParentOrLeader ? [{ id: 'mod_unified_parent', label: 'My Children (All Levels)', icon: Users }] : []),
+        ...(hasNurseryLevel || hasPrimaryLevel
+          ? [{ id: 'mod_education_fees', label: 'Level Fee Structures', icon: DollarSign }]
+          : []),
       ],
     });
   } else {
@@ -137,6 +170,11 @@ export const Navigation: React.FC<NavigationProps> = ({ activeTab, setActiveTab 
       title: 'SUPER ADMIN CONTROL CENTER',
       items: [
         { id: 'portal_super_admin', label: 'Executive Control Hub', icon: LayoutDashboard, highlight: true },
+        { id: 'super_education_levels', label: 'Education Levels & Config', icon: Layers },
+        { id: 'mod_nursery', label: 'Nursery Management', icon: GraduationCap },
+        { id: 'mod_primary', label: 'Primary Management', icon: FolderTree },
+        { id: 'mod_education_fees', label: 'Level Fee Structures', icon: DollarSign },
+        { id: 'mod_unified_parent', label: 'My Children (All Levels)', icon: Users },
         { id: 'super_parent_services', label: 'Parent Services & Portal', icon: Users },
         { id: 'super_cameroon_academic', label: 'Bilingual Systems & Trades', icon: FolderTree },
         { id: 'super_fee_receipts', label: 'Fee Schedules & Receipts', icon: CreditCard },

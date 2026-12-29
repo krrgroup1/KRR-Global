@@ -2289,7 +2289,7 @@ export async function ensureReportCardGovernanceSeeds(now = new Date().toISOStri
   }
 }
 
-export const PLATFORM_SEED_VERSION = '2026-12-29-v8';
+export const PLATFORM_SEED_VERSION = '2026-12-29-v9';
 
 export async function seedWhatsappDefaults(): Promise<void> {
   const now = new Date().toISOString();
@@ -2633,6 +2633,335 @@ export async function seedWhatsappDefaults(): Promise<void> {
       ON CONFLICT (id) DO NOTHING`,
       [t.id, t.name, t.language, t.category, t.body, JSON.stringify(t.vars), t.eventKey, now, now]
     ).catch(() => {});
+  }
+}
+
+export async function seedEducationLevelDefaults(): Promise<void> {
+  const now = new Date().toISOString();
+
+  // 1. Global Education Level Registry (Nursery, Primary, Secondary)
+  const levels = [
+    {
+      id: 'edlvl_nursery',
+      code: 'nursery',
+      name: 'Nursery Education',
+      nameFr: 'Éducation Maternelle',
+      description: 'Early childhood qualitative learning, developmental observation, safe check-in/check-out, and parent communication.',
+      assessmentMode: 'qualitative',
+      naming: 'Nursery 1–3',
+      ageMin: 3,
+      ageMax: 5,
+      sortOrder: 1,
+      admissionReqs: ['Birth Certificate', 'Immunization Card', 'Passport Photograph (x2)', 'Parent/Guardian ID Copy', 'Authorized Collection List', 'Emergency & Allergy Form'],
+      gradingPolicy: { scaleType: 'qualitative', numericMarksEnabled: false, defaultScales: ['excellent', 'very_good', 'good', 'developing', 'needs_improvement'] },
+      attendancePolicy: { requireCheckInOut: true, requireAuthorizedPickupId: true, notifyParentsOnAbsence: true },
+      timetablePolicy: { activityBased: true, dailyStart: '07:45', dailyEnd: '13:30', napTimeEnabled: true },
+      promotionPolicy: { requireNumericAverage: false, requireTeacherAssessment: true, requireHeadTeacherApproval: true },
+      reportCardPolicy: { format: 'qualitative_developmental', showSignatures: ['teacher', 'head_teacher'], showAttendance: true, defaultLanguage: 'bilingual' },
+      languagePolicy: { supported: ['en', 'fr', 'bilingual'], defaultMode: 'bilingual' },
+    },
+    {
+      id: 'edlvl_primary',
+      code: 'primary',
+      name: 'Primary Education',
+      nameFr: 'Éducation Primaire',
+      description: 'Foundational literacy, numeracy, sciences, continuous assessment, weighted exams, and bilingual A4 report cards.',
+      assessmentMode: 'continuous_and_exam',
+      naming: 'Class 1–6',
+      ageMin: 6,
+      ageMax: 11,
+      sortOrder: 2,
+      admissionReqs: ['Birth Certificate', 'Previous School Report (if applicable)', 'Passport Photograph (x2)', 'Parent/Guardian ID Copy', 'Medical Clearance Form'],
+      gradingPolicy: {
+        scaleType: 'numeric_weighted',
+        maxScore: 20,
+        passAverage: 10,
+        weights: { exercise: 10, assignment: 10, ca: 20, test: 10, midterm: 15, term_exam: 35 },
+        bands: [
+          { min: 18, max: 20, grade: 'A+', remark: 'Outstanding' },
+          { min: 16, max: 17.99, grade: 'A', remark: 'Excellent' },
+          { min: 14, max: 15.99, grade: 'B+', remark: 'Very Good' },
+          { min: 12, max: 13.99, grade: 'B', remark: 'Good' },
+          { min: 10, max: 11.99, grade: 'C', remark: 'Fair / Pass' },
+          { min: 0, max: 9.99, grade: 'D', remark: 'Needs Improvement' },
+        ],
+      },
+      attendancePolicy: { requireCheckInOut: false, subjectAttendanceEnabled: false, notifyParentsOnAbsence: true },
+      timetablePolicy: { activityBased: false, dailyStart: '07:30', dailyEnd: '15:00', periodsPerDay: 8 },
+      promotionPolicy: { requireNumericAverage: true, minAverageOutOf20: 10, minAttendancePct: 75, requireHeadTeacherApproval: true },
+      reportCardPolicy: { format: 'primary_a4_bilingual', showClassPosition: true, showConduct: true, showAttendance: true, defaultLanguage: 'bilingual' },
+      languagePolicy: { supported: ['en', 'fr', 'bilingual'], defaultMode: 'bilingual' },
+    },
+    {
+      id: 'edlvl_secondary',
+      code: 'secondary',
+      name: 'Secondary Education',
+      nameFr: 'Enseignement Secondaire',
+      description: 'General and Technical Secondary Education (Forms 1–5, Lower & Upper Sixth, MINESEC bilingual report cards preserved intact).',
+      assessmentMode: 'secondary_minesec',
+      naming: 'Forms 1–5 & Sixth Form',
+      ageMin: 11,
+      ageMax: 19,
+      sortOrder: 3,
+      admissionReqs: ['First School Leaving Certificate (FSLC) / CEP', 'Birth Certificate', 'Previous Term Transcript', 'Passport Photograph (x2)', 'Medical Certificate'],
+      gradingPolicy: { scaleType: 'secondary_minesec', maxScore: 20, passAverage: 10, preserveExistingEngine: true },
+      attendancePolicy: { requireCheckInOut: false, subjectAttendanceEnabled: true, notifyParentsOnAbsence: true },
+      timetablePolicy: { activityBased: false, dailyStart: '07:30', dailyEnd: '15:30', periodsPerDay: 9 },
+      promotionPolicy: { requireNumericAverage: true, minAverageOutOf20: 10, preserveExistingEngine: true },
+      reportCardPolicy: { format: 'minesec_secondary', preserveExistingEngine: true, defaultLanguage: 'bilingual' },
+      languagePolicy: { supported: ['en', 'fr', 'bilingual'], defaultMode: 'bilingual' },
+    },
+  ];
+
+  for (const lvl of levels) {
+    await dbExecute(
+      `INSERT INTO education_levels (
+        id, code, name, name_fr, description, assessment_mode, default_naming_convention,
+        age_range_min, age_range_max, admission_requirements_json, grading_policy_json,
+        attendance_policy_json, timetable_policy_json, promotion_policy_json,
+        report_card_policy_json, language_policy_json, is_active, is_system, sort_order,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)
+      ON CONFLICT (code) DO NOTHING`,
+      [
+        lvl.id,
+        lvl.code,
+        lvl.name,
+        lvl.nameFr,
+        lvl.description,
+        lvl.assessmentMode,
+        lvl.naming,
+        lvl.ageMin,
+        lvl.ageMax,
+        JSON.stringify(lvl.admissionReqs),
+        JSON.stringify(lvl.gradingPolicy),
+        JSON.stringify(lvl.attendancePolicy),
+        JSON.stringify(lvl.timetablePolicy),
+        JSON.stringify(lvl.promotionPolicy),
+        JSON.stringify(lvl.reportCardPolicy),
+        JSON.stringify(lvl.languagePolicy),
+        lvl.sortOrder,
+        now,
+        now,
+      ]
+    ).catch(() => {});
+  }
+
+  // 2. Global 12 Nursery Learning Areas (EN & FR)
+  const learningAreas = [
+    { code: 'language_dev', name: 'Language Development', nameFr: 'Développement du Langage', cat: 'literacy', order: 1 },
+    { code: 'early_literacy', name: 'Early Literacy', nameFr: 'Pré-lecture et Écriture', cat: 'literacy', order: 2 },
+    { code: 'early_numeracy', name: 'Early Numeracy', nameFr: 'Éveil Mathématique', cat: 'numeracy', order: 3 },
+    { code: 'env_awareness', name: 'Environmental Awareness', nameFr: 'Éveil à l\'Environnement', cat: 'discovery', order: 4 },
+    { code: 'creative_arts', name: 'Creative Arts', nameFr: 'Arts Plastiques et Créatifs', cat: 'arts', order: 5 },
+    { code: 'music_movement', name: 'Music and Movement', nameFr: 'Musique et Mouvement', cat: 'arts', order: 6 },
+    { code: 'physical_dev', name: 'Physical Development', nameFr: 'Développement Physique', cat: 'motor', order: 7 },
+    { code: 'social_emotional', name: 'Social and Emotional Development', nameFr: 'Développement Socio-émotionnel', cat: 'social', order: 8 },
+    { code: 'personal_hygiene', name: 'Personal Hygiene', nameFr: 'Hygiène Personnelle', cat: 'health', order: 9 },
+    { code: 'comm_skills', name: 'Communication Skills', nameFr: 'Compétences en Communication', cat: 'social', order: 10 },
+    { code: 'fine_motor', name: 'Fine Motor Skills', nameFr: 'Motricité Fine', cat: 'motor', order: 11 },
+    { code: 'gross_motor', name: 'Gross Motor Skills', nameFr: 'Motricité Globale', cat: 'motor', order: 12 },
+  ];
+  for (const la of learningAreas) {
+    await dbExecute(
+      `INSERT INTO nursery_learning_areas (
+        id, school_id, code, name, name_fr, category, description, is_active, sort_order, created_at, updated_at
+      ) VALUES (?, 'global', ?, ?, ?, ?, '', 1, ?, ?, ?)
+      ON CONFLICT (school_id, code) DO NOTHING`,
+      [`nla_glb_${la.code}`, la.code, la.name, la.nameFr, la.cat, la.order, now, now]
+    ).catch(() => {});
+  }
+
+  // 3. Global 5 Nursery Qualitative Assessment Scales
+  const scales = [
+    { code: 'excellent', label: 'Excellent', labelFr: 'Excellent', desc: 'Consistently demonstrates mastery and enthusiasm.', color: '#059669', rank: 5 },
+    { code: 'very_good', label: 'Very Good', labelFr: 'Très Bien', desc: 'Shows strong confidence and steady progress.', color: '#2563eb', rank: 4 },
+    { code: 'good', label: 'Good', labelFr: 'Bien', desc: 'Meets age-appropriate developmental expectations.', color: '#0284c7', rank: 3 },
+    { code: 'developing', label: 'Developing', labelFr: 'En Cours d\'Acquisition', desc: 'Making progress with gentle guidance and practice.', color: '#d97706', rank: 2 },
+    { code: 'needs_improvement', label: 'Needs Improvement', labelFr: 'À Encourager', desc: 'Requires additional encouragement and support.', color: '#e11d48', rank: 1 },
+  ];
+  for (const sc of scales) {
+    await dbExecute(
+      `INSERT INTO nursery_assessment_scales (
+        id, school_id, code, label, label_fr, description, color_hex, rank_order, is_active, created_at, updated_at
+      ) VALUES (?, 'global', ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      ON CONFLICT (school_id, code) DO NOTHING`,
+      [`nas_glb_${sc.code}`, sc.code, sc.label, sc.labelFr, sc.desc, sc.color, sc.rank, now, now]
+    ).catch(() => {});
+  }
+
+  // 4. Assign education levels to existing schools safely (preserve secondary for ALL; enable full trio on Oakridge)
+  const schools = await dbQueryAll<{ id: string }>(`SELECT id FROM schools`).catch(() => []);
+  for (const sch of schools) {
+    const isOakridge = sch.id === 'sch_oakridge';
+    for (const lvl of levels) {
+      const enabled = lvl.code === 'secondary' || isOakridge ? 1 : 0;
+      await dbExecute(
+        `INSERT INTO school_education_levels (
+          id, school_id, education_level_id, education_level_code, is_enabled,
+          naming_convention, report_language_mode, assessment_config_json,
+          grading_config_json, promotion_config_json, admission_requirements_json,
+          attendance_config_json, timetable_config_json, fee_policy_json,
+          student_portal_enabled, parent_portal_enabled, module_flags_json,
+          updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'bilingual', '{}', ?, ?, ?, ?, ?, '{}', ?, 1, '{}', 'system_seed', ?, ?)
+        ON CONFLICT (school_id, education_level_code) DO NOTHING`,
+        [
+          `sel_${sch.id}_${lvl.code}`,
+          sch.id,
+          lvl.id,
+          lvl.code,
+          enabled,
+          lvl.naming,
+          JSON.stringify(lvl.gradingPolicy),
+          JSON.stringify(lvl.promotionPolicy),
+          JSON.stringify(lvl.admissionReqs),
+          JSON.stringify(lvl.attendancePolicy),
+          JSON.stringify(lvl.timetablePolicy),
+          lvl.code === 'nursery' ? 0 : 1,
+          now,
+          now,
+        ]
+      ).catch(() => {});
+    }
+
+    // Seed default Nursery/Primary classes & Primary subjects on sch_oakridge ONLY if none exist for that level
+    if (isOakridge) {
+      const existingNur = await dbQueryOne<{ c: number | string }>(
+        `SELECT CAST(COUNT(*) AS INTEGER) as c FROM class_levels WHERE school_id = ? AND education_level_code = 'nursery'`,
+        [sch.id]
+      ).catch(() => ({ c: 0 }));
+      if (Number(existingNur?.c || 0) === 0) {
+        const nurClasses = [
+          { id: 'cl_nur_1', name: 'Nursery 1', code: 'NUR-1', level: 1, min: 3, max: 4 },
+          { id: 'cl_nur_2', name: 'Nursery 2', code: 'NUR-2', level: 2, min: 4, max: 5 },
+          { id: 'cl_nur_3', name: 'Nursery 3', code: 'NUR-3', level: 3, min: 5, max: 6 },
+        ];
+        for (const c of nurClasses) {
+          await dbExecute(
+            `INSERT INTO class_levels (id, school_id, name, code, numeric_level, education_level_code, age_min, age_max, naming_convention, sort_order, is_archived, status)
+             VALUES (?, ?, ?, ?, ?, 'nursery', ?, ?, 'Nursery 1–3', ?, 0, 'active')
+             ON CONFLICT (id) DO NOTHING`,
+            [c.id, sch.id, c.name, c.code, c.level, c.min, c.max, c.level]
+          ).catch(() => {});
+          await dbExecute(
+            `INSERT INTO class_sections (id, school_id, class_level_id, name, stream_name, room_number, capacity, max_enrollment, status)
+             VALUES (?, ?, ?, ?, 'A', ?, 25, 30, 'active')
+             ON CONFLICT (id) DO NOTHING`,
+            [`sec_${c.id}_a`, sch.id, c.id, `${c.name} A`, `N-${c.level}01`]
+          ).catch(() => {});
+        }
+      }
+
+      const existingPri = await dbQueryOne<{ c: number | string }>(
+        `SELECT CAST(COUNT(*) AS INTEGER) as c FROM class_levels WHERE school_id = ? AND education_level_code = 'primary'`,
+        [sch.id]
+      ).catch(() => ({ c: 0 }));
+      if (Number(existingPri?.c || 0) === 0) {
+        for (let i = 1; i <= 6; i++) {
+          const cid = `cl_pri_${i}`;
+          await dbExecute(
+            `INSERT INTO class_levels (id, school_id, name, code, numeric_level, education_level_code, age_min, age_max, naming_convention, sort_order, is_archived, status)
+             VALUES (?, ?, ?, ?, ?, 'primary', ?, ?, 'Class 1–6', ?, 0, 'active')
+             ON CONFLICT (id) DO NOTHING`,
+            [cid, sch.id, `Class ${i}`, `CLS-${i}`, i, 5 + i, 6 + i, i]
+          ).catch(() => {});
+          for (const st of ['A', 'B']) {
+            await dbExecute(
+              `INSERT INTO class_sections (id, school_id, class_level_id, name, stream_name, room_number, capacity, max_enrollment, status)
+               VALUES (?, ?, ?, ?, ?, ?, 35, 45, 'active')
+               ON CONFLICT (id) DO NOTHING`,
+              [`sec_${cid}_${st.toLowerCase()}`, sch.id, cid, `Class ${i} ${st}`, st, `P-${i}${st}`]
+            ).catch(() => {});
+          }
+        }
+      }
+
+      const existingPriSub = await dbQueryOne<{ c: number | string }>(
+        `SELECT CAST(COUNT(*) AS INTEGER) as c FROM subjects WHERE school_id = ? AND education_level_code = 'primary'`,
+        [sch.id]
+      ).catch(() => ({ c: 0 }));
+      if (Number(existingPriSub?.c || 0) === 0) {
+        const priSubjects = [
+          { code: 'PRI-ENG', name: 'English Language', nameFr: 'Langue Anglaise', group: 'Languages', coeff: 2 },
+          { code: 'PRI-FRE', name: 'French Language', nameFr: 'Langue Française', group: 'Languages', coeff: 2 },
+          { code: 'PRI-MAT', name: 'Mathematics', nameFr: 'Mathématiques', group: 'Core', coeff: 3 },
+          { code: 'PRI-SCI', name: 'General Science', nameFr: 'Sciences Générales', group: 'Sciences', coeff: 2 },
+          { code: 'PRI-ENV', name: 'Environmental Studies', nameFr: 'Études Environnementales', group: 'Sciences', coeff: 1 },
+          { code: 'PRI-SOC', name: 'Social Studies', nameFr: 'Sciences Sociales', group: 'Humanities', coeff: 1 },
+          { code: 'PRI-CIT', name: 'Citizenship Education', nameFr: 'Éducation à la Citoyenneté', group: 'Humanities', coeff: 1 },
+          { code: 'PRI-ICT', name: 'Computer Studies', nameFr: 'Informatique', group: 'Technology', coeff: 1 },
+          { code: 'PRI-RME', name: 'Religious and Moral Education', nameFr: 'Éducation Religieuse et Morale', group: 'Values', coeff: 1 },
+          { code: 'PRI-PHE', name: 'Physical Education', nameFr: 'Éducation Physique', group: 'Physical', coeff: 1 },
+          { code: 'PRI-ART', name: 'Creative Arts', nameFr: 'Arts Créatifs', group: 'Arts', coeff: 1 },
+          { code: 'PRI-HWR', name: 'Handwriting', nameFr: 'Écriture', group: 'Languages', coeff: 1 },
+          { code: 'PRI-RDG', name: 'Reading', nameFr: 'Lecture', group: 'Languages', coeff: 1 },
+          { code: 'PRI-PRA', name: 'Practical Activities', nameFr: 'Activités Pratiques', group: 'Practical', coeff: 1 },
+        ];
+        for (const s of priSubjects) {
+          await dbExecute(
+            `INSERT INTO subjects (id, school_id, code, name, name_fr, department, category, subject_group, is_compulsory, default_coefficient, pass_mark_percentage, education_level_code, language, theory_practical_type, is_archived, status)
+             VALUES (?, ?, ?, ?, ?, 'Primary', 'core', ?, 1, ?, 50, 'primary', 'bilingual', 'theory', 0, 'active')
+             ON CONFLICT (id) DO NOTHING`,
+            [`sub_${sch.id}_${s.code.toLowerCase()}`, sch.id, s.code, s.name, s.nameFr, s.group, s.coeff]
+          ).catch(() => {});
+        }
+      }
+    }
+
+    // 5. Add new configurable education-level roles safely (non-destructive)
+    const extraRoles = [
+      { code: 'school_proprietor', name: 'School Proprietor', level: 12, portal: 'portal_principal', slug: '/proprietor' },
+      { code: 'head_teacher', name: 'Head Teacher', level: 22, portal: 'portal_principal', slug: '/head-teacher' },
+      { code: 'nursery_coordinator', name: 'Nursery Coordinator', level: 32, portal: 'portal_academic_coordinator', slug: '/nursery-coordinator' },
+      { code: 'primary_coordinator', name: 'Primary Coordinator', level: 32, portal: 'portal_academic_coordinator', slug: '/primary-coordinator' },
+      { code: 'nursery_teacher', name: 'Nursery Teacher', level: 60, portal: 'portal_teacher', slug: '/nursery-teacher' },
+      { code: 'primary_teacher', name: 'Primary Teacher', level: 60, portal: 'portal_teacher', slug: '/primary-teacher' },
+      { code: 'secondary_teacher', name: 'Secondary Teacher', level: 60, portal: 'portal_teacher', slug: '/secondary-teacher' },
+      { code: 'class_teacher', name: 'Class Teacher', level: 58, portal: 'portal_teacher', slug: '/class-teacher' },
+      { code: 'subject_teacher', name: 'Subject Teacher', level: 62, portal: 'portal_teacher', slug: '/subject-teacher' },
+    ];
+    for (const r of extraRoles) {
+      const roleId = `rol_${sch.id}_${r.code}`;
+      await dbExecute(
+        `INSERT INTO roles (id, school_id, code, name, description, duty_post_code, hierarchy_level, is_system, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'active', ?, ?)
+         ON CONFLICT (school_id, code) DO NOTHING`,
+        [roleId, sch.id, r.code, r.name, `Education-level role: ${r.name}`, r.code, r.level, now, now]
+      ).catch(() => {});
+      await dbExecute(
+        `INSERT INTO duty_posts (id, school_id, code, name, description, department_scope, target_portal, fallback_portal, route_slug, is_portal_enabled, allow_direct_login, branding_override_json, sort_order, is_system, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'all', ?, 'portal_admin', ?, 1, 1, '{}', 40, 0, 'active', ?, ?)
+         ON CONFLICT (school_id, code) DO NOTHING`,
+        [`dp_${sch.id}_${r.code}`, sch.id, r.code, r.name, `Configurable duty post for ${r.name}`, r.portal, r.slug, now, now]
+      ).catch(() => {});
+
+      const perms: Array<[string, string[]]> = r.code.includes('proprietor') || r.code === 'head_teacher'
+        ? [
+            ['students', ['view', 'create', 'edit', 'export', 'print']],
+            ['attendance', ['view', 'create', 'edit', 'export']],
+            ['results', ['view', 'create', 'edit', 'approve', 'export', 'print']],
+            ['examinations', ['view', 'create', 'edit', 'approve']],
+            ['academic', ['view', 'configure']],
+            ['finance', ['view']],
+            ['communication', ['view', 'create']],
+          ]
+        : [
+            ['students', ['view', 'create', 'edit']],
+            ['attendance', ['view', 'create', 'edit']],
+            ['results', ['view', 'create', 'edit', 'print']],
+            ['assignments', ['view', 'create', 'edit']],
+            ['communication', ['view', 'create']],
+          ];
+      for (const [modKey, acts] of perms) {
+        await dbExecute(
+          `INSERT INTO role_permissions (id, school_id, role_id, module_key, actions_json)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (role_id, module_key) DO NOTHING`,
+          [`rp_${roleId}_${modKey}`, sch.id, roleId, modKey, JSON.stringify(acts)]
+        ).catch(() => {});
+      }
+    }
   }
 }
 
@@ -3099,6 +3428,7 @@ async function ensureCriticalExistingDbSeeds(): Promise<void> {
   }
 
   await seedWhatsappDefaults();
+  await seedEducationLevelDefaults();
 }
 
 export async function seedDatabaseIfEmpty() {
@@ -3701,6 +4031,7 @@ export async function seedDatabaseIfEmpty() {
 
   await ensurePlatformConfigSeeds();
   await seedWhatsappDefaults();
+  await seedEducationLevelDefaults();
   await dbExecute(
     `INSERT INTO _krr_schema_meta (id, version, updated_at)
      VALUES ('seed', ?, ?)

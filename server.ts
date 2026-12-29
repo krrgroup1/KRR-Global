@@ -28,6 +28,7 @@ import { validateStartupEnvironment } from './server/services/envSecretsService.
 import { enforceActiveSubscriptionMiddleware } from './server/services/subscriptionService.ts';
 import { buildDeveloperMarketplaceRouter } from './server/routesDeveloperMarketplace.ts';
 import { buildWhatsappRouter } from './server/routesWhatsapp.ts';
+import { buildEducationRouter } from './server/routesEducation.ts';
 import {
   getPrimaryDomain,
   getResolvedDomainConfig,
@@ -346,6 +347,7 @@ export async function createApp(): Promise<express.Express> {
   apiRouter.use(buildDomainsRouter());
   apiRouter.use(buildOperationsRouter());
   apiRouter.use(buildWhatsappRouter());
+  apiRouter.use(buildEducationRouter());
 
   app.use('/api/v1', apiRouter);
   app.use('/api', apiRouter);
