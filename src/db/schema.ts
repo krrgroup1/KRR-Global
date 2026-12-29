@@ -2000,3 +2000,375 @@ export const apiWebhookDeliveries = pgTable('api_webhook_deliveries', {
   deliveredAt: text('delivered_at'),
   createdAt: text('created_at').notNull(),
 });
+
+// ============================================================================
+// WHATSAPP CLOUD API COMMUNICATION & GEMINI AI ASSISTANT TABLES
+// ============================================================================
+
+export const whatsappConfig = pgTable('whatsapp_config', {
+  id: text('id').primaryKey(),
+  isEnabled: integer('is_enabled').notNull().default(0),
+  phoneNumberId: text('phone_number_id').notNull().default(''),
+  wabaId: text('waba_id').notNull().default(''),
+  metaAppId: text('meta_app_id').notNull().default(''),
+  encryptedAccessToken: text('encrypted_access_token').notNull().default(''),
+  encryptedAppSecret: text('encrypted_app_secret').notNull().default(''),
+  encryptedWebhookVerifyToken: text('encrypted_webhook_verify_token').notNull().default(''),
+  apiVersion: text('api_version').notNull().default('v22.0'),
+  defaultSenderName: text('default_sender_name').notNull().default('KRR Global'),
+  businessDisplayName: text('business_display_name').notNull().default('KRR Global School Management'),
+  defaultCountryCode: text('default_country_code').notNull().default('+237'),
+  connectionStatus: text('connection_status').notNull().default('not_configured'),
+  verifiedPhoneDisplay: text('verified_phone_display').notNull().default(''),
+  verifiedBusinessName: text('verified_business_name').notNull().default(''),
+  qualityRating: text('quality_rating').notNull().default(''),
+  lastVerifiedAt: text('last_verified_at'),
+  lastError: text('last_error').notNull().default(''),
+  maxRetries: integer('max_retries').notNull().default(3),
+  retryIntervalSeconds: integer('retry_interval_seconds').notNull().default(120),
+  dailySendLimit: integer('daily_send_limit').notNull().default(2000),
+  updatedBy: text('updated_by').notNull().default('system'),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const whatsappAiConfig = pgTable('whatsapp_ai_config', {
+  id: text('id').primaryKey(),
+  isEnabled: integer('is_enabled').notNull().default(0),
+  model: text('model').notNull().default('gemini-helium'),
+  thinkingLevel: text('thinking_level').notNull().default('low'),
+  assistantName: text('assistant_name').notNull().default('KRR Global Assistant'),
+  assistantDescription: text('assistant_description').notNull().default('Official WhatsApp support and guidance assistant for KRR Global.'),
+  systemInstructions: text('system_instructions').notNull().default(''),
+  responseLanguage: text('response_language').notNull().default('auto'),
+  responseStyle: text('response_style').notNull().default('professional'),
+  responseLength: text('response_length').notNull().default('concise'),
+  operatingHoursEnabled: integer('operating_hours_enabled').notNull().default(0),
+  operatingDaysJson: text('operating_days_json').notNull().default('[1,2,3,4,5,6]'),
+  operatingStartHour: integer('operating_start_hour').notNull().default(7),
+  operatingEndHour: integer('operating_end_hour').notNull().default(20),
+  timezone: text('timezone').notNull().default('Africa/Douala'),
+  welcomeMessageEn: text('welcome_message_en').notNull().default(''),
+  welcomeMessageFr: text('welcome_message_fr').notNull().default(''),
+  fallbackMessageEn: text('fallback_message_en').notNull().default(''),
+  fallbackMessageFr: text('fallback_message_fr').notNull().default(''),
+  offHoursMessageEn: text('off_hours_message_en').notNull().default(''),
+  offHoursMessageFr: text('off_hours_message_fr').notNull().default(''),
+  escalationKeywordsJson: text('escalation_keywords_json').notNull().default('[]'),
+  escalationContactName: text('escalation_contact_name').notNull().default('KRR Global Support Desk'),
+  escalationContactPhone: text('escalation_contact_phone').notNull().default(''),
+  escalationContactEmail: text('escalation_contact_email').notNull().default('kreboya603@gmail.com'),
+  maxHistoryTurns: integer('max_history_turns').notNull().default(6),
+  lastTestedAt: text('last_tested_at'),
+  lastTestStatus: text('last_test_status').notNull().default('untested'),
+  lastTestError: text('last_test_error').notNull().default(''),
+  updatedBy: text('updated_by').notNull().default('system'),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const whatsappKnowledgeBase = pgTable(
+  'whatsapp_knowledge_base',
+  {
+    id: text('id').primaryKey(),
+    category: text('category').notNull(),
+    title: text('title').notNull(),
+    content: text('content').notNull(),
+    keywordsJson: text('keywords_json').notNull().default('[]'),
+    language: text('language').notNull().default('both'),
+    isPublished: integer('is_published').notNull().default(1),
+    priority: integer('priority').notNull().default(10),
+    updatedBy: text('updated_by').notNull().default('system'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [index('idx_wa_kb_cat_pub').on(t.category, t.isPublished)]
+);
+
+export const whatsappTemplates = pgTable(
+  'whatsapp_templates',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull().default('global'),
+    name: text('name').notNull(),
+    language: text('language').notNull().default('en'),
+    category: text('category').notNull().default('UTILITY'),
+    source: text('source').notNull().default('local'),
+    metaTemplateId: text('meta_template_id').default(''),
+    metaStatus: text('meta_status').notNull().default('local_only'),
+    headerText: text('header_text').default(''),
+    bodyText: text('body_text').notNull(),
+    footerText: text('footer_text').default(''),
+    variablesJson: text('variables_json').notNull().default('[]'),
+    eventKey: text('event_key').default(''),
+    isEnabled: integer('is_enabled').notNull().default(1),
+    lastSyncedAt: text('last_synced_at'),
+    createdBy: text('created_by').notNull().default('system'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [index('idx_wa_tpl_school').on(t.schoolId, t.isEnabled)]
+);
+
+export const whatsappNotificationRules = pgTable('whatsapp_notification_rules', {
+  id: text('id').primaryKey(),
+  eventKey: text('event_key').notNull().unique(),
+  eventLabel: text('event_label').notNull(),
+  description: text('description').notNull().default(''),
+  isEnabled: integer('is_enabled').notNull().default(0),
+  recipientRolesJson: text('recipient_roles_json').notNull().default('[]'),
+  templateId: text('template_id').default(''),
+  fallbackTextEn: text('fallback_text_en').notNull().default(''),
+  fallbackTextFr: text('fallback_text_fr').notNull().default(''),
+  updatedBy: text('updated_by').notNull().default('system'),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const whatsappSchoolPermissions = pgTable('whatsapp_school_permissions', {
+  schoolId: text('school_id').primaryKey(),
+  isEnabled: integer('is_enabled').notNull().default(1),
+  allowBulk: integer('allow_bulk').notNull().default(1),
+  allowScheduled: integer('allow_scheduled').notNull().default(1),
+  allowDocuments: integer('allow_documents').notNull().default(1),
+  allowedRolesJson: text('allowed_roles_json').notNull().default('["super_admin","school_admin","principal","vice_principal","bursar","school_secretary"]'),
+  dailyLimit: integer('daily_limit').notNull().default(500),
+  sentTodayCount: integer('sent_today_count').notNull().default(0),
+  sentTodayDate: text('sent_today_date').notNull().default(''),
+  schoolNotificationsJson: text('school_notifications_json').notNull().default('{}'),
+  updatedBy: text('updated_by').notNull().default('system'),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const whatsappRecipientGroups = pgTable(
+  'whatsapp_recipient_groups',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    filterRolesJson: text('filter_roles_json').notNull().default('[]'),
+    filterClassIdsJson: text('filter_class_ids_json').notNull().default('[]'),
+    filterDepartmentIdsJson: text('filter_department_ids_json').notNull().default('[]'),
+    memberIdsJson: text('member_ids_json').notNull().default('[]'),
+    createdBy: text('created_by').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [index('idx_wa_groups_school').on(t.schoolId)]
+);
+
+export const whatsappCampaigns = pgTable(
+  'whatsapp_campaigns',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    title: text('title').notNull(),
+    category: text('category').notNull().default('announcement'),
+    notificationEventKey: text('notification_event_key').default(''),
+    targetMode: text('target_mode').notNull().default('roles'),
+    targetFilterJson: text('target_filter_json').notNull().default('{}'),
+    templateId: text('template_id').default(''),
+    messageBody: text('message_body').notNull(),
+    documentUrl: text('document_url').default(''),
+    documentName: text('document_name').default(''),
+    documentMimeType: text('document_mime_type').default(''),
+    status: text('status').notNull().default('queued'),
+    scheduledAt: text('scheduled_at'),
+    totalRecipients: integer('total_recipients').notNull().default(0),
+    acceptedCount: integer('accepted_count').notNull().default(0),
+    deliveredCount: integer('delivered_count').notNull().default(0),
+    readCount: integer('read_count').notNull().default(0),
+    failedCount: integer('failed_count').notNull().default(0),
+    skippedCount: integer('skipped_count').notNull().default(0),
+    createdByUserId: text('created_by_user_id').notNull(),
+    createdByName: text('created_by_name').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [index('idx_wa_camp_school_status').on(t.schoolId, t.status, t.createdAt)]
+);
+
+export const whatsappMessages = pgTable(
+  'whatsapp_messages',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull().default('global'),
+    campaignId: text('campaign_id'),
+    conversationId: text('conversation_id'),
+    direction: text('direction').notNull().default('outbound'),
+    category: text('category').notNull().default('announcement'),
+    notificationEventKey: text('notification_event_key').default(''),
+    recipientUserId: text('recipient_user_id'),
+    recipientRole: text('recipient_role').default(''),
+    recipientName: text('recipient_name').default(''),
+    recipientPhone: text('recipient_phone').notNull(),
+    messageType: text('message_type').notNull().default('text'),
+    templateName: text('template_name').default(''),
+    templateLanguage: text('template_language').default('en'),
+    templateVarsJson: text('template_vars_json').default('[]'),
+    bodyText: text('body_text').notNull().default(''),
+    documentUrl: text('document_url').default(''),
+    documentName: text('document_name').default(''),
+    metaMessageId: text('meta_message_id'),
+    idempotencyKey: text('idempotency_key'),
+    status: text('status').notNull().default('queued'),
+    failureCode: text('failure_code').default(''),
+    failureReason: text('failure_reason').default(''),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(3),
+    nextRetryAt: text('next_retry_at'),
+    scheduledAt: text('scheduled_at'),
+    acceptedAt: text('accepted_at'),
+    sentAt: text('sent_at'),
+    deliveredAt: text('delivered_at'),
+    readAt: text('read_at'),
+    failedAt: text('failed_at'),
+    aiGenerated: integer('ai_generated').notNull().default(0),
+    modelUsed: text('model_used').default(''),
+    createdByUserId: text('created_by_user_id').default('system'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_wa_msg_school_created').on(t.schoolId, t.createdAt),
+    index('idx_wa_msg_status_retry').on(t.status, t.nextRetryAt),
+    index('idx_wa_msg_meta_id').on(t.metaMessageId),
+    index('idx_wa_msg_conv').on(t.conversationId, t.createdAt),
+  ]
+);
+
+export const whatsappDeliveryEvents = pgTable(
+  'whatsapp_delivery_events',
+  {
+    id: text('id').primaryKey(),
+    metaEventKey: text('meta_event_key').notNull().unique(),
+    metaMessageId: text('meta_message_id').notNull(),
+    messageId: text('message_id'),
+    schoolId: text('school_id').default('global'),
+    eventType: text('event_type').notNull(),
+    status: text('status').notNull(),
+    rawPayloadJson: text('raw_payload_json').notNull(),
+    errorCode: text('error_code').default(''),
+    errorMessage: text('error_message').default(''),
+    eventTimestamp: text('event_timestamp').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('idx_wa_del_msg').on(t.metaMessageId)]
+);
+
+export const whatsappConversations = pgTable(
+  'whatsapp_conversations',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id'),
+    contactPhone: text('contact_phone').notNull(),
+    contactName: text('contact_name').notNull().default(''),
+    linkedUserId: text('linked_user_id'),
+    linkedRole: text('linked_role').default(''),
+    language: text('language').notNull().default('en'),
+    status: text('status').notNull().default('ai_active'),
+    assignedUserId: text('assigned_user_id'),
+    assignedUserName: text('assigned_user_name').default(''),
+    lastMessageAt: text('last_message_at').notNull(),
+    lastInboundAt: text('last_inbound_at'),
+    lastMessagePreview: text('last_message_preview').default(''),
+    unreadCount: integer('unread_count').notNull().default(0),
+    escalationReason: text('escalation_reason').default(''),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [index('idx_wa_conv_phone').on(t.contactPhone), index('idx_wa_conv_status').on(t.status, t.lastMessageAt)]
+);
+
+export const whatsappSupportTickets = pgTable(
+  'whatsapp_support_tickets',
+  {
+    id: text('id').primaryKey(),
+    ticketNumber: text('ticket_number').notNull().unique(),
+    conversationId: text('conversation_id').notNull(),
+    schoolId: text('school_id'),
+    contactPhone: text('contact_phone').notNull(),
+    contactName: text('contact_name').default(''),
+    subject: text('subject').notNull(),
+    summary: text('summary').notNull().default(''),
+    priority: text('priority').notNull().default('normal'),
+    status: text('status').notNull().default('open'),
+    assignedUserId: text('assigned_user_id'),
+    assignedUserName: text('assigned_user_name').default(''),
+    resolutionNote: text('resolution_note').default(''),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    resolvedAt: text('resolved_at'),
+  },
+  (t) => [index('idx_wa_tkt_status').on(t.status, t.createdAt)]
+);
+
+export const whatsappConsents = pgTable(
+  'whatsapp_consents',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull().default('global'),
+    phoneE164: text('phone_e164').notNull(),
+    userId: text('user_id'),
+    role: text('role').default(''),
+    displayName: text('display_name').default(''),
+    consentStatus: text('consent_status').notNull().default('opted_in'),
+    source: text('source').notNull().default('admin'),
+    optedInAt: text('opted_in_at'),
+    optedOutAt: text('opted_out_at'),
+    optOutReason: text('opt_out_reason').default(''),
+    updatedBy: text('updated_by').default('system'),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [index('idx_wa_consent_school_phone').on(t.schoolId, t.phoneE164)]
+);
+
+export const whatsappAiLogs = pgTable(
+  'whatsapp_ai_logs',
+  {
+    id: text('id').primaryKey(),
+    conversationId: text('conversation_id'),
+    schoolId: text('school_id'),
+    contactPhone: text('contact_phone').notNull(),
+    inboundText: text('inbound_text').notNull(),
+    replyText: text('reply_text').default(''),
+    knowledgeBaseIdsJson: text('knowledge_base_ids_json').notNull().default('[]'),
+    escalated: integer('escalated').notNull().default(0),
+    modelUsed: text('model_used').default(''),
+    latencyMs: integer('latency_ms').notNull().default(0),
+    status: text('status').notNull(),
+    errorMessage: text('error_message').default(''),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('idx_wa_ai_log_created').on(t.createdAt)]
+);
+
+export const whatsappWebhookEvents = pgTable('whatsapp_webhook_events', {
+  id: text('id').primaryKey(),
+  eventDedupKey: text('event_dedup_key').notNull().unique(),
+  eventType: text('event_type').notNull(),
+  phoneNumberId: text('phone_number_id').default(''),
+  signatureValid: integer('signature_valid').notNull().default(0),
+  payloadJson: text('payload_json').notNull(),
+  processed: integer('processed').notNull().default(0),
+  processingError: text('processing_error').default(''),
+  receivedAt: text('received_at').notNull(),
+  processedAt: text('processed_at'),
+});
+
+export const whatsappAuditLogs = pgTable(
+  'whatsapp_audit_logs',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').default('global'),
+    action: text('action').notNull(),
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id').notNull(),
+    actorUserId: text('actor_user_id').notNull(),
+    actorEmail: text('actor_email').notNull(),
+    actorRole: text('actor_role').notNull(),
+    details: text('details').notNull(),
+    metadataJson: text('metadata_json').default('{}'),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('idx_wa_audit_school_created').on(t.schoolId, t.createdAt)]
+);
+

@@ -255,6 +255,7 @@ const EXEMPT_PREFIXES = [
   '/gateway',
   '/finance/receipts/verify',
   '/report-cards/verify',
+  '/webhooks/whatsapp',
 ];
 
 export async function enforceActiveSubscriptionMiddleware(req: Request, res: Response, next: NextFunction) {

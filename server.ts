@@ -27,6 +27,7 @@ import { startReminderScheduler } from './server/services/reminderScheduler.ts';
 import { validateStartupEnvironment } from './server/services/envSecretsService.ts';
 import { enforceActiveSubscriptionMiddleware } from './server/services/subscriptionService.ts';
 import { buildDeveloperMarketplaceRouter } from './server/routesDeveloperMarketplace.ts';
+import { buildWhatsappRouter } from './server/routesWhatsapp.ts';
 import {
   getPrimaryDomain,
   getResolvedDomainConfig,
@@ -116,7 +117,16 @@ export async function createApp(): Promise<express.Express> {
     next();
   });
 
-  app.use(express.json({ limit: '16mb' }));
+  app.use(
+    express.json({
+      limit: '16mb',
+      verify: (req: any, _res, buf) => {
+        if (typeof req.originalUrl === 'string' && req.originalUrl.includes('/webhooks/whatsapp')) {
+          req.rawBody = Buffer.from(buf);
+        }
+      },
+    })
+  );
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
   // Live SEO & AdSense Compliance Endpoints (Root)
@@ -335,6 +345,7 @@ export async function createApp(): Promise<express.Express> {
   apiRouter.use(buildInfrastructureRouter());
   apiRouter.use(buildDomainsRouter());
   apiRouter.use(buildOperationsRouter());
+  apiRouter.use(buildWhatsappRouter());
 
   app.use('/api/v1', apiRouter);
   app.use('/api', apiRouter);

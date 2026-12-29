@@ -34,6 +34,8 @@ import { ParentServicesManager } from './components/superadmin/ParentServicesMan
 import { ReportCardStudio } from './components/superadmin/ReportCardStudio.tsx';
 import { CameroonAcademicCenter } from './components/superadmin/CameroonAcademicCenter.tsx';
 import { FeeReceiptCenter } from './components/superadmin/FeeReceiptCenter.tsx';
+import { WhatsAppAdminCenter } from './components/superadmin/WhatsAppAdminCenter.tsx';
+import { SchoolWhatsAppPortal } from './components/modules/SchoolWhatsAppPortal.tsx';
 import { PrincipalPortal, VicePrincipalPortal, AdministrationPortal } from './components/portals/ExecutivePortals.tsx';
 import { BursarPortal, SecretaryPortal, DisciplinePortal, SecurityPortal } from './components/portals/OperationalPortals.tsx';
 import { StaffTeacherPortal, StudentParentPortal } from './components/portals/AcademicCommunityPortals.tsx';
@@ -556,6 +558,8 @@ function MainApp() {
         return <CameroonAcademicCenter />;
       case 'super_fee_receipts':
         return <FeeReceiptCenter />;
+      case 'super_whatsapp':
+        return <WhatsAppAdminCenter />;
 
       // Individual Professional Duty Portals
       case 'portal_principal':
@@ -641,6 +645,8 @@ function MainApp() {
         return <DisciplinePortal onNavigate={handleNavigateTab} />;
       case 'mod_assignments':
         return <StaffTeacherPortal mode="teacher" onNavigate={handleNavigateTab} />;
+      case 'mod_whatsapp':
+        return <SchoolWhatsAppPortal />;
       case 'mod_hostel':
         return <GenericModuleView moduleId="hostel" onNavigate={handleNavigateTab} />;
 

@@ -78,6 +78,7 @@ export const Navigation: React.FC<NavigationProps> = ({ activeTab, setActiveTab 
     { id: 'ops_transport', moduleId: 'transport', perm: 'transport', label: getCustomLabel('transport', 'Transport & Fleet'), icon: Bus, isCore: false },
     { id: 'ops_documents', moduleId: 'school', perm: 'documents', label: 'Documents & Certificates', icon: FileText, isCore: true },
     { id: 'ops_comms', moduleId: 'communication', perm: 'communication', label: getCustomLabel('communication', 'Broadcasts & Messages'), icon: MessageSquare, isCore: false },
+    { id: 'mod_whatsapp', moduleId: 'communication', perm: 'communication', label: 'WhatsApp Messaging', icon: MessageSquare, isCore: false },
     { id: 'ops_payroll', moduleId: 'payroll', perm: 'payroll', label: getCustomLabel('payroll', 'Staff Payroll'), icon: CreditCard, isCore: false },
   ];
 
@@ -143,6 +144,7 @@ export const Navigation: React.FC<NavigationProps> = ({ activeTab, setActiveTab 
         { id: 'super_infrastructure', label: 'Cloud & Neon Infrastructure', icon: Server },
         { id: 'super_saas_billing', label: 'Payment Methods & SaaS', icon: CreditCard },
         { id: 'super_developer_marketplace', label: 'Developer API Marketplace', icon: Terminal },
+        { id: 'super_whatsapp', label: 'WhatsApp & AI Assistant', icon: MessageSquare },
         { id: 'super_cms_seo', label: 'Public Site, SEO & AdSense', icon: Globe },
         { id: 'super_user_provisioning', label: 'User Provisioning Center', icon: Users },
         { id: 'super_rbac_manager', label: 'Roles & Duty Posts (RBAC)', icon: KeyRound },

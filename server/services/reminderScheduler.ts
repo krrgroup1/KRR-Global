@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { dbQueryAll, dbQueryOne, dbExecute } from '../db.ts';
+import { processWhatsappQueueBatch } from './whatsappService.ts';
 import { sendTransactionalEmail } from './emailService.ts';
 import { runSubscriptionExpirationAndReminderSweep } from './subscriptionService.ts';
 
@@ -266,4 +267,17 @@ export function startReminderScheduler() {
       console.error('Subscription reminder scheduler interval error:', err?.message || err);
     });
   }, 15 * 60_000).unref();
+
+  // Persistent WhatsApp queue dispatcher (runs every 60s on long-lived servers)
+  setTimeout(() => {
+    processWhatsappQueueBatch(25).catch((err) => {
+      console.error('WhatsApp queue initial pass error:', err?.message || err);
+    });
+  }, 15_000).unref();
+
+  setInterval(() => {
+    processWhatsappQueueBatch(25).catch((err) => {
+      console.error('WhatsApp queue interval error:', err?.message || err);
+    });
+  }, 60_000).unref();
 }

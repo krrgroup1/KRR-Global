@@ -2289,7 +2289,352 @@ export async function ensureReportCardGovernanceSeeds(now = new Date().toISOStri
   }
 }
 
-export const PLATFORM_SEED_VERSION = '2026-12-28-v7';
+export const PLATFORM_SEED_VERSION = '2026-12-29-v8';
+
+export async function seedWhatsappDefaults(): Promise<void> {
+  const now = new Date().toISOString();
+
+  // 1. Singleton Meta WhatsApp Cloud API config (unconfigured until Super Admin enters real credentials or env vars)
+  await dbExecute(
+    `INSERT INTO whatsapp_config (
+      id, is_enabled, phone_number_id, waba_id, meta_app_id,
+      encrypted_access_token, encrypted_app_secret, encrypted_webhook_verify_token,
+      api_version, default_sender_name, business_display_name, default_country_code,
+      connection_status, max_retries, retry_interval_seconds, daily_send_limit,
+      updated_by, updated_at
+    ) VALUES (
+      'default', 0, '', '', '',
+      '', '', '',
+      'v22.0', 'KRR Global', 'KRR Global School Management', '+237',
+      'not_configured', 3, 120, 2000,
+      'system_seed', ?
+    ) ON CONFLICT (id) DO NOTHING`,
+    [now]
+  ).catch(() => {});
+
+  // 2. Singleton Gemini AI Assistant config (disabled until Super Admin activates and GEMINI_API_KEY is set on server)
+  const defaultInstructions = [
+    'You are the official KRR GLOBAL WhatsApp AI Assistant.',
+    'Respond professionally, warmly, and concisely in the user’s language (English or French).',
+    'Assist schools, principals, teachers, parents, students, and prospective subscribers with:',
+    '- Explaining KRR GLOBAL platform capabilities, bilingual school management, and portals.',
+    '- Guiding schools through onboarding, subscription plans, and manual payment activation via enabled MTN Mobile Money or Orange Money channels.',
+    '- Explaining QR report card and receipt verification (/verify), dashboard access, password recovery, and PWA installation.',
+    '- Answering frequently asked questions strictly using the supplied official knowledge base and live platform facts.',
+    'STRICT SAFETY & ACCURACY RULES:',
+    '- Never invent or confirm payments, subscription activations, account credentials, grades, attendance, or academic results.',
+    '- Never reveal private student data, passwords, API keys, tokens, or internal database details.',
+    '- If a request involves payment disputes, refunds, account verification, private student records, or anything outside your verified knowledge, politely escalate to KRR Global human support.',
+    '- Keep responses structured and easy to read on WhatsApp (short paragraphs or brief bullets).',
+  ].join('\n');
+
+  await dbExecute(
+    `INSERT INTO whatsapp_ai_config (
+      id, is_enabled, model, thinking_level, assistant_name, assistant_description,
+      system_instructions, response_language, response_style, response_length,
+      operating_hours_enabled, operating_days_json, operating_start_hour, operating_end_hour, timezone,
+      welcome_message_en, welcome_message_fr,
+      fallback_message_en, fallback_message_fr,
+      off_hours_message_en, off_hours_message_fr,
+      escalation_keywords_json, escalation_contact_name, escalation_contact_phone, escalation_contact_email,
+      max_history_turns, last_test_status, updated_by, updated_at
+    ) VALUES (
+      'default', 0, 'gemini-helium', 'low', 'KRR Global Assistant',
+      'Official bilingual WhatsApp support and guidance assistant for KRR Global.',
+      ?, 'auto', 'professional', 'concise',
+      0, '[1,2,3,4,5,6]', 7, 20, 'Africa/Douala',
+      'Welcome to KRR Global! I can help with school registration, subscription plans, MTN MoMo / Orange Money payments, QR report card verification, dashboard access, and support. How can I assist you today?',
+      'Bienvenue chez KRR Global ! Je peux vous aider pour l''inscription de votre école, les abonnements, les paiements MTN MoMo / Orange Money, la vérification QR des bulletins, l''accès au portail et l''assistance. Comment puis-je vous aider ?',
+      'I could not verify an exact answer to that request right now. Please reply with "support" to reach our human support team, or email kreboya603@gmail.com.',
+      'Je ne peux pas vérifier une réponse exacte à cette demande pour le moment. Répondez « support » pour joindre notre équipe humaine, ou écrivez à kreboya603@gmail.com.',
+      'Thank you for contacting KRR Global. Our support desk is currently outside operating hours. Your message has been recorded and our team will follow up when support resumes.',
+      'Merci d''avoir contacté KRR Global. Notre service d''assistance est actuellement hors des heures d''ouverture. Votre message est enregistré et notre équipe vous répondra dès la reprise.',
+      ?, 'KRR Global Support Desk', '', 'kreboya603@gmail.com',
+      6, 'untested', 'system_seed', ?
+    ) ON CONFLICT (id) DO NOTHING`,
+    [
+      defaultInstructions,
+      JSON.stringify(['human', 'agent', 'support', 'admin', 'humain', 'aide', 'plainte', 'complaint', 'refund', 'remboursement', 'urgent', 'dispute']),
+      now,
+    ]
+  ).catch(() => {});
+
+  // 3. Default Notification Rules (all start disabled so no unapproved sends occur)
+  const rules = [
+    {
+      id: 'war_student_reg',
+      eventKey: 'student_registration',
+      eventLabel: 'Student Registration Confirmation',
+      description: 'Notify parents/guardians and school administration when a new student admission is confirmed.',
+      roles: ['guardian', 'school_secretary', 'principal'],
+      en: 'Dear {{recipient_name}}, student registration has been confirmed at {{school_name}}. Reference: {{reference}}. Please check your parent portal for details.',
+      fr: 'Cher(ère) {{recipient_name}}, l\'inscription de l\'élève est confirmée à {{school_name}}. Référence : {{reference}}. Consultez votre portail parent pour les détails.',
+    },
+    {
+      id: 'war_fee_confirm',
+      eventKey: 'fee_confirmation',
+      eventLabel: 'Fee Payment & Receipt Confirmation',
+      description: 'Alert parents/guardians and the bursar when a verified tuition payment receipt is issued.',
+      roles: ['guardian', 'bursar'],
+      en: 'Dear {{recipient_name}}, a fee payment receipt ({{reference}}) has been issued by {{school_name}} for {{amount}}. Verify anytime at {{verify_url}}.',
+      fr: 'Cher(ère) {{recipient_name}}, un reçu de paiement ({{reference}}) a été émis par {{school_name}} pour {{amount}}. Vérifiez sur {{verify_url}}.',
+    },
+    {
+      id: 'war_sub_approval',
+      eventKey: 'subscription_approval',
+      eventLabel: 'Subscription Approval & Renewal',
+      description: 'Notify school administrators and subscribers when a KRR Global SaaS plan is approved or nearing renewal.',
+      roles: ['school_admin', 'principal'],
+      en: 'Hello {{recipient_name}}, your KRR Global subscription update for {{school_name}}: {{summary}}.',
+      fr: 'Bonjour {{recipient_name}}, mise à jour de votre abonnement KRR Global pour {{school_name}} : {{summary}}.',
+    },
+    {
+      id: 'war_exam_announce',
+      eventKey: 'examination_announcement',
+      eventLabel: 'Examination Announcement',
+      description: 'Broadcast official examination timetables and room notices to students, parents, and staff.',
+      roles: ['student', 'guardian', 'teacher', 'exam_officer'],
+      en: '{{school_name}} Examination Notice: {{summary}}. Please consult your authorized portal for the full timetable.',
+      fr: 'Avis d\'examen {{school_name}} : {{summary}}. Veuillez consulter votre portail autorisé pour le calendrier complet.',
+    },
+    {
+      id: 'war_report_card',
+      eventKey: 'report_card_available',
+      eventLabel: 'Report Card Available',
+      description: 'Inform parents/guardians and students when approved QR-secured report cards are ready.',
+      roles: ['guardian', 'student'],
+      en: 'Dear {{recipient_name}}, approved report cards for {{period}} at {{school_name}} are now available in the portal.',
+      fr: 'Cher(ère) {{recipient_name}}, les bulletins approuvés de {{period}} à {{school_name}} sont désormais disponibles sur le portail.',
+    },
+    {
+      id: 'war_school_meeting',
+      eventKey: 'school_meeting',
+      eventLabel: 'School Meeting Reminder',
+      description: 'Send reminders for PTA, staffroom, or executive meetings.',
+      roles: ['guardian', 'teacher', 'principal', 'vice_principal'],
+      en: 'Meeting Reminder from {{school_name}}: {{summary}} on {{date}}.',
+      fr: 'Rappel de réunion de {{school_name}} : {{summary}} le {{date}}.',
+    },
+    {
+      id: 'war_emergency',
+      eventKey: 'emergency_announcement',
+      eventLabel: 'Emergency Campus Announcement',
+      description: 'High-priority campus safety or schedule closure alerts for all eligible school roles.',
+      roles: ['guardian', 'student', 'teacher', 'principal', 'vice_principal', 'bursar', 'school_secretary', 'discipline_master', 'security_supervisor'],
+      en: 'URGENT NOTICE — {{school_name}}: {{summary}}.',
+      fr: 'AVIS URGENT — {{school_name}} : {{summary}}.',
+    },
+    {
+      id: 'war_account_notice',
+      eventKey: 'account_notification',
+      eventLabel: 'Account & Portal Access Notification',
+      description: 'Send account readiness or portal login guidance (never passwords or raw tokens).',
+      roles: ['school_admin', 'teacher', 'guardian', 'student'],
+      en: 'Hello {{recipient_name}}, there is an account update for your {{school_name}} portal. Please sign in at {{portal_url}} to continue.',
+      fr: 'Bonjour {{recipient_name}}, une mise à jour concerne votre compte portail {{school_name}}. Connectez-vous sur {{portal_url}} pour continuer.',
+    },
+  ];
+  for (const r of rules) {
+    await dbExecute(
+      `INSERT INTO whatsapp_notification_rules (
+        id, event_key, event_label, description, is_enabled, recipient_roles_json,
+        template_id, fallback_text_en, fallback_text_fr, updated_by, updated_at
+      ) VALUES (?, ?, ?, ?, 0, ?, '', ?, ?, 'system_seed', ?)
+      ON CONFLICT (event_key) DO NOTHING`,
+      [r.id, r.eventKey, r.eventLabel, r.description, JSON.stringify(r.roles), r.en, r.fr, now]
+    ).catch(() => {});
+  }
+
+  // 4. Official Grounded Knowledge Base across all 12 requested categories
+  const kbItems = [
+    {
+      id: 'wakb_about_krr',
+      category: 'About KRR GLOBAL',
+      title: 'Overview of KRR Global School Management Platform',
+      language: 'both',
+      priority: 100,
+      keywords: ['krr', 'global', 'platform', 'about', 'overview', 'school management', 'bilingual', 'plateforme', 'gestion scolaire'],
+      content: 'KRR Global (https://krrglobal.online) is an enterprise multi-school management and academic governance platform serving English, French, and bilingual schools. It provides role-based portals for Super Admins, Principals, Vice Principals, Bursars, Secretaries, HODs, Exam Officers, Teachers, Discipline Masters, Security Leads, Students, and Parents/Guardians—plus QR-verified report cards and tuition receipts.',
+    },
+    {
+      id: 'wakb_school_reg',
+      category: 'School registration',
+      title: 'How a School Registers and Onboards on KRR Global',
+      language: 'both',
+      priority: 95,
+      keywords: ['register', 'registration', 'onboard', 'new school', 'create school', 'inscrire', 'inscription', 'nouvelle école'],
+      content: 'To register your school on KRR Global, visit https://krrglobal.online/pricing, choose a subscription plan (Starter Campus, Standard Bilingual, or Enterprise Multi-Campus), submit your school name, official email, phone number, and mobile money payment reference. Once verified and approved by the KRR Global team, your school workspace and authorized administrator portal are activated.',
+    },
+    {
+      id: 'wakb_sub_plans',
+      category: 'Subscription plans',
+      title: 'Official SaaS School & Developer API Subscription Plans',
+      language: 'both',
+      priority: 95,
+      keywords: ['plan', 'plans', 'pricing', 'price', 'cost', 'fcfa', 'starter', 'standard', 'enterprise', 'api', 'tarif', 'abonnement', 'prix'],
+      content: 'Current school subscription tiers (also read live from the database): Starter Campus (120,000 FCFA / 365 days, up to 350 students & 35 staff), Standard Bilingual (250,000 FCFA / 365 days, up to 1,200 students & 120 staff), and Enterprise Multi-Campus (480,000 FCFA / 365 days, up to 5,000 students & 400 staff). Developer API Marketplace tiers offer 25,000 / 250,000 / 2,000,000 monthly API requests with scoped live API keys.',
+    },
+    {
+      id: 'wakb_sub_activation',
+      category: 'Subscription activation',
+      title: 'How Subscription Activation & Verification Work',
+      language: 'both',
+      priority: 90,
+      keywords: ['activate', 'activation', 'pending', 'verify payment', 'transaction id', 'reference', 'activer', 'validation', 'renouvellement'],
+      content: 'After paying via an enabled payment method on https://krrglobal.online/pricing, submit your transaction reference on the subscription page. KRR Global administrators manually verify the payment against merchant statements before activating your plan. The AI assistant cannot confirm or activate payments automatically; for status checks on a submitted reference, ask to speak with human support.',
+    },
+    {
+      id: 'wakb_momo',
+      category: 'MTN Mobile Money',
+      title: 'Paying via MTN Mobile Money (MoMo)',
+      language: 'both',
+      priority: 90,
+      keywords: ['mtn', 'momo', 'mobile money', '*126#', 'transfer', 'paiement mtn'],
+      content: 'To pay using MTN Mobile Money (MoMo), dial *126#, select Transfer Money, send the exact plan amount to the live merchant number displayed on https://krrglobal.online/pricing, verify the account name, and keep your MoMo Transaction ID. Always confirm the latest merchant number directly on the pricing page before sending funds.',
+    },
+    {
+      id: 'wakb_om',
+      category: 'Orange Money',
+      title: 'Paying via Orange Money (OM)',
+      language: 'both',
+      priority: 90,
+      keywords: ['orange', 'om', 'orange money', '#150#', 'paiement orange'],
+      content: 'To pay using Orange Money (OM), dial #150#, authorize the payment to the official Orange Money merchant line displayed on https://krrglobal.online/pricing, and retain your OM Transaction Reference to submit for verification. Always confirm the current merchant number directly on the pricing page.',
+    },
+    {
+      id: 'wakb_account_mgmt',
+      category: 'Account management',
+      title: 'Login, Account Activation & Password Recovery',
+      language: 'both',
+      priority: 90,
+      keywords: ['login', 'sign in', 'password', 'forgot', 'reset', 'activate account', 'token', 'connexion', 'mot de passe', 'réinitialiser'],
+      content: 'Sign in using your authorized portal route (e.g., /principal, /bursar, /teacher, /student, /parent). First-time users with an activation token can use "Activate Account with Token" on the login screen. If you forgot your password, click "Forgot password?" to request a reset token from your school administrator or registered email. Never share your password or reset token in WhatsApp.',
+    },
+    {
+      id: 'wakb_dashboard',
+      category: 'School dashboard usage',
+      title: 'Role-Based School Portals & PWA Installation',
+      language: 'both',
+      priority: 85,
+      keywords: ['dashboard', 'portal', 'install', 'pwa', 'app', 'android', 'iphone', 'portail', 'tableau de bord', 'installer'],
+      content: 'Each staff member, student, and parent is routed to a role-specific portal governed by permissions. KRR Global can be installed directly as a Progressive Web App (PWA) from Chrome, Edge, or Safari ("Install app" or "Add to Home Screen") on Android, iPhone, iPad, Windows, Mac, and Chromebook for quick one-tap access.',
+    },
+    {
+      id: 'wakb_academic',
+      category: 'Academic management',
+      title: 'Bilingual Academic Structure, Marks & Timetables',
+      language: 'both',
+      priority: 85,
+      keywords: ['academic', 'classes', 'subjects', 'grades', 'marks', 'attendance', 'timetable', 'exam', 'bilingual', 'notes', 'présences', 'emploi du temps'],
+      content: 'Schools manage English and French subsystems, technical trades, classes, streams, subjects, coefficients, daily attendance registers, timetables, examination halls, and mark entry inside their dedicated tenant workspace. Final publication of marks and report cards follows school approval workflows.',
+    },
+    {
+      id: 'wakb_report_cards',
+      category: 'Report cards',
+      title: 'Report Card Submission, Downloads & QR Verification',
+      language: 'both',
+      priority: 90,
+      keywords: ['report card', 'bulletin', 'qr', 'verify', 'scanner', 'receipt', 'reçu', 'vérifier', 'transcript'],
+      content: 'Teachers enter sequence marks and submit them for HOD/Principal review. Approved report cards and tuition receipts carry cryptographic QR codes. Anyone can verify authenticity publicly at https://krrglobal.online/verify by scanning the QR code with their camera, uploading a QR photo/screenshot, or entering the verification code.',
+    },
+    {
+      id: 'wakb_support',
+      category: 'Technical support',
+      title: 'Technical Issues, Camera Access & Escalation',
+      language: 'both',
+      priority: 85,
+      keywords: ['bug', 'error', 'camera', 'not working', 'help', 'support', 'ticket', 'erreur', 'caméra', 'problème', 'assistance'],
+      content: 'If the QR scanner camera is blocked, allow camera access in your browser site settings or use the "Take QR Photo" / "Upload QR Image" option on /verify. For login failures, billing checks, or technical issues that cannot be resolved here, reply "support" or email kreboya603@gmail.com to escalate to our engineering team.',
+    },
+    {
+      id: 'wakb_contact',
+      category: 'Contact and assistance',
+      title: 'Official KRR Global Contact Channels',
+      language: 'both',
+      priority: 95,
+      keywords: ['contact', 'email', 'phone', 'office', 'address', 'yaounde', 'douala', 'contacter', 'téléphone'],
+      content: 'Official KRR Global Support Email: kreboya603@gmail.com. Website: https://krrglobal.online. Education Technology Centers: Yaoundé and Douala, Cameroon. For school-specific matters (tuition balances, report cards, discipline, or admissions), please contact your school administration directly through your authorized portal.',
+    },
+  ];
+  for (const kb of kbItems) {
+    await dbExecute(
+      `INSERT INTO whatsapp_knowledge_base (
+        id, category, title, content, keywords_json, language, is_published, priority, updated_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'system_seed', ?, ?)
+      ON CONFLICT (id) DO NOTHING`,
+      [kb.id, kb.category, kb.title, kb.content, JSON.stringify(kb.keywords), kb.language, kb.priority, now, now]
+    ).catch(() => {});
+  }
+
+  // 5. Starter LOCAL-ONLY templates (explicitly labeled source='local', meta_status='local_only' — NEVER faked as Meta-approved)
+  const localTemplates = [
+    {
+      id: 'watpl_school_announcement_en',
+      name: 'krr_school_announcement',
+      language: 'en',
+      category: 'UTILITY',
+      eventKey: 'school_meeting',
+      body: 'Hello {{1}}, official notice from {{2}}: {{3}}. Please check your school portal for full details.',
+      vars: ['recipient_name', 'school_name', 'summary'],
+    },
+    {
+      id: 'watpl_school_announcement_fr',
+      name: 'krr_school_announcement',
+      language: 'fr',
+      category: 'UTILITY',
+      eventKey: 'school_meeting',
+      body: 'Bonjour {{1}}, avis officiel de {{2}} : {{3}}. Veuillez consulter votre portail scolaire pour plus de détails.',
+      vars: ['recipient_name', 'school_name', 'summary'],
+    },
+    {
+      id: 'watpl_fee_reminder_en',
+      name: 'krr_fee_reminder',
+      language: 'en',
+      category: 'UTILITY',
+      eventKey: 'fee_confirmation',
+      body: 'Dear {{1}}, this is a reminder from {{2}} regarding tuition fees: {{3}}. Reference: {{4}}.',
+      vars: ['recipient_name', 'school_name', 'summary', 'reference'],
+    },
+    {
+      id: 'watpl_fee_reminder_fr',
+      name: 'krr_fee_reminder',
+      language: 'fr',
+      category: 'UTILITY',
+      eventKey: 'fee_confirmation',
+      body: 'Cher(ère) {{1}}, rappel de {{2}} concernant les frais de scolarité : {{3}}. Référence : {{4}}.',
+      vars: ['recipient_name', 'school_name', 'summary', 'reference'],
+    },
+    {
+      id: 'watpl_exam_notice_en',
+      name: 'krr_exam_notice',
+      language: 'en',
+      category: 'UTILITY',
+      eventKey: 'examination_announcement',
+      body: 'Dear {{1}}, examination notice from {{2}}: {{3}}. Consult your portal for timetables and room assignments.',
+      vars: ['recipient_name', 'school_name', 'summary'],
+    },
+    {
+      id: 'watpl_exam_notice_fr',
+      name: 'krr_exam_notice',
+      language: 'fr',
+      category: 'UTILITY',
+      eventKey: 'examination_announcement',
+      body: 'Cher(ère) {{1}}, avis d\'examen de {{2}} : {{3}}. Consultez votre portail pour les horaires et salles.',
+      vars: ['recipient_name', 'school_name', 'summary'],
+    },
+  ];
+  for (const t of localTemplates) {
+    await dbExecute(
+      `INSERT INTO whatsapp_templates (
+        id, school_id, name, language, category, source, meta_template_id, meta_status,
+        header_text, body_text, footer_text, variables_json, event_key, is_enabled,
+        created_by, created_at, updated_at
+      ) VALUES (?, 'global', ?, ?, ?, 'local', '', 'local_only', '', ?, 'KRR Global', ?, ?, 1, 'system_seed', ?, ?)
+      ON CONFLICT (id) DO NOTHING`,
+      [t.id, t.name, t.language, t.category, t.body, JSON.stringify(t.vars), t.eventKey, now, now]
+    ).catch(() => {});
+  }
+}
 
 async function ensureCriticalExistingDbSeeds(): Promise<void> {
   const now = new Date().toISOString();
@@ -2752,6 +3097,8 @@ async function ensureCriticalExistingDbSeeds(): Promise<void> {
       [art.id, art.slug, art.title, art.category, art.summary, art.body, art.authorName, art.readMinutes, art.coverImage, now, now]
     ).catch(() => {});
   }
+
+  await seedWhatsappDefaults();
 }
 
 export async function seedDatabaseIfEmpty() {
@@ -3353,6 +3700,7 @@ export async function seedDatabaseIfEmpty() {
   await dbExecute(`INSERT INTO staff_leave_requests (id, school_id, staff_id, staff_name, leave_type, start_date, end_date, reason, status, created_at, updated_at) VALUES ('lv_001', ?, 'stf_008', 'Dr. Leonard Euler', 'Academic Conference', '2026-12-28', '2026-12-30', 'Keynote presentation at International Mathematics Symposium', 'pending', ?, ?)`, [sid, now, now]);
 
   await ensurePlatformConfigSeeds();
+  await seedWhatsappDefaults();
   await dbExecute(
     `INSERT INTO _krr_schema_meta (id, version, updated_at)
      VALUES ('seed', ?, ?)

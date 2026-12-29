@@ -452,6 +452,22 @@ export const ALL_MANAGED_TABLES = [
   'api_usage_logs',
   'api_webhooks',
   'api_webhook_deliveries',
+  'whatsapp_config',
+  'whatsapp_ai_config',
+  'whatsapp_knowledge_base',
+  'whatsapp_templates',
+  'whatsapp_notification_rules',
+  'whatsapp_school_permissions',
+  'whatsapp_recipient_groups',
+  'whatsapp_campaigns',
+  'whatsapp_messages',
+  'whatsapp_delivery_events',
+  'whatsapp_conversations',
+  'whatsapp_support_tickets',
+  'whatsapp_consents',
+  'whatsapp_ai_logs',
+  'whatsapp_webhook_events',
+  'whatsapp_audit_logs',
 ] as const;
 
 export async function getTableCounts(): Promise<Record<string, number>> {
@@ -467,7 +483,7 @@ export async function getTableCounts(): Promise<Record<string, number>> {
   return counts;
 }
 
-export const CORE_SCHEMA_VERSION = '2026-12-28-v6';
+export const CORE_SCHEMA_VERSION = '2026-12-29-v7';
 
 export async function initializeSchemaOnExecutor(
   exec: DbExecutor
@@ -2753,6 +2769,343 @@ async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
       }
     }
   }
+
+  // WhatsApp Cloud API Communication & Gemini AI Assistant Schema
+  await exec.execRaw(`
+    CREATE TABLE IF NOT EXISTS whatsapp_config (
+      id TEXT PRIMARY KEY,
+      is_enabled INTEGER NOT NULL DEFAULT 0,
+      phone_number_id TEXT NOT NULL DEFAULT '',
+      waba_id TEXT NOT NULL DEFAULT '',
+      meta_app_id TEXT NOT NULL DEFAULT '',
+      encrypted_access_token TEXT NOT NULL DEFAULT '',
+      encrypted_app_secret TEXT NOT NULL DEFAULT '',
+      encrypted_webhook_verify_token TEXT NOT NULL DEFAULT '',
+      api_version TEXT NOT NULL DEFAULT 'v22.0',
+      default_sender_name TEXT NOT NULL DEFAULT 'KRR Global',
+      business_display_name TEXT NOT NULL DEFAULT 'KRR Global School Management',
+      default_country_code TEXT NOT NULL DEFAULT '+237',
+      connection_status TEXT NOT NULL DEFAULT 'not_configured',
+      verified_phone_display TEXT NOT NULL DEFAULT '',
+      verified_business_name TEXT NOT NULL DEFAULT '',
+      quality_rating TEXT NOT NULL DEFAULT '',
+      last_verified_at TEXT,
+      last_error TEXT NOT NULL DEFAULT '',
+      max_retries INTEGER NOT NULL DEFAULT 3,
+      retry_interval_seconds INTEGER NOT NULL DEFAULT 120,
+      daily_send_limit INTEGER NOT NULL DEFAULT 2000,
+      updated_by TEXT NOT NULL DEFAULT 'system',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS whatsapp_ai_config (
+      id TEXT PRIMARY KEY,
+      is_enabled INTEGER NOT NULL DEFAULT 0,
+      model TEXT NOT NULL DEFAULT 'gemini-helium',
+      thinking_level TEXT NOT NULL DEFAULT 'low',
+      assistant_name TEXT NOT NULL DEFAULT 'KRR Global Assistant',
+      assistant_description TEXT NOT NULL DEFAULT 'Official WhatsApp support and guidance assistant for KRR Global.',
+      system_instructions TEXT NOT NULL DEFAULT '',
+      response_language TEXT NOT NULL DEFAULT 'auto',
+      response_style TEXT NOT NULL DEFAULT 'professional',
+      response_length TEXT NOT NULL DEFAULT 'concise',
+      operating_hours_enabled INTEGER NOT NULL DEFAULT 0,
+      operating_days_json TEXT NOT NULL DEFAULT '[1,2,3,4,5,6]',
+      operating_start_hour INTEGER NOT NULL DEFAULT 7,
+      operating_end_hour INTEGER NOT NULL DEFAULT 20,
+      timezone TEXT NOT NULL DEFAULT 'Africa/Douala',
+      welcome_message_en TEXT NOT NULL DEFAULT '',
+      welcome_message_fr TEXT NOT NULL DEFAULT '',
+      fallback_message_en TEXT NOT NULL DEFAULT '',
+      fallback_message_fr TEXT NOT NULL DEFAULT '',
+      off_hours_message_en TEXT NOT NULL DEFAULT '',
+      off_hours_message_fr TEXT NOT NULL DEFAULT '',
+      escalation_keywords_json TEXT NOT NULL DEFAULT '[]',
+      escalation_contact_name TEXT NOT NULL DEFAULT 'KRR Global Support Desk',
+      escalation_contact_phone TEXT NOT NULL DEFAULT '',
+      escalation_contact_email TEXT NOT NULL DEFAULT 'kreboya603@gmail.com',
+      max_history_turns INTEGER NOT NULL DEFAULT 6,
+      last_tested_at TEXT,
+      last_test_status TEXT NOT NULL DEFAULT 'untested',
+      last_test_error TEXT NOT NULL DEFAULT '',
+      updated_by TEXT NOT NULL DEFAULT 'system',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS whatsapp_knowledge_base (
+      id TEXT PRIMARY KEY,
+      category TEXT NOT NULL,
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      keywords_json TEXT NOT NULL DEFAULT '[]',
+      language TEXT NOT NULL DEFAULT 'both',
+      is_published INTEGER NOT NULL DEFAULT 1,
+      priority INTEGER NOT NULL DEFAULT 10,
+      updated_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_wa_kb_cat_pub ON whatsapp_knowledge_base (category, is_published);
+
+    CREATE TABLE IF NOT EXISTS whatsapp_templates (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL DEFAULT 'global',
+      name TEXT NOT NULL,
+      language TEXT NOT NULL DEFAULT 'en',
+      category TEXT NOT NULL DEFAULT 'UTILITY',
+      source TEXT NOT NULL DEFAULT 'local',
+      meta_template_id TEXT DEFAULT '',
+      meta_status TEXT NOT NULL DEFAULT 'local_only',
+      header_text TEXT DEFAULT '',
+      body_text TEXT NOT NULL,
+      footer_text TEXT DEFAULT '',
+      variables_json TEXT NOT NULL DEFAULT '[]',
+      event_key TEXT DEFAULT '',
+      is_enabled INTEGER NOT NULL DEFAULT 1,
+      last_synced_at TEXT,
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_wa_tpl_school ON whatsapp_templates (school_id, is_enabled);
+
+    CREATE TABLE IF NOT EXISTS whatsapp_notification_rules (
+      id TEXT PRIMARY KEY,
+      event_key TEXT NOT NULL UNIQUE,
+      event_label TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      is_enabled INTEGER NOT NULL DEFAULT 0,
+      recipient_roles_json TEXT NOT NULL DEFAULT '[]',
+      template_id TEXT DEFAULT '',
+      fallback_text_en TEXT NOT NULL DEFAULT '',
+      fallback_text_fr TEXT NOT NULL DEFAULT '',
+      updated_by TEXT NOT NULL DEFAULT 'system',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS whatsapp_school_permissions (
+      school_id TEXT PRIMARY KEY,
+      is_enabled INTEGER NOT NULL DEFAULT 1,
+      allow_bulk INTEGER NOT NULL DEFAULT 1,
+      allow_scheduled INTEGER NOT NULL DEFAULT 1,
+      allow_documents INTEGER NOT NULL DEFAULT 1,
+      allowed_roles_json TEXT NOT NULL DEFAULT '["super_admin","school_admin","principal","vice_principal","bursar","school_secretary"]',
+      daily_limit INTEGER NOT NULL DEFAULT 500,
+      sent_today_count INTEGER NOT NULL DEFAULT 0,
+      sent_today_date TEXT NOT NULL DEFAULT '',
+      school_notifications_json TEXT NOT NULL DEFAULT '{}',
+      updated_by TEXT NOT NULL DEFAULT 'system',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS whatsapp_recipient_groups (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      filter_roles_json TEXT NOT NULL DEFAULT '[]',
+      filter_class_ids_json TEXT NOT NULL DEFAULT '[]',
+      filter_department_ids_json TEXT NOT NULL DEFAULT '[]',
+      member_ids_json TEXT NOT NULL DEFAULT '[]',
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_wa_groups_school ON whatsapp_recipient_groups (school_id);
+
+    CREATE TABLE IF NOT EXISTS whatsapp_campaigns (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'announcement',
+      notification_event_key TEXT DEFAULT '',
+      target_mode TEXT NOT NULL DEFAULT 'roles',
+      target_filter_json TEXT NOT NULL DEFAULT '{}',
+      template_id TEXT DEFAULT '',
+      message_body TEXT NOT NULL,
+      document_url TEXT DEFAULT '',
+      document_name TEXT DEFAULT '',
+      document_mime_type TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'queued',
+      scheduled_at TEXT,
+      total_recipients INTEGER NOT NULL DEFAULT 0,
+      accepted_count INTEGER NOT NULL DEFAULT 0,
+      delivered_count INTEGER NOT NULL DEFAULT 0,
+      read_count INTEGER NOT NULL DEFAULT 0,
+      failed_count INTEGER NOT NULL DEFAULT 0,
+      skipped_count INTEGER NOT NULL DEFAULT 0,
+      created_by_user_id TEXT NOT NULL,
+      created_by_name TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_wa_camp_school_status ON whatsapp_campaigns (school_id, status, created_at);
+
+    CREATE TABLE IF NOT EXISTS whatsapp_messages (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL DEFAULT 'global',
+      campaign_id TEXT,
+      conversation_id TEXT,
+      direction TEXT NOT NULL DEFAULT 'outbound',
+      category TEXT NOT NULL DEFAULT 'announcement',
+      notification_event_key TEXT DEFAULT '',
+      recipient_user_id TEXT,
+      recipient_role TEXT DEFAULT '',
+      recipient_name TEXT DEFAULT '',
+      recipient_phone TEXT NOT NULL,
+      message_type TEXT NOT NULL DEFAULT 'text',
+      template_name TEXT DEFAULT '',
+      template_language TEXT DEFAULT 'en',
+      template_vars_json TEXT DEFAULT '[]',
+      body_text TEXT NOT NULL DEFAULT '',
+      document_url TEXT DEFAULT '',
+      document_name TEXT DEFAULT '',
+      meta_message_id TEXT,
+      idempotency_key TEXT UNIQUE,
+      status TEXT NOT NULL DEFAULT 'queued',
+      failure_code TEXT DEFAULT '',
+      failure_reason TEXT DEFAULT '',
+      attempt_count INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 3,
+      next_retry_at TEXT,
+      scheduled_at TEXT,
+      accepted_at TEXT,
+      sent_at TEXT,
+      delivered_at TEXT,
+      read_at TEXT,
+      failed_at TEXT,
+      ai_generated INTEGER NOT NULL DEFAULT 0,
+      model_used TEXT DEFAULT '',
+      created_by_user_id TEXT DEFAULT 'system',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_wa_msg_school_created ON whatsapp_messages (school_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_wa_msg_status_retry ON whatsapp_messages (status, next_retry_at);
+    CREATE INDEX IF NOT EXISTS idx_wa_msg_meta_id ON whatsapp_messages (meta_message_id);
+    CREATE INDEX IF NOT EXISTS idx_wa_msg_conv ON whatsapp_messages (conversation_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS whatsapp_delivery_events (
+      id TEXT PRIMARY KEY,
+      meta_event_key TEXT NOT NULL UNIQUE,
+      meta_message_id TEXT NOT NULL,
+      message_id TEXT,
+      school_id TEXT DEFAULT 'global',
+      event_type TEXT NOT NULL,
+      status TEXT NOT NULL,
+      raw_payload_json TEXT NOT NULL,
+      error_code TEXT DEFAULT '',
+      error_message TEXT DEFAULT '',
+      event_timestamp TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_wa_del_msg ON whatsapp_delivery_events (meta_message_id);
+
+    CREATE TABLE IF NOT EXISTS whatsapp_conversations (
+      id TEXT PRIMARY KEY,
+      school_id TEXT,
+      contact_phone TEXT NOT NULL,
+      contact_name TEXT NOT NULL DEFAULT '',
+      linked_user_id TEXT,
+      linked_role TEXT DEFAULT '',
+      language TEXT NOT NULL DEFAULT 'en',
+      status TEXT NOT NULL DEFAULT 'ai_active',
+      assigned_user_id TEXT,
+      assigned_user_name TEXT DEFAULT '',
+      last_message_at TEXT NOT NULL,
+      last_inbound_at TEXT,
+      last_message_preview TEXT DEFAULT '',
+      unread_count INTEGER NOT NULL DEFAULT 0,
+      escalation_reason TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_wa_conv_phone ON whatsapp_conversations (contact_phone);
+    CREATE INDEX IF NOT EXISTS idx_wa_conv_status ON whatsapp_conversations (status, last_message_at);
+
+    CREATE TABLE IF NOT EXISTS whatsapp_support_tickets (
+      id TEXT PRIMARY KEY,
+      ticket_number TEXT NOT NULL UNIQUE,
+      conversation_id TEXT NOT NULL,
+      school_id TEXT,
+      contact_phone TEXT NOT NULL,
+      contact_name TEXT DEFAULT '',
+      subject TEXT NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
+      priority TEXT NOT NULL DEFAULT 'normal',
+      status TEXT NOT NULL DEFAULT 'open',
+      assigned_user_id TEXT,
+      assigned_user_name TEXT DEFAULT '',
+      resolution_note TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      resolved_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_wa_tkt_status ON whatsapp_support_tickets (status, created_at);
+
+    CREATE TABLE IF NOT EXISTS whatsapp_consents (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL DEFAULT 'global',
+      phone_e164 TEXT NOT NULL,
+      user_id TEXT,
+      role TEXT DEFAULT '',
+      display_name TEXT DEFAULT '',
+      consent_status TEXT NOT NULL DEFAULT 'opted_in',
+      source TEXT NOT NULL DEFAULT 'admin',
+      opted_in_at TEXT,
+      opted_out_at TEXT,
+      opt_out_reason TEXT DEFAULT '',
+      updated_by TEXT DEFAULT 'system',
+      updated_at TEXT NOT NULL,
+      UNIQUE (school_id, phone_e164)
+    );
+    CREATE INDEX IF NOT EXISTS idx_wa_consent_school_phone ON whatsapp_consents (school_id, phone_e164);
+
+    CREATE TABLE IF NOT EXISTS whatsapp_ai_logs (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT,
+      school_id TEXT,
+      contact_phone TEXT NOT NULL,
+      inbound_text TEXT NOT NULL,
+      reply_text TEXT DEFAULT '',
+      knowledge_base_ids_json TEXT NOT NULL DEFAULT '[]',
+      escalated INTEGER NOT NULL DEFAULT 0,
+      model_used TEXT DEFAULT '',
+      latency_ms INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL,
+      error_message TEXT DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_wa_ai_log_created ON whatsapp_ai_logs (created_at);
+
+    CREATE TABLE IF NOT EXISTS whatsapp_webhook_events (
+      id TEXT PRIMARY KEY,
+      event_dedup_key TEXT NOT NULL UNIQUE,
+      event_type TEXT NOT NULL,
+      phone_number_id TEXT DEFAULT '',
+      signature_valid INTEGER NOT NULL DEFAULT 0,
+      payload_json TEXT NOT NULL,
+      processed INTEGER NOT NULL DEFAULT 0,
+      processing_error TEXT DEFAULT '',
+      received_at TEXT NOT NULL,
+      processed_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS whatsapp_audit_logs (
+      id TEXT PRIMARY KEY,
+      school_id TEXT DEFAULT 'global',
+      action TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      actor_user_id TEXT NOT NULL,
+      actor_email TEXT NOT NULL,
+      actor_role TEXT NOT NULL,
+      details TEXT NOT NULL,
+      metadata_json TEXT DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_wa_audit_school_created ON whatsapp_audit_logs (school_id, created_at);
+  `);
 
   // Stamp schema version so subsequent serverless cold starts complete in 1 single query
   const now = new Date().toISOString();
