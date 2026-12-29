@@ -480,6 +480,9 @@ export const ALL_MANAGED_TABLES = [
   'primary_report_cards',
   'student_promotions',
   'education_level_role_scopes',
+  'teacher_allocations',
+  'teacher_student_assignments',
+  'marks_review_submissions',
 ] as const;
 
 export async function getTableCounts(): Promise<Record<string, number>> {
@@ -495,7 +498,7 @@ export async function getTableCounts(): Promise<Record<string, number>> {
   return counts;
 }
 
-export const CORE_SCHEMA_VERSION = '2026-12-29-v8';
+export const CORE_SCHEMA_VERSION = '2026-12-29-v9';
 
 export async function initializeSchemaOnExecutor(
   exec: DbExecutor
@@ -3374,6 +3377,79 @@ async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_elrs_school_role ON education_level_role_scopes (school_id, role_code, user_id);
+
+    CREATE TABLE IF NOT EXISTS teacher_allocations (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      staff_id TEXT NOT NULL,
+      user_id TEXT DEFAULT '',
+      education_level_code TEXT NOT NULL DEFAULT 'secondary',
+      academic_year_id TEXT NOT NULL,
+      period_id TEXT DEFAULT 'ALL',
+      class_level_id TEXT NOT NULL,
+      class_section_id TEXT DEFAULT '',
+      subject_id TEXT DEFAULT '',
+      learning_area_id TEXT DEFAULT '',
+      is_class_teacher INTEGER NOT NULL DEFAULT 0,
+      weekly_hours DOUBLE PRECISION NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active',
+      assigned_by TEXT DEFAULT 'system',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ta_school_staff ON teacher_allocations (school_id, staff_id, status);
+    CREATE INDEX IF NOT EXISTS idx_ta_school_class ON teacher_allocations (school_id, class_level_id, academic_year_id);
+
+    CREATE TABLE IF NOT EXISTS teacher_student_assignments (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      staff_id TEXT NOT NULL,
+      user_id TEXT DEFAULT '',
+      student_id TEXT NOT NULL,
+      allocation_id TEXT DEFAULT '',
+      education_level_code TEXT NOT NULL DEFAULT 'secondary',
+      academic_year_id TEXT NOT NULL,
+      period_id TEXT DEFAULT 'ALL',
+      class_level_id TEXT NOT NULL,
+      class_section_id TEXT DEFAULT '',
+      subject_id TEXT DEFAULT '',
+      learning_area_id TEXT DEFAULT '',
+      assignment_role TEXT NOT NULL DEFAULT 'subject_teacher',
+      status TEXT NOT NULL DEFAULT 'active',
+      notes TEXT DEFAULT '',
+      assigned_by TEXT DEFAULT 'system',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE (school_id, staff_id, student_id, academic_year_id, subject_id, learning_area_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_tsa_school_staff ON teacher_student_assignments (school_id, staff_id, status);
+    CREATE INDEX IF NOT EXISTS idx_tsa_school_student ON teacher_student_assignments (school_id, student_id, status);
+
+    CREATE TABLE IF NOT EXISTS marks_review_submissions (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      allocation_id TEXT DEFAULT '',
+      staff_id TEXT NOT NULL,
+      education_level_code TEXT NOT NULL DEFAULT 'secondary',
+      academic_year_id TEXT NOT NULL,
+      period_id TEXT NOT NULL,
+      class_level_id TEXT NOT NULL,
+      class_section_id TEXT DEFAULT '',
+      subject_id TEXT DEFAULT '',
+      learning_area_id TEXT DEFAULT '',
+      expected_students INTEGER NOT NULL DEFAULT 0,
+      graded_students INTEGER NOT NULL DEFAULT 0,
+      average_score DOUBLE PRECISION,
+      status TEXT NOT NULL DEFAULT 'draft',
+      teacher_notes TEXT DEFAULT '',
+      reviewer_notes TEXT DEFAULT '',
+      submitted_at TEXT,
+      reviewed_by TEXT,
+      reviewed_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_mrs_school_period ON marks_review_submissions (school_id, academic_year_id, period_id, status);
   `);
 
   // Safe additive column migrations (existing records seamlessly default to 'secondary')
@@ -3386,6 +3462,11 @@ async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
     `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS education_level_code TEXT NOT NULL DEFAULT 'secondary'`,
     `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS subject_group TEXT DEFAULT ''`,
     `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS name_fr TEXT DEFAULT ''`,
+    `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''`,
+    `ALTER TABLE subjects ADD COLUMN IF NOT EXISTS is_exam_subject INTEGER NOT NULL DEFAULT 1`,
+    `ALTER TABLE nursery_learning_areas ADD COLUMN IF NOT EXISTS weekly_hours DOUBLE PRECISION NOT NULL DEFAULT 2`,
+    `ALTER TABLE nursery_learning_areas ADD COLUMN IF NOT EXISTS is_compulsory INTEGER NOT NULL DEFAULT 1`,
+    `ALTER TABLE nursery_learning_areas ADD COLUMN IF NOT EXISTS target_age_group TEXT DEFAULT '3-6 yrs'`,
     `ALTER TABLE students ADD COLUMN IF NOT EXISTS education_level_code TEXT NOT NULL DEFAULT 'secondary'`,
     `ALTER TABLE students ADD COLUMN IF NOT EXISTS nationality TEXT DEFAULT 'Cameroonian'`,
     `ALTER TABLE students ADD COLUMN IF NOT EXISTS previous_school TEXT DEFAULT ''`,

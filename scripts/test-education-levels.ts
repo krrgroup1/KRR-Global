@@ -3,10 +3,16 @@ import fs from 'node:fs';
 import {
   DEFAULT_PRIMARY_BANDS,
   DEFAULT_PRIMARY_WEIGHTS,
+  RECOMMENDED_NURSERY_LEARNING_AREAS,
+  RECOMMENDED_NURSERY_SCALES,
+  RECOMMENDED_PRIMARY_SUBJECTS,
   buildAdmissionNumber,
+  buildTeacherEmployeeCode,
   canRoleViewMedical,
   computeAttendanceSummary,
+  computeMarksProgressPct,
   computePrimarySubjectWeightedScore,
+  deduplicateStudentTeacherIds,
   evaluateGradeFromBands,
   evaluatePromotionEligibility,
   generateVerificationCode,
@@ -127,7 +133,25 @@ const unmasked = maskStudentMedicalFields(rawStudent, true);
 assert.equal(unmasked.allergies, 'Peanuts');
 assert.equal(unmasked.medical_notes, 'Carries inhaler');
 
-// 9. Compiled server bundle checks (if built)
+// 9. Teacher management, marks progress & bilingual Nursery/Primary presets
+assert.equal(buildTeacherEmployeeCode(0, 2026), 'TCH-2026-001');
+assert.equal(buildTeacherEmployeeCode(11, 2026), 'TCH-2026-012');
+assert.equal(computeMarksProgressPct(0, 0), 0);
+assert.equal(computeMarksProgressPct(15, 30), 50);
+assert.equal(computeMarksProgressPct(45, 30), 100);
+assert.deepEqual(deduplicateStudentTeacherIds(['stu_1', ' stu_1 ', '', 'stu_2']), ['stu_1', 'stu_2']);
+
+assert.equal(RECOMMENDED_NURSERY_LEARNING_AREAS.length, 16);
+assert.equal(RECOMMENDED_NURSERY_SCALES.length, 5);
+assert.equal(RECOMMENDED_PRIMARY_SUBJECTS.length, 22);
+for (const la of RECOMMENDED_NURSERY_LEARNING_AREAS) {
+  assert.ok(la.code && la.name && la.nameFr && la.weeklyHours > 0, `Invalid nursery area preset: ${la.code}`);
+}
+for (const sub of RECOMMENDED_PRIMARY_SUBJECTS) {
+  assert.ok(sub.code && sub.name && sub.nameFr && sub.defaultCoefficient > 0, `Invalid primary subject preset: ${sub.code}`);
+}
+
+// 10. Compiled server bundle checks (if built)
 if (fs.existsSync('api/_server.mjs')) {
   const bundle = fs.readFileSync('api/_server.mjs', 'utf8');
   for (const needle of [
@@ -136,11 +160,17 @@ if (fs.existsSync('api/_server.mjs')) {
     'primary_report_cards',
     'student_promotions',
     'education_level_role_scopes',
+    'teacher_allocations',
+    'teacher_student_assignments',
+    'marks_review_submissions',
+    '/teachers/overview',
+    '/teachers/student-assignments/assign',
+    '/education/curriculum/seed-presets',
     '/webhooks/whatsapp',
   ]) {
     assert.ok(bundle.includes(needle), `Missing expected bundle symbol: ${needle}`);
   }
-  console.log('Bundle check passed: api/_server.mjs contains all Education Levels & WhatsApp routes/tables.');
+  console.log('Bundle check passed: api/_server.mjs contains all Education Levels, Teacher Assignment, Curriculum Preset & WhatsApp routes/tables.');
 }
 
-console.log('ALL EDUCATION LEVELS UNIT CHECKS PASSED');
+console.log('ALL EDUCATION LEVELS & TEACHER ASSIGNMENT CHECKS PASSED');

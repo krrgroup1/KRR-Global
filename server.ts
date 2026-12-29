@@ -29,6 +29,7 @@ import { enforceActiveSubscriptionMiddleware } from './server/services/subscript
 import { buildDeveloperMarketplaceRouter } from './server/routesDeveloperMarketplace.ts';
 import { buildWhatsappRouter } from './server/routesWhatsapp.ts';
 import { buildEducationRouter } from './server/routesEducation.ts';
+import { buildTeachersRouter } from './server/routesTeachers.ts';
 import {
   getPrimaryDomain,
   getResolvedDomainConfig,
@@ -348,6 +349,7 @@ export async function createApp(): Promise<express.Express> {
   apiRouter.use(buildOperationsRouter());
   apiRouter.use(buildWhatsappRouter());
   apiRouter.use(buildEducationRouter());
+  apiRouter.use(buildTeachersRouter());
 
   app.use('/api/v1', apiRouter);
   app.use('/api', apiRouter);

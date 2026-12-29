@@ -400,3 +400,96 @@ export async function checkUserEducationScope(params: {
   }
   return { allowed: true, canViewMedical: canMedical };
 }
+
+export interface NurseryLearningAreaPreset {
+  code: string;
+  name: string;
+  nameFr: string;
+  category: string;
+  description: string;
+  weeklyHours: number;
+  targetAgeGroup: string;
+  sortOrder: number;
+}
+
+export interface PrimarySubjectPreset {
+  code: string;
+  name: string;
+  nameFr: string;
+  subjectGroup: string;
+  defaultCoefficient: number;
+  weeklyHours: number;
+  passMarkPercentage: number;
+  isCompulsory: boolean;
+  isExamSubject: boolean;
+  description: string;
+}
+
+export const RECOMMENDED_NURSERY_LEARNING_AREAS: NurseryLearningAreaPreset[] = [
+  { code: 'language_dev', name: 'Language Development', nameFr: 'Développement du Langage', category: 'literacy', description: 'Oral expression, vocabulary building, listening, and simple conversation.', weeklyHours: 4, targetAgeGroup: '3-6 yrs', sortOrder: 1 },
+  { code: 'early_literacy', name: 'Early Literacy', nameFr: 'Pré-lecture et Écriture', category: 'literacy', description: 'Letter recognition, phonics readiness, picture reading, and story comprehension.', weeklyHours: 4, targetAgeGroup: '3-6 yrs', sortOrder: 2 },
+  { code: 'pre_writing', name: 'Pre-Writing & Tracing', nameFr: 'Graphisme et Pré-écriture', category: 'literacy', description: 'Pencil grip, line tracing, curves, patterns, and early name writing.', weeklyHours: 3, targetAgeGroup: '3-6 yrs', sortOrder: 3 },
+  { code: 'phonics_stories', name: 'Phonics & Storytelling', nameFr: 'Phonétique et Contes', category: 'literacy', description: 'Sounds, rhymes, interactive storytelling, and bilingual vocabulary games.', weeklyHours: 2, targetAgeGroup: '3-6 yrs', sortOrder: 4 },
+  { code: 'early_numeracy', name: 'Early Numeracy', nameFr: 'Éveil Mathématique', category: 'numeracy', description: 'Counting, number sense, sorting, matching, and comparing sizes.', weeklyHours: 4, targetAgeGroup: '3-6 yrs', sortOrder: 5 },
+  { code: 'shapes_patterns', name: 'Shapes, Colours & Patterns', nameFr: 'Formes, Couleurs et Rythmes', category: 'numeracy', description: 'Recognizing geometric shapes, primary/secondary colours, and sequencing.', weeklyHours: 2, targetAgeGroup: '3-6 yrs', sortOrder: 6 },
+  { code: 'env_awareness', name: 'Environmental Awareness', nameFr: 'Éveil à l\'Environnement', category: 'discovery', description: 'Nature discovery, weather, plants, animals, and caring for surroundings.', weeklyHours: 2, targetAgeGroup: '3-6 yrs', sortOrder: 7 },
+  { code: 'creative_arts', name: 'Creative Arts & Colouring', nameFr: 'Arts Plastiques et Coloriage', category: 'arts', description: 'Drawing, painting, collage, clay modelling, and imaginative crafts.', weeklyHours: 3, targetAgeGroup: '3-6 yrs', sortOrder: 8 },
+  { code: 'music_movement', name: 'Music, Songs & Movement', nameFr: 'Musique, Chants et Mouvement', category: 'arts', description: 'Action songs, rhythm clapping, nursery rhymes, and dance.', weeklyHours: 2, targetAgeGroup: '3-6 yrs', sortOrder: 9 },
+  { code: 'physical_dev', name: 'Physical Development & Play', nameFr: 'Développement Physique et Jeux', category: 'motor', description: 'Balance, running, jumping, coordination, and safe outdoor play.', weeklyHours: 3, targetAgeGroup: '3-6 yrs', sortOrder: 10 },
+  { code: 'fine_motor', name: 'Fine Motor Skills', nameFr: 'Motricité Fine', category: 'motor', description: 'Beading, tearing, safe scissors practice, buttoning, and stacking blocks.', weeklyHours: 2, targetAgeGroup: '3-6 yrs', sortOrder: 11 },
+  { code: 'gross_motor', name: 'Gross Motor Skills', nameFr: 'Motricité Globale', category: 'motor', description: 'Large body movement, throwing/catching, climbing, and spatial awareness.', weeklyHours: 2, targetAgeGroup: '3-6 yrs', sortOrder: 12 },
+  { code: 'social_emotional', name: 'Social & Emotional Development', nameFr: 'Développement Socio-émotionnel', category: 'social', description: 'Sharing, turn-taking, empathy, confidence, and classroom routines.', weeklyHours: 2, targetAgeGroup: '3-6 yrs', sortOrder: 13 },
+  { code: 'personal_hygiene', name: 'Personal Hygiene & Health Habits', nameFr: 'Hygiène Personnelle et Santé', category: 'health', description: 'Handwashing, dental care, tidy habits, nutrition, and safety rules.', weeklyHours: 2, targetAgeGroup: '3-6 yrs', sortOrder: 14 },
+  { code: 'comm_skills', name: 'Communication & Bilingual Exposure', nameFr: 'Communication et Éveil Bilingue', category: 'social', description: 'Polite greetings, expressing needs, and gentle EN/FR listening exposure.', weeklyHours: 2, targetAgeGroup: '3-6 yrs', sortOrder: 15 },
+  { code: 'moral_habits', name: 'Moral & Civic Habits', nameFr: 'Habitudes Morales et Civiques', category: 'values', description: 'Respect, honesty, kindness, prayer/reflection, and basic civic courtesy.', weeklyHours: 1, targetAgeGroup: '3-6 yrs', sortOrder: 16 },
+];
+
+export const RECOMMENDED_PRIMARY_SUBJECTS: PrimarySubjectPreset[] = [
+  { code: 'PRI-ENG', name: 'English Language', nameFr: 'Langue Anglaise', subjectGroup: 'Languages', defaultCoefficient: 2, weeklyHours: 5, passMarkPercentage: 50, isCompulsory: true, isExamSubject: true, description: 'Core English listening, speaking, comprehension, and composition.' },
+  { code: 'PRI-ENG-COM', name: 'English Composition & Grammar', nameFr: 'Grammaire et Rédaction Anglaise', subjectGroup: 'Languages', defaultCoefficient: 2, weeklyHours: 2, passMarkPercentage: 50, isCompulsory: true, isExamSubject: true, description: 'Grammar rules, sentence structure, vocabulary, and guided essays.' },
+  { code: 'PRI-FRE', name: 'French Language', nameFr: 'Langue Française', subjectGroup: 'Languages', defaultCoefficient: 2, weeklyHours: 5, passMarkPercentage: 50, isCompulsory: true, isExamSubject: true, description: 'Core French expression, comprehension, and bilingual literacy.' },
+  { code: 'PRI-FRE-RED', name: 'French Composition & Dictation', nameFr: 'Rédaction et Dictée (Français)', subjectGroup: 'Languages', defaultCoefficient: 2, weeklyHours: 2, passMarkPercentage: 50, isCompulsory: true, isExamSubject: true, description: 'Orthographe, dictée, grammaire, et expression écrite.' },
+  { code: 'PRI-RDG', name: 'Reading & Comprehension', nameFr: 'Lecture et Compréhension', subjectGroup: 'Languages', defaultCoefficient: 1, weeklyHours: 2, passMarkPercentage: 50, isCompulsory: true, isExamSubject: true, description: 'Fluency, reading aloud, vocabulary, and text comprehension.' },
+  { code: 'PRI-HWR', name: 'Handwriting & Spelling', nameFr: 'Écriture et Orthographe', subjectGroup: 'Languages', defaultCoefficient: 1, weeklyHours: 2, passMarkPercentage: 50, isCompulsory: true, isExamSubject: false, description: 'Neat cursive/print penmanship and accurate spelling practice.' },
+  { code: 'PRI-MAT', name: 'Mathematics', nameFr: 'Mathématiques', subjectGroup: 'Core', defaultCoefficient: 3, weeklyHours: 6, passMarkPercentage: 50, isCompulsory: true, isExamSubject: true, description: 'Number operations, fractions, geometry, measurements, and problem solving.' },
+  { code: 'PRI-MEN-MAT', name: 'Mental Math & Arithmetic', nameFr: 'Calcul Mental et Arithmétique', subjectGroup: 'Core', defaultCoefficient: 1, weeklyHours: 2, passMarkPercentage: 50, isCompulsory: true, isExamSubject: true, description: 'Rapid calculation, times tables, and everyday numeracy drills.' },
+  { code: 'PRI-SCI', name: 'General Science & Technology', nameFr: 'Sciences Générales et Technologie', subjectGroup: 'Sciences', defaultCoefficient: 2, weeklyHours: 3, passMarkPercentage: 50, isCompulsory: true, isExamSubject: true, description: 'Living things, matter, energy, simple machines, and basic experiments.' },
+  { code: 'PRI-ENV', name: 'Environmental Studies', nameFr: 'Études Environnementales', subjectGroup: 'Sciences', defaultCoefficient: 1, weeklyHours: 2, passMarkPercentage: 50, isCompulsory: true, isExamSubject: true, description: 'Ecosystems, sanitation, climate care, and sustainable habits.' },
+  { code: 'PRI-HEA', name: 'Hygiene & Health Education', nameFr: 'Hygiène et Éducation à la Santé', subjectGroup: 'Sciences', defaultCoefficient: 1, weeklyHours: 1, passMarkPercentage: 50, isCompulsory: true, isExamSubject: true, description: 'Personal hygiene, nutrition, disease prevention, and first aid basics.' },
+  { code: 'PRI-SOC', name: 'Social Studies', nameFr: 'Sciences Sociales', subjectGroup: 'Humanities', defaultCoefficient: 1, weeklyHours: 2, passMarkPercentage: 50, isCompulsory: true, isExamSubject: true, description: 'Family, community, Cameroon regions, culture, and society.' },
+  { code: 'PRI-HIS-GEO', name: 'History & Geography', nameFr: 'Histoire et Géographie', subjectGroup: 'Humanities', defaultCoefficient: 1, weeklyHours: 2, passMarkPercentage: 50, isCompulsory: true, isExamSubject: true, description: 'Cameroon & African heritage, maps, landforms, and civic timelines.' },
+  { code: 'PRI-CIT', name: 'Citizenship & Civic Education', nameFr: 'Éducation Civique et à la Citoyenneté', subjectGroup: 'Humanities', defaultCoefficient: 1, weeklyHours: 2, passMarkPercentage: 50, isCompulsory: true, isExamSubject: true, description: 'National values, rights and duties, peacebuilding, and democracy.' },
+  { code: 'PRI-RME', name: 'Religious & Moral Education', nameFr: 'Éducation Religieuse et Morale', subjectGroup: 'Values', defaultCoefficient: 1, weeklyHours: 1, passMarkPercentage: 50, isCompulsory: false, isExamSubject: true, description: 'Ethics, mutual respect, honesty, tolerance, and moral responsibility.' },
+  { code: 'PRI-ICT', name: 'Computer Studies (ICT)', nameFr: 'Informatique (TIC)', subjectGroup: 'Technology', defaultCoefficient: 1, weeklyHours: 2, passMarkPercentage: 50, isCompulsory: true, isExamSubject: true, description: 'Keyboard skills, digital safety, educational software, and computer parts.' },
+  { code: 'PRI-NAT-LAN', name: 'National Languages & Cultures', nameFr: 'Langues et Cultures Nationales', subjectGroup: 'Languages', defaultCoefficient: 1, weeklyHours: 1, passMarkPercentage: 50, isCompulsory: false, isExamSubject: false, description: 'Cameroonian heritage languages, proverbs, traditions, and identity.' },
+  { code: 'PRI-PHE', name: 'Physical & Sports Education', nameFr: 'Éducation Physique et Sportive', subjectGroup: 'Physical', defaultCoefficient: 1, weeklyHours: 2, passMarkPercentage: 50, isCompulsory: true, isExamSubject: false, description: 'Athletics, teamwork games, gymnastics, and fitness habits.' },
+  { code: 'PRI-ART', name: 'Creative Arts & Crafts', nameFr: 'Arts Créatifs et Dessin', subjectGroup: 'Arts', defaultCoefficient: 1, weeklyHours: 2, passMarkPercentage: 50, isCompulsory: true, isExamSubject: false, description: 'Drawing, painting, weaving, collage, and local artisanal crafts.' },
+  { code: 'PRI-MUS', name: 'Music & Cultural Dance', nameFr: 'Musique et Danses Culturelles', subjectGroup: 'Arts', defaultCoefficient: 1, weeklyHours: 1, passMarkPercentage: 50, isCompulsory: false, isExamSubject: false, description: 'Choral singing, national anthem, rhythm, and traditional music.' },
+  { code: 'PRI-AGR', name: 'Agriculture & School Gardening', nameFr: 'Agriculture et Jardin Scolaire', subjectGroup: 'Practical', defaultCoefficient: 1, weeklyHours: 1, passMarkPercentage: 50, isCompulsory: false, isExamSubject: false, description: 'Planting, soil care, composting, and hands-on food production.' },
+  { code: 'PRI-HOM', name: 'Home Economics & Practical Life', nameFr: 'Économie Familiale et Travaux Pratiques', subjectGroup: 'Practical', defaultCoefficient: 1, weeklyHours: 1, passMarkPercentage: 50, isCompulsory: false, isExamSubject: false, description: 'Basic sewing, food hygiene, housekeeping, and personal organization.' },
+];
+
+export const RECOMMENDED_NURSERY_SCALES = [
+  { code: 'excellent', label: 'Excellent', labelFr: 'Excellent', description: 'Consistently demonstrates mastery and enthusiasm.', colorHex: '#059669', rankOrder: 5 },
+  { code: 'very_good', label: 'Very Good', labelFr: 'Très Bien', description: 'Shows strong confidence and steady progress.', colorHex: '#2563eb', rankOrder: 4 },
+  { code: 'good', label: 'Good', labelFr: 'Bien', description: 'Meets age-appropriate developmental expectations.', colorHex: '#0284c7', rankOrder: 3 },
+  { code: 'developing', label: 'Developing', labelFr: 'En Cours d\'Acquisition', description: 'Making progress with gentle guidance and practice.', colorHex: '#d97706', rankOrder: 2 },
+  { code: 'needs_improvement', label: 'Needs Improvement', labelFr: 'À Encourager', description: 'Requires additional encouragement and support.', colorHex: '#e11d48', rankOrder: 1 },
+];
+
+export function buildTeacherEmployeeCode(existingCount: number, year = new Date().getFullYear()): string {
+  const seq = String(Math.max(1, Math.floor(existingCount) + 1)).padStart(3, '0');
+  return `TCH-${year}-${seq}`;
+}
+
+export function computeMarksProgressPct(graded: number, expected: number): number {
+  const exp = Math.max(0, Math.floor(expected || 0));
+  const grd = Math.max(0, Math.floor(graded || 0));
+  if (exp === 0) return 0;
+  return Math.min(100, Math.round((grd / exp) * 100));
+}
+
+export function deduplicateStudentTeacherIds(studentIds: string[]): string[] {
+  return Array.from(new Set(studentIds.map((id) => String(id || '').trim()).filter(Boolean)));
+}
+

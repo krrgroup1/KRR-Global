@@ -1,6 +1,11 @@
 import { dbQueryOne, dbQueryAll, dbExecute } from './db.ts';
 import { hashPassword } from './security.ts';
 import { DEFAULT_TRANSLATION_ENTRIES } from './i18n.ts';
+import {
+  RECOMMENDED_NURSERY_LEARNING_AREAS,
+  RECOMMENDED_NURSERY_SCALES,
+  RECOMMENDED_PRIMARY_SUBJECTS,
+} from './services/educationService.ts';
 
 const DEFAULT_MODULES: Record<string, boolean> = {
   authentication: true,
@@ -2289,7 +2294,7 @@ export async function ensureReportCardGovernanceSeeds(now = new Date().toISOStri
   }
 }
 
-export const PLATFORM_SEED_VERSION = '2026-12-29-v9';
+export const PLATFORM_SEED_VERSION = '2026-12-29-v10';
 
 export async function seedWhatsappDefaults(): Promise<void> {
   const now = new Date().toISOString();
@@ -2747,46 +2752,25 @@ export async function seedEducationLevelDefaults(): Promise<void> {
     ).catch(() => {});
   }
 
-  // 2. Global 12 Nursery Learning Areas (EN & FR)
-  const learningAreas = [
-    { code: 'language_dev', name: 'Language Development', nameFr: 'Développement du Langage', cat: 'literacy', order: 1 },
-    { code: 'early_literacy', name: 'Early Literacy', nameFr: 'Pré-lecture et Écriture', cat: 'literacy', order: 2 },
-    { code: 'early_numeracy', name: 'Early Numeracy', nameFr: 'Éveil Mathématique', cat: 'numeracy', order: 3 },
-    { code: 'env_awareness', name: 'Environmental Awareness', nameFr: 'Éveil à l\'Environnement', cat: 'discovery', order: 4 },
-    { code: 'creative_arts', name: 'Creative Arts', nameFr: 'Arts Plastiques et Créatifs', cat: 'arts', order: 5 },
-    { code: 'music_movement', name: 'Music and Movement', nameFr: 'Musique et Mouvement', cat: 'arts', order: 6 },
-    { code: 'physical_dev', name: 'Physical Development', nameFr: 'Développement Physique', cat: 'motor', order: 7 },
-    { code: 'social_emotional', name: 'Social and Emotional Development', nameFr: 'Développement Socio-émotionnel', cat: 'social', order: 8 },
-    { code: 'personal_hygiene', name: 'Personal Hygiene', nameFr: 'Hygiène Personnelle', cat: 'health', order: 9 },
-    { code: 'comm_skills', name: 'Communication Skills', nameFr: 'Compétences en Communication', cat: 'social', order: 10 },
-    { code: 'fine_motor', name: 'Fine Motor Skills', nameFr: 'Motricité Fine', cat: 'motor', order: 11 },
-    { code: 'gross_motor', name: 'Gross Motor Skills', nameFr: 'Motricité Globale', cat: 'motor', order: 12 },
-  ];
-  for (const la of learningAreas) {
+  // 2. Global 16 Nursery Learning Areas (EN & FR) — idempotent
+  for (const la of RECOMMENDED_NURSERY_LEARNING_AREAS) {
     await dbExecute(
       `INSERT INTO nursery_learning_areas (
-        id, school_id, code, name, name_fr, category, description, is_active, sort_order, created_at, updated_at
-      ) VALUES (?, 'global', ?, ?, ?, ?, '', 1, ?, ?, ?)
+        id, school_id, code, name, name_fr, category, description, weekly_hours, is_compulsory, target_age_group, is_active, sort_order, created_at, updated_at
+      ) VALUES (?, 'global', ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, ?)
       ON CONFLICT (school_id, code) DO NOTHING`,
-      [`nla_glb_${la.code}`, la.code, la.name, la.nameFr, la.cat, la.order, now, now]
+      [`nla_glb_${la.code}`, la.code, la.name, la.nameFr, la.category, la.description, la.weeklyHours, la.targetAgeGroup, la.sortOrder, now, now]
     ).catch(() => {});
   }
 
   // 3. Global 5 Nursery Qualitative Assessment Scales
-  const scales = [
-    { code: 'excellent', label: 'Excellent', labelFr: 'Excellent', desc: 'Consistently demonstrates mastery and enthusiasm.', color: '#059669', rank: 5 },
-    { code: 'very_good', label: 'Very Good', labelFr: 'Très Bien', desc: 'Shows strong confidence and steady progress.', color: '#2563eb', rank: 4 },
-    { code: 'good', label: 'Good', labelFr: 'Bien', desc: 'Meets age-appropriate developmental expectations.', color: '#0284c7', rank: 3 },
-    { code: 'developing', label: 'Developing', labelFr: 'En Cours d\'Acquisition', desc: 'Making progress with gentle guidance and practice.', color: '#d97706', rank: 2 },
-    { code: 'needs_improvement', label: 'Needs Improvement', labelFr: 'À Encourager', desc: 'Requires additional encouragement and support.', color: '#e11d48', rank: 1 },
-  ];
-  for (const sc of scales) {
+  for (const sc of RECOMMENDED_NURSERY_SCALES) {
     await dbExecute(
       `INSERT INTO nursery_assessment_scales (
         id, school_id, code, label, label_fr, description, color_hex, rank_order, is_active, created_at, updated_at
       ) VALUES (?, 'global', ?, ?, ?, ?, ?, ?, 1, ?, ?)
       ON CONFLICT (school_id, code) DO NOTHING`,
-      [`nas_glb_${sc.code}`, sc.code, sc.label, sc.labelFr, sc.desc, sc.color, sc.rank, now, now]
+      [`nas_glb_${sc.code}`, sc.code, sc.label, sc.labelFr, sc.description, sc.colorHex, sc.rankOrder, now, now]
     ).catch(() => {});
   }
 
@@ -2877,35 +2861,31 @@ export async function seedEducationLevelDefaults(): Promise<void> {
         }
       }
 
-      const existingPriSub = await dbQueryOne<{ c: number | string }>(
-        `SELECT CAST(COUNT(*) AS INTEGER) as c FROM subjects WHERE school_id = ? AND education_level_code = 'primary'`,
-        [sch.id]
-      ).catch(() => ({ c: 0 }));
-      if (Number(existingPriSub?.c || 0) === 0) {
-        const priSubjects = [
-          { code: 'PRI-ENG', name: 'English Language', nameFr: 'Langue Anglaise', group: 'Languages', coeff: 2 },
-          { code: 'PRI-FRE', name: 'French Language', nameFr: 'Langue Française', group: 'Languages', coeff: 2 },
-          { code: 'PRI-MAT', name: 'Mathematics', nameFr: 'Mathématiques', group: 'Core', coeff: 3 },
-          { code: 'PRI-SCI', name: 'General Science', nameFr: 'Sciences Générales', group: 'Sciences', coeff: 2 },
-          { code: 'PRI-ENV', name: 'Environmental Studies', nameFr: 'Études Environnementales', group: 'Sciences', coeff: 1 },
-          { code: 'PRI-SOC', name: 'Social Studies', nameFr: 'Sciences Sociales', group: 'Humanities', coeff: 1 },
-          { code: 'PRI-CIT', name: 'Citizenship Education', nameFr: 'Éducation à la Citoyenneté', group: 'Humanities', coeff: 1 },
-          { code: 'PRI-ICT', name: 'Computer Studies', nameFr: 'Informatique', group: 'Technology', coeff: 1 },
-          { code: 'PRI-RME', name: 'Religious and Moral Education', nameFr: 'Éducation Religieuse et Morale', group: 'Values', coeff: 1 },
-          { code: 'PRI-PHE', name: 'Physical Education', nameFr: 'Éducation Physique', group: 'Physical', coeff: 1 },
-          { code: 'PRI-ART', name: 'Creative Arts', nameFr: 'Arts Créatifs', group: 'Arts', coeff: 1 },
-          { code: 'PRI-HWR', name: 'Handwriting', nameFr: 'Écriture', group: 'Languages', coeff: 1 },
-          { code: 'PRI-RDG', name: 'Reading', nameFr: 'Lecture', group: 'Languages', coeff: 1 },
-          { code: 'PRI-PRA', name: 'Practical Activities', nameFr: 'Activités Pratiques', group: 'Practical', coeff: 1 },
-        ];
-        for (const s of priSubjects) {
-          await dbExecute(
-            `INSERT INTO subjects (id, school_id, code, name, name_fr, department, category, subject_group, is_compulsory, default_coefficient, pass_mark_percentage, education_level_code, language, theory_practical_type, is_archived, status)
-             VALUES (?, ?, ?, ?, ?, 'Primary', 'core', ?, 1, ?, 50, 'primary', 'bilingual', 'theory', 0, 'active')
-             ON CONFLICT (id) DO NOTHING`,
-            [`sub_${sch.id}_${s.code.toLowerCase()}`, sch.id, s.code, s.name, s.nameFr, s.group, s.coeff]
-          ).catch(() => {});
-        }
+      // Seed all 22 bilingual Primary subjects idempotently on sch_oakridge
+      for (const s of RECOMMENDED_PRIMARY_SUBJECTS) {
+        await dbExecute(
+          `INSERT INTO subjects (
+            id, school_id, code, name, name_fr, description, department, category, subject_group,
+            is_compulsory, is_exam_subject, default_coefficient, pass_mark_percentage,
+            weekly_hours, education_level_code, language, theory_practical_type, is_archived, status
+          ) VALUES (?, ?, ?, ?, ?, ?, 'Primary', ?, ?, ?, ?, ?, ?, ?, 'primary', 'bilingual', 'theory', 0, 'active')
+          ON CONFLICT (id) DO NOTHING`,
+          [
+            `sub_${sch.id}_${s.code.toLowerCase()}`,
+            sch.id,
+            s.code,
+            s.name,
+            s.nameFr,
+            s.description,
+            s.isCompulsory ? 'core' : 'elective',
+            s.subjectGroup,
+            s.isCompulsory ? 1 : 0,
+            s.isExamSubject ? 1 : 0,
+            s.defaultCoefficient,
+            s.passMarkPercentage,
+            s.weeklyHours,
+          ]
+        ).catch(() => {});
       }
     }
 

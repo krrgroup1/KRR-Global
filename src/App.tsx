@@ -38,6 +38,7 @@ import { WhatsAppAdminCenter } from './components/superadmin/WhatsAppAdminCenter
 import { SchoolWhatsAppPortal } from './components/modules/SchoolWhatsAppPortal.tsx';
 import { EducationLevelsAdminCenter } from './components/superadmin/EducationLevelsAdminCenter.tsx';
 import { EducationLevelsWorkspace } from './components/modules/EducationLevelsWorkspace.tsx';
+import { TeacherManagementCenter } from './components/superadmin/TeacherManagementCenter.tsx';
 import { PrincipalPortal, VicePrincipalPortal, AdministrationPortal } from './components/portals/ExecutivePortals.tsx';
 import { BursarPortal, SecretaryPortal, DisciplinePortal, SecurityPortal } from './components/portals/OperationalPortals.tsx';
 import { StaffTeacherPortal, StudentParentPortal } from './components/portals/AcademicCommunityPortals.tsx';
@@ -564,6 +565,8 @@ function MainApp() {
         return <WhatsAppAdminCenter />;
       case 'super_education_levels':
         return <EducationLevelsAdminCenter />;
+      case 'super_teacher_management':
+        return <TeacherManagementCenter initialTab="directory" onNavigate={handleNavigateTab} />;
 
       // Individual Professional Duty Portals
       case 'portal_principal':
@@ -661,6 +664,14 @@ function MainApp() {
         return <EducationLevelsWorkspace initialMode="parent" onNavigate={handleNavigateTab} />;
       case 'mod_education_levels':
         return <EducationLevelsWorkspace initialMode="secondary" onNavigate={handleNavigateTab} />;
+      case 'mod_teacher_management':
+        return <TeacherManagementCenter initialTab="directory" onNavigate={handleNavigateTab} />;
+      case 'mod_assign_students':
+        return <TeacherManagementCenter initialTab="assign_students" onNavigate={handleNavigateTab} />;
+      case 'mod_curriculum_presets':
+        return <TeacherManagementCenter initialTab="curriculum" onNavigate={handleNavigateTab} />;
+      case 'mod_my_students':
+        return <TeacherManagementCenter initialTab="my_students" onNavigate={handleNavigateTab} />;
       case 'mod_hostel':
         return <GenericModuleView moduleId="hostel" onNavigate={handleNavigateTab} />;
 

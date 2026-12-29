@@ -163,6 +163,12 @@ export const Navigation: React.FC<NavigationProps> = ({ activeTab, setActiveTab 
         ...(hasNurseryLevel || hasPrimaryLevel
           ? [{ id: 'mod_education_fees', label: 'Level Fee Structures', icon: DollarSign }]
           : []),
+        ...(['principal', 'vice_principal', 'school_admin', 'school_proprietor', 'head_teacher', 'academic_coordinator', 'nursery_coordinator', 'primary_coordinator', 'exam_officer', 'hod', 'school_secretary'].includes(activeRole)
+          ? [{ id: 'mod_teacher_management', label: 'Teachers & Assignments', icon: Users }]
+          : []),
+        ...(['teacher', 'nursery_teacher', 'primary_teacher', 'secondary_teacher', 'class_teacher', 'subject_teacher'].includes(activeRole)
+          ? [{ id: 'mod_my_students', label: 'My Assigned Students', icon: GraduationCap }]
+          : []),
       ],
     });
   } else {
@@ -170,6 +176,9 @@ export const Navigation: React.FC<NavigationProps> = ({ activeTab, setActiveTab 
       title: 'SUPER ADMIN CONTROL CENTER',
       items: [
         { id: 'portal_super_admin', label: 'Executive Control Hub', icon: LayoutDashboard, highlight: true },
+        { id: 'super_teacher_management', label: 'Teachers & Assignments', icon: Users },
+        { id: 'mod_assign_students', label: 'Assign Students to Teachers', icon: GraduationCap },
+        { id: 'mod_curriculum_presets', label: 'Nursery & Primary Subjects', icon: Layers },
         { id: 'super_education_levels', label: 'Education Levels & Config', icon: Layers },
         { id: 'mod_nursery', label: 'Nursery Management', icon: GraduationCap },
         { id: 'mod_primary', label: 'Primary Management', icon: FolderTree },

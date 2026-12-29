@@ -2668,4 +2668,95 @@ export const educationLevelRoleScopes = pgTable(
   (t) => [index('idx_elrs_school_role').on(t.schoolId, t.roleCode, t.userId)]
 );
 
+export const teacherAllocations = pgTable(
+  'teacher_allocations',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    staffId: text('staff_id').notNull(),
+    userId: text('user_id').default(''),
+    educationLevelCode: text('education_level_code').notNull().default('secondary'),
+    academicYearId: text('academic_year_id').notNull(),
+    periodId: text('period_id').default('ALL'),
+    classLevelId: text('class_level_id').notNull(),
+    classSectionId: text('class_section_id').default(''),
+    subjectId: text('subject_id').default(''),
+    learningAreaId: text('learning_area_id').default(''),
+    isClassTeacher: integer('is_class_teacher').notNull().default(0),
+    weeklyHours: doublePrecision('weekly_hours').notNull().default(0),
+    status: text('status').notNull().default('active'),
+    assignedBy: text('assigned_by').default('system'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_ta_school_staff').on(t.schoolId, t.staffId, t.status),
+    index('idx_ta_school_class').on(t.schoolId, t.classLevelId, t.academicYearId),
+  ]
+);
 
+export const teacherStudentAssignments = pgTable(
+  'teacher_student_assignments',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    staffId: text('staff_id').notNull(),
+    userId: text('user_id').default(''),
+    studentId: text('student_id').notNull(),
+    allocationId: text('allocation_id').default(''),
+    educationLevelCode: text('education_level_code').notNull().default('secondary'),
+    academicYearId: text('academic_year_id').notNull(),
+    periodId: text('period_id').default('ALL'),
+    classLevelId: text('class_level_id').notNull(),
+    classSectionId: text('class_section_id').default(''),
+    subjectId: text('subject_id').default(''),
+    learningAreaId: text('learning_area_id').default(''),
+    assignmentRole: text('assignment_role').notNull().default('subject_teacher'),
+    status: text('status').notNull().default('active'),
+    notes: text('notes').default(''),
+    assignedBy: text('assigned_by').default('system'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_tsa_school_staff').on(t.schoolId, t.staffId, t.status),
+    index('idx_tsa_school_student').on(t.schoolId, t.studentId, t.status),
+    uniqueIndex('uq_tsa_active_map').on(
+      t.schoolId,
+      t.staffId,
+      t.studentId,
+      t.academicYearId,
+      t.subjectId,
+      t.learningAreaId
+    ),
+  ]
+);
+
+export const marksReviewSubmissions = pgTable(
+  'marks_review_submissions',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    allocationId: text('allocation_id').default(''),
+    staffId: text('staff_id').notNull(),
+    educationLevelCode: text('education_level_code').notNull().default('secondary'),
+    academicYearId: text('academic_year_id').notNull(),
+    periodId: text('period_id').notNull(),
+    classLevelId: text('class_level_id').notNull(),
+    classSectionId: text('class_section_id').default(''),
+    subjectId: text('subject_id').default(''),
+    learningAreaId: text('learning_area_id').default(''),
+    expectedStudents: integer('expected_students').notNull().default(0),
+    gradedStudents: integer('graded_students').notNull().default(0),
+    averageScore: doublePrecision('average_score'),
+    status: text('status').notNull().default('draft'),
+    teacherNotes: text('teacher_notes').default(''),
+    reviewerNotes: text('reviewer_notes').default(''),
+    submittedAt: text('submitted_at'),
+    reviewedBy: text('reviewed_by'),
+    reviewedAt: text('reviewed_at'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [index('idx_mrs_school_period').on(t.schoolId, t.academicYearId, t.periodId, t.status)]
+);
