@@ -86,6 +86,7 @@ export default defineConfig(async ({ command }) => {
           orientation: 'any',
           theme_color: '#0f172a',
           background_color: '#0f172a',
+          prefer_related_applications: false,
           lang: 'en',
           categories: ['education', 'productivity', 'business'],
           icons: [
@@ -122,6 +123,12 @@ export default defineConfig(async ({ command }) => {
               icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }],
             },
             {
+              name: 'Verify Report Card',
+              short_name: 'Verify QR',
+              url: '/verify',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }],
+            },
+            {
               name: 'Subscription Pricing',
               short_name: 'Pricing',
               url: '/pricing',
@@ -134,8 +141,8 @@ export default defineConfig(async ({ command }) => {
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          // Do not precache index.html or dynamic verification files; serve HTML NetworkFirst so pushes take effect immediately.
-          globPatterns: ['**/*.{js,css,svg,png,jpg,jpeg,webp,woff2}'],
+          // Precache app shell including index.html so installed PWAs launch reliably offline; NetworkFirst keeps online visits fresh.
+          globPatterns: ['**/*.{js,css,html,svg,png,jpg,jpeg,webp,woff2}'],
           globIgnores: [
             '**/version.json',
             '**/ads.txt',
@@ -144,7 +151,18 @@ export default defineConfig(async ({ command }) => {
             '**/_headers',
             '**/_redirects',
           ],
-          navigateFallback: null,
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/robots\.txt$/,
+            /^\/sitemap\.xml$/,
+            /^\/ads\.txt$/,
+            /^\/version\.json$/,
+            /^\/sw\.js$/,
+            /^\/registerSW\.js$/,
+            /^\/manifest\.webmanifest$/,
+            /^\/workbox-/,
+          ],
           runtimeCaching: [
             {
               urlPattern: /\/(?:api\/|robots\.txt$|sitemap\.xml$|ads\.txt$|version\.json$|sw\.js$|registerSW\.js$|manifest\.webmanifest$)/i,

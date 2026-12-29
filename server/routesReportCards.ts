@@ -55,9 +55,46 @@ export function buildReportCardsRouter(): Router {
   // ==========================================================================
   // 1. PUBLIC VERIFICATION ENDPOINTS (QR & CODE CHECK)
   // ==========================================================================
-  router.get('/finance/receipts/verify/:code', async (req, res, next) => {
+  const extractVerificationCode = (rawInput: unknown): string => {
+    let value = String(rawInput ?? '').trim();
+    if (!value) return '';
     try {
-      const code = String(req.params.code || '').trim();
+      value = decodeURIComponent(value).trim();
+    } catch {
+      // Keep original string if percent decoding fails
+    }
+    if (/^https?:\/\//i.test(value) || value.includes('/verify/') || value.includes('code=')) {
+      try {
+        const parsed = new URL(value.startsWith('http') ? value : `https://krrglobal.online${value.startsWith('/') ? '' : '/'}${value}`);
+        const qCode = parsed.searchParams.get('code') || parsed.searchParams.get('verificationCode') || parsed.searchParams.get('receipt');
+        if (qCode && qCode.trim()) {
+          return qCode.trim().toUpperCase();
+        }
+        const pathMatch = parsed.pathname.match(/\/verify(?:\/public)?\/([^/?#]+)/i);
+        if (pathMatch && pathMatch[1]) {
+          return decodeURIComponent(pathMatch[1]).trim().toUpperCase();
+        }
+      } catch {
+        const fallbackMatch = value.match(/(?:code=|\/verify\/)([A-Za-z0-9._-]+)/i);
+        if (fallbackMatch && fallbackMatch[1]) {
+          return fallbackMatch[1].trim().toUpperCase();
+        }
+      }
+    }
+    // Extract standard KRR codes if embedded in pasted text (e.g., "Code: RPT-2026-AB12CD")
+    const embedded = value.match(/\b((?:RPT|RC|REC|VRF|INV)-[A-Za-z0-9-]+)\b/i);
+    if (embedded && embedded[1]) {
+      return embedded[1].trim().toUpperCase();
+    }
+    return value.replace(/\s+/g, '').toUpperCase();
+  };
+
+  const handleReceiptVerify = async (rawCode: unknown, res: any, next: any) => {
+    try {
+      const code = extractVerificationCode(rawCode);
+      if (!code) {
+        return res.status(400).json({ valid: false, error: 'Please scan a QR code or enter a receipt verification code.' });
+      }
       const row = await dbQueryOne<any>(
         `SELECT p.*, s.first_name || ' ' || s.last_name as student_name, s.admission_number,
                 i.invoice_number, sch.name as school_name, ver.display_name as verified_by_name
@@ -66,17 +103,30 @@ export function buildReportCardsRouter(): Router {
          JOIN invoices i ON i.id = p.invoice_id
          LEFT JOIN schools sch ON sch.id = p.school_id
          LEFT JOIN users ver ON ver.id = p.verified_by_user_id
-         WHERE (p.verification_code = ? OR p.receipt_number = ?) AND p.approval_status = 'approved' AND p.entry_type = 'payment'`,
+         WHERE (UPPER(COALESCE(p.verification_code, '')) = ? OR UPPER(COALESCE(p.receipt_number, '')) = ?)
+           AND p.entry_type = 'payment'
+         ORDER BY p.created_at DESC
+         LIMIT 1`,
         [code, code]
       );
       if (!row) {
         return res.status(404).json({
           valid: false,
-          error: 'No approved official receipt found matching this verification code.',
+          code,
+          error: `No official fee receipt found matching "${code}". Confirm the QR code or receipt number and try again.`,
+        });
+      }
+      if (row.approval_status !== 'approved') {
+        return res.status(409).json({
+          valid: false,
+          code,
+          approvalStatus: row.approval_status,
+          error: `Receipt "${code}" exists in the ledger with status "${String(row.approval_status).replace(/_/g, ' ')}" and is not yet officially approved.`,
         });
       }
       res.json({
         valid: true,
+        type: 'receipt',
         receipt: {
           schoolName: row.school_name,
           receiptNumber: row.receipt_number,
@@ -96,28 +146,49 @@ export function buildReportCardsRouter(): Router {
     } catch (err) {
       next(err);
     }
-  });
+  };
 
-  router.get('/report-cards/verify/:verificationCode', async (req, res, next) => {
+  const handleReportCardVerify = async (rawCode: unknown, res: any, next: any) => {
     try {
-      const code = String(req.params.verificationCode || '').trim();
+      const code = extractVerificationCode(rawCode);
+      if (!code) {
+        return res.status(400).json({ valid: false, error: 'Please scan a QR code or enter a report card verification code.' });
+      }
       const row = await dbQueryOne<any>(
         `SELECT irc.*, sch.name as school_name, ap.name as period_name, ay.name as academic_year_name
          FROM issued_report_cards irc
          LEFT JOIN schools sch ON sch.id = irc.school_id
          LEFT JOIN academic_periods ap ON ap.id = irc.period_id
          LEFT JOIN academic_years ay ON ay.id = irc.academic_year_id
-         WHERE irc.verification_code = ? AND irc.workflow_status = 'approved'`,
+         WHERE UPPER(COALESCE(irc.verification_code, '')) = ?
+         ORDER BY irc.updated_at DESC
+         LIMIT 1`,
         [code]
       );
       if (!row) {
         return res.status(404).json({
           valid: false,
-          error: 'No approved official report card found for this verification code.',
+          code,
+          error: `No official report card found matching "${code}". Check that you scanned the complete QR code from an approved report card.`,
         });
+      }
+      if (row.workflow_status !== 'approved') {
+        return res.status(409).json({
+          valid: false,
+          code,
+          workflowStatus: row.workflow_status,
+          error: `Report card "${code}" is currently "${String(row.workflow_status).replace(/_/g, ' ')}" and has not been officially released yet.`,
+        });
+      }
+      let signaturesApplied: any[] = [];
+      try {
+        signaturesApplied = JSON.parse(row.signatures_applied_json || '[]');
+      } catch {
+        signaturesApplied = [];
       }
       res.json({
         valid: true,
+        type: 'report_card',
         reportCard: {
           verificationCode: row.verification_code,
           schoolName: row.school_name,
@@ -132,13 +203,18 @@ export function buildReportCardsRouter(): Router {
           promotionDecision: row.promotion_decision,
           approvedByName: row.approved_by_name,
           approvedAt: row.approved_at,
-          signaturesApplied: JSON.parse(row.signatures_applied_json || '[]'),
+          signaturesApplied,
         },
       });
     } catch (err) {
       next(err);
     }
-  });
+  };
+
+  router.get('/finance/receipts/verify-public', (req, res, next) => handleReceiptVerify(req.query.code, res, next));
+  router.get('/finance/receipts/verify/:code', (req, res, next) => handleReceiptVerify(req.params.code, res, next));
+  router.get('/report-cards/verify-public', (req, res, next) => handleReportCardVerify(req.query.code, res, next));
+  router.get('/report-cards/verify/:verificationCode', (req, res, next) => handleReportCardVerify(req.params.verificationCode, res, next));
 
   // ==========================================================================
   // 2. PAYMENT WEBHOOKS, BURSAR VERIFICATION, REFUNDS, PRINT TRACKING

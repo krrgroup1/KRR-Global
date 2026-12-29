@@ -23,6 +23,7 @@ import { useTenant } from '../../context/TenantContext';
 import { OfficialReportCardModal } from '../common/OfficialPrintModals';
 import { VisualCoverDesigner } from '../reportcards';
 import { ReportCardExportGovernanceCard } from './ReportCardExportGovernanceCard';
+import { ReportCardQrScanner } from '../common/ReportCardQrScanner';
 
 type StudioTab = 'workflow' | 'designer' | 'governance' | 'grading' | 'banks' | 'assets' | 'signatures' | 'verify';
 
@@ -1976,57 +1977,16 @@ export const ReportCardStudio: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 7: PUBLIC QR VERIFICATION LOOKUP */}
+      {/* TAB 7: PUBLIC QR VERIFICATION SCANNER */}
       {!loading && tab === 'verify' && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 max-w-2xl space-y-4">
-          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <Search className="h-4 w-4 text-blue-700" />
-            Verify Issued Report Card Authenticity
-          </h3>
-          <form onSubmit={handleVerifyLookup} className="flex gap-2">
-            <input
-              value={verifyCodeInput}
-              onChange={(e) => setVerifyCodeInput(e.target.value)}
-              placeholder="Enter Verification Code (e.g. RPT-2026-...)"
-              className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
-            />
-            <button
-              type="submit"
-              className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
-            >
-              Verify Record
-            </button>
-          </form>
-          {verifyResult && (
-            <div
-              className={`rounded-xl border p-4 text-xs ${
-                verifyResult.valid
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                  : 'border-rose-200 bg-rose-50 text-rose-900'
-              }`}
-            >
-              {verifyResult.valid ? (
-                <div className="space-y-1">
-                  <p className="font-bold flex items-center gap-1.5 text-sm">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                    Authentic Approved Institutional Report Card
-                  </p>
-                  <p>
-                    Student: <strong>{verifyResult.reportCard.studentName}</strong> ({verifyResult.reportCard.admissionNumber})
-                  </p>
-                  <p>
-                    School: {verifyResult.reportCard.schoolName} · Class: {verifyResult.reportCard.classLevelName}
-                  </p>
-                  <p className="tabular-nums">
-                    Average: <strong>{verifyResult.reportCard.weightedAverage}</strong> · Approved by{' '}
-                    {verifyResult.reportCard.approvedByName} on {String(verifyResult.reportCard.approvedAt || '').slice(0, 10)}
-                  </p>
-                </div>
-              ) : (
-                <p className="font-semibold">{verifyResult.error}</p>
-              )}
-            </div>
-          )}
+        <div className="max-w-3xl">
+          <ReportCardQrScanner
+            defaultMode="report_card"
+            initialCode={verifyCodeInput}
+            compact
+            title="Verify Issued Report Card QR Code"
+            subtitle="Use your device camera, upload a clear QR screenshot/photo, or paste a report card verification code or link."
+          />
         </div>
       )}
 

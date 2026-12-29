@@ -218,6 +218,13 @@ export function buildInfrastructureRouter(): Router {
                 }
               })(),
               contactFormSmtpReady: Boolean(smtpCfg?.configured && smtpCfg?.contactFormEnabled && (smtpCfg?.contactRecipientEmail || siteConfig.support_email)),
+              pwaAppName: siteConfig.pwa_app_name || siteConfig.brand_name || 'KRR Global',
+              pwaShortName: siteConfig.pwa_short_name || 'KRR Global',
+              pwaDescription: siteConfig.pwa_description || siteConfig.seo_description || '',
+              pwaThemeColor: siteConfig.pwa_theme_color || '#0f172a',
+              pwaBackgroundColor: siteConfig.pwa_background_color || '#0f172a',
+              pwaInstallBannerEnabled: siteConfig.pwa_install_banner_enabled !== 0,
+              pwaDownloadTagline: siteConfig.pwa_download_tagline || 'Install KRR Global on Android, iPhone, iPad, Windows, Mac, or Chromebook for fast one-tap access.',
               updatedAt: siteConfig.updated_at,
             }
           : null,
@@ -1930,6 +1937,13 @@ export function buildInfrastructureRouter(): Router {
           heroTitle: row.hero_title,
           heroSubtitle: row.hero_subtitle,
           heroCtaLabel: row.hero_cta_label,
+          pwaAppName: row.pwa_app_name || row.brand_name || 'KRR Global',
+          pwaShortName: row.pwa_short_name || 'KRR Global',
+          pwaDescription: row.pwa_description || row.seo_description || '',
+          pwaThemeColor: row.pwa_theme_color || '#0f172a',
+          pwaBackgroundColor: row.pwa_background_color || '#0f172a',
+          pwaInstallBannerEnabled: row.pwa_install_banner_enabled !== 0,
+          pwaDownloadTagline: row.pwa_download_tagline || 'Install KRR Global on Android, iPhone, iPad, Windows, Mac, or Chromebook for fast one-tap access.',
           updatedAt: row.updated_at,
         }
       : null;
@@ -2023,6 +2037,13 @@ export function buildInfrastructureRouter(): Router {
         footer_text: '',
         login_footer_text: '',
         footer_links_json: '[]',
+        pwa_app_name: 'KRR Global',
+        pwa_short_name: 'KRR Global',
+        pwa_description: 'Unified multi-school academic administration, bursary ledger, QR report card verification, and institutional governance platform.',
+        pwa_theme_color: '#0f172a',
+        pwa_background_color: '#0f172a',
+        pwa_install_banner_enabled: 1,
+        pwa_download_tagline: 'Install KRR Global on Android, iPhone, iPad, Windows, Mac, or Chromebook for fast one-tap access.',
       };
 
       const emailToSave = b.supportEmail !== undefined ? String(b.supportEmail).trim() : existing.support_email;
@@ -2091,6 +2112,25 @@ export function buildInfrastructureRouter(): Router {
       const nextFooterLinks =
         b.footerLinks !== undefined ? parseFooterLinks(b.footerLinks) : parseFooterLinks(existing.footer_links_json);
 
+      const sanitizeHexColor = (val: unknown, fallback: string) => {
+        const clean = String(val || '').trim();
+        return /^#[0-9a-f]{6}$/i.test(clean) ? clean : fallback;
+      };
+      const nextPwaAppName =
+        b.pwaAppName !== undefined ? String(b.pwaAppName).trim().slice(0, 60) || 'KRR Global' : existing.pwa_app_name || 'KRR Global';
+      const nextPwaShortName =
+        b.pwaShortName !== undefined ? String(b.pwaShortName).trim().slice(0, 12) || 'KRR Global' : existing.pwa_short_name || 'KRR Global';
+      const nextPwaDescription =
+        b.pwaDescription !== undefined ? String(b.pwaDescription).trim().slice(0, 300) : existing.pwa_description || '';
+      const nextPwaThemeColor = sanitizeHexColor(b.pwaThemeColor, existing.pwa_theme_color || '#0f172a');
+      const nextPwaBackgroundColor = sanitizeHexColor(b.pwaBackgroundColor, existing.pwa_background_color || '#0f172a');
+      const nextPwaInstallBannerEnabled =
+        b.pwaInstallBannerEnabled !== undefined
+          ? Boolean(b.pwaInstallBannerEnabled)
+          : existing.pwa_install_banner_enabled !== 0;
+      const nextPwaDownloadTagline =
+        b.pwaDownloadTagline !== undefined ? String(b.pwaDownloadTagline).trim().slice(0, 200) : existing.pwa_download_tagline || '';
+
       const now = new Date().toISOString();
       await dbExecute(
         `INSERT INTO public_site_config (
@@ -2098,8 +2138,10 @@ export function buildInfrastructureRouter(): Router {
           headquarters_address, seo_title, seo_description, seo_keywords,
           adsense_enabled, adsense_publisher_id, ads_txt_content,
           hero_title, hero_subtitle, hero_cta_label,
-          footer_text, login_footer_text, footer_links_json, updated_at
-        ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          footer_text, login_footer_text, footer_links_json,
+          pwa_app_name, pwa_short_name, pwa_description, pwa_theme_color, pwa_background_color,
+          pwa_install_banner_enabled, pwa_download_tagline, updated_at
+        ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (id) DO UPDATE SET
           brand_name = excluded.brand_name, tagline = excluded.tagline, domain = excluded.domain, website_url = excluded.website_url,
           support_email = excluded.support_email, support_phone = excluded.support_phone, headquarters_address = excluded.headquarters_address,
@@ -2107,6 +2149,9 @@ export function buildInfrastructureRouter(): Router {
           adsense_enabled = excluded.adsense_enabled, adsense_publisher_id = excluded.adsense_publisher_id, ads_txt_content = excluded.ads_txt_content,
           hero_title = excluded.hero_title, hero_subtitle = excluded.hero_subtitle, hero_cta_label = excluded.hero_cta_label,
           footer_text = excluded.footer_text, login_footer_text = excluded.login_footer_text, footer_links_json = excluded.footer_links_json,
+          pwa_app_name = excluded.pwa_app_name, pwa_short_name = excluded.pwa_short_name, pwa_description = excluded.pwa_description,
+          pwa_theme_color = excluded.pwa_theme_color, pwa_background_color = excluded.pwa_background_color,
+          pwa_install_banner_enabled = excluded.pwa_install_banner_enabled, pwa_download_tagline = excluded.pwa_download_tagline,
           updated_at = excluded.updated_at`,
         [
           b.brandName !== undefined ? String(b.brandName).trim() : existing.brand_name,
@@ -2128,6 +2173,13 @@ export function buildInfrastructureRouter(): Router {
           nextFooterText,
           nextLoginFooterText,
           JSON.stringify(nextFooterLinks),
+          nextPwaAppName,
+          nextPwaShortName,
+          nextPwaDescription,
+          nextPwaThemeColor,
+          nextPwaBackgroundColor,
+          nextPwaInstallBannerEnabled ? 1 : 0,
+          nextPwaDownloadTagline,
           now,
         ]
       );

@@ -4801,9 +4801,92 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                     className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
                   />
                 </div>
+                <div className="md:col-span-3 pt-4 border-t border-slate-200">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-blue-700">
+                    Progressive Web App (PWA) &amp; Cross-Device Download Settings
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Saved directly to Neon PostgreSQL and served dynamically in <span className="font-mono">/manifest.webmanifest</span>, browser theme bar, and the homepage Download App banner.
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">PWA App Name</label>
+                  <input
+                    type="text"
+                    value={siteConfig.pwaAppName ?? siteConfig.brandName ?? 'KRR Global'}
+                    onChange={(e) => setSiteConfig({ ...siteConfig, pwaAppName: e.target.value })}
+                    placeholder="KRR Global"
+                    maxLength={60}
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">PWA Short Name (max 12 chars)</label>
+                  <input
+                    type="text"
+                    value={siteConfig.pwaShortName ?? 'KRR Global'}
+                    onChange={(e) => setSiteConfig({ ...siteConfig, pwaShortName: e.target.value })}
+                    placeholder="KRR Global"
+                    maxLength={12}
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="flex items-end pb-1">
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={siteConfig.pwaInstallBannerEnabled !== false}
+                      onChange={(e) => setSiteConfig({ ...siteConfig, pwaInstallBannerEnabled: e.target.checked })}
+                      className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                    />
+                    Show Cross-Device App Download Section on Homepage
+                  </label>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">PWA Theme Color (Hex)</label>
+                  <input
+                    type="text"
+                    value={siteConfig.pwaThemeColor ?? '#0f172a'}
+                    onChange={(e) => setSiteConfig({ ...siteConfig, pwaThemeColor: e.target.value })}
+                    placeholder="#0f172a"
+                    className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">PWA Splash Background (Hex)</label>
+                  <input
+                    type="text"
+                    value={siteConfig.pwaBackgroundColor ?? '#0f172a'}
+                    onChange={(e) => setSiteConfig({ ...siteConfig, pwaBackgroundColor: e.target.value })}
+                    placeholder="#0f172a"
+                    className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">PWA App Description</label>
+                  <input
+                    type="text"
+                    value={siteConfig.pwaDescription ?? ''}
+                    onChange={(e) => setSiteConfig({ ...siteConfig, pwaDescription: e.target.value })}
+                    placeholder="Unified multi-school academic administration, bursary ledger, QR report card verification, and institutional governance platform."
+                    maxLength={300}
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Homepage Download Banner Tagline</label>
+                  <input
+                    type="text"
+                    value={siteConfig.pwaDownloadTagline ?? ''}
+                    onChange={(e) => setSiteConfig({ ...siteConfig, pwaDownloadTagline: e.target.value })}
+                    placeholder="Install KRR Global on Android, iPhone, iPad, Windows, Mac, or Chromebook for fast one-tap access."
+                    maxLength={200}
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
               </div>
               <p className="text-[11px] text-slate-500">
-                Note: Changes to Website URL, Public Footer, Login Footer, and Custom Footer Links apply immediately across the public website and all portal login screens. Google AdSense scripts never load on login screens, password-reset screens, error pages, or authenticated school portals; when you save a <span className="font-mono">ca-pub-</span> ID above, <span className="font-mono">/ads.txt</span> automatically uses the required <span className="font-mono">pub-</span> format.
+                Note: Changes to Website URL, Public Footer, Login Footer, Custom Footer Links, and PWA Install settings apply immediately across the public website and all portal login screens. Google AdSense scripts never load on login screens, password-reset screens, error pages, or authenticated school portals; when you save a <span className="font-mono">ca-pub-</span> ID above, <span className="font-mono">/ads.txt</span> automatically uses the required <span className="font-mono">pub-</span> format.
               </p>
             </form>
           )}

@@ -5,26 +5,37 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
+export type InstallPlatform = 'android' | 'ios' | 'desktop' | 'firefox';
+
 function isStandaloneMode(): boolean {
   if (typeof window === 'undefined') return false;
   return (
     window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: minimal-ui)').matches ||
     (window.navigator as Navigator & { standalone?: boolean }).standalone === true
   );
 }
 
-function isIosSafari(): boolean {
-  if (typeof window === 'undefined') return false;
-  const ua = window.navigator.userAgent;
-  const isIos = /iPhone|iPad|iPod/i.test(ua);
-  const isWebKit = /WebKit/i.test(ua) && !/CriOS|FxiOS|OPiOS|EdgiOS/i.test(ua);
-  return isIos && isWebKit;
+function detectInstallPlatform(): InstallPlatform {
+  if (typeof window === 'undefined') return 'desktop';
+  const ua = window.navigator.userAgent || '';
+  if (/iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+    return 'ios';
+  }
+  if (/Android/i.test(ua)) {
+    return 'android';
+  }
+  if (/Firefox\//i.test(ua)) {
+    return 'firefox';
+  }
+  return 'desktop';
 }
 
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState<boolean>(() => isStandaloneMode());
-  const [showIosHint, setShowIosHint] = useState<boolean>(false);
+  const [showInstallGuide, setShowInstallGuide] = useState<boolean>(false);
+  const [platform] = useState<InstallPlatform>(() => detectInstallPlatform());
 
   useEffect(() => {
     const onBeforeInstall = (e: Event) => {
@@ -34,41 +45,56 @@ export function usePWAInstall() {
     const onInstalled = () => {
       setIsInstalled(true);
       setDeferredPrompt(null);
-      setShowIosHint(false);
+      setShowInstallGuide(false);
+    };
+    const mql = typeof window.matchMedia === 'function' ? window.matchMedia('(display-mode: standalone)') : null;
+    const onModeChange = (e: MediaQueryListEvent) => {
+      if (e.matches) setIsInstalled(true);
     };
     window.addEventListener('beforeinstallprompt', onBeforeInstall);
     window.addEventListener('appinstalled', onInstalled);
+    mql?.addEventListener?.('change', onModeChange);
     return () => {
       window.removeEventListener('beforeinstallprompt', onBeforeInstall);
       window.removeEventListener('appinstalled', onInstalled);
+      mql?.removeEventListener?.('change', onModeChange);
     };
   }, []);
 
-  const triggerInstall = useCallback(async (): Promise<'accepted' | 'dismissed' | 'ios' | 'unavailable'> => {
+  const triggerInstall = useCallback(async (): Promise<'accepted' | 'dismissed' | 'guide'> => {
     if (deferredPrompt) {
-      await deferredPrompt.prompt();
-      const choice = await deferredPrompt.userChoice;
-      setDeferredPrompt(null);
-      if (choice.outcome === 'accepted') {
-        setIsInstalled(true);
+      try {
+        await deferredPrompt.prompt();
+        const choice = await deferredPrompt.userChoice;
+        setDeferredPrompt(null);
+        if (choice.outcome === 'accepted') {
+          setIsInstalled(true);
+          return 'accepted';
+        }
+        return 'dismissed';
+      } catch {
+        setDeferredPrompt(null);
+        setShowInstallGuide(true);
+        return 'guide';
       }
-      return choice.outcome;
     }
-    if (isIosSafari() && !isInstalled) {
-      setShowIosHint(true);
-      return 'ios';
-    }
-    return 'unavailable';
-  }, [deferredPrompt, isInstalled]);
+    setShowInstallGuide(true);
+    return 'guide';
+  }, [deferredPrompt]);
 
-  const canInstall = !isInstalled && (Boolean(deferredPrompt) || isIosSafari());
+  const canInstall = !isInstalled;
 
   return {
     canInstall,
     isInstalled,
-    isIos: isIosSafari(),
-    showIosHint,
-    closeIosHint: () => setShowIosHint(false),
+    isNativePromptReady: Boolean(deferredPrompt),
+    isIos: platform === 'ios',
+    platform,
+    showInstallGuide,
+    showIosHint: showInstallGuide,
+    openInstallGuide: () => setShowInstallGuide(true),
+    closeInstallGuide: () => setShowInstallGuide(false),
+    closeIosHint: () => setShowInstallGuide(false),
     triggerInstall,
   };
 }

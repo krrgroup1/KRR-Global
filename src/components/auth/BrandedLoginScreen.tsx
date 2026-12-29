@@ -22,6 +22,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { ParentRegistrationModal } from './ParentRegistrationModal.tsx';
+import { PWAInstallButton } from '../common/PWAInstallButton.tsx';
 
 export interface PublicPortalMeta {
   code: string;
@@ -373,6 +374,12 @@ export const BrandedLoginScreen: React.FC<BrandedLoginScreenProps> = ({
               ))}
             </select>
           </div>
+
+          <PWAInstallButton
+            label="Install App"
+            appName={portalContext?.brandName || profile.shortName || profile.name}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/15 hover:bg-white/25 text-white text-xs font-semibold rounded-lg backdrop-blur-md border border-white/20 transition-all shadow-sm whitespace-nowrap cursor-pointer"
+          />
 
           {onOpenPublicSite && !isPreviewMode && (
             <button

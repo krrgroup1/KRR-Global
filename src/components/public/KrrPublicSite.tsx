@@ -22,9 +22,13 @@ import {
   Users,
   Search,
   HelpCircle,
+  QrCode,
+  Laptop,
 } from 'lucide-react';
 import { ParentRegistrationModal } from '../auth/ParentRegistrationModal.tsx';
 import { PWAInstallButton } from '../common/PWAInstallButton.tsx';
+import { ReportCardQrScanner } from '../common/ReportCardQrScanner.tsx';
+import { QrCodeSvg } from '../common/QrCodeSvg.tsx';
 
 const PUBLIC_FAQS: Array<{ q: string; a: string }> = [
   {
@@ -49,7 +53,11 @@ const PUBLIC_FAQS: Array<{ q: string; a: string }> = [
   },
   {
     q: 'Can KRR Global be installed on mobile phones and laptops?',
-    a: 'Yes. KRR Global is bundled as a Progressive Web App (PWA) with a standalone manifest, crisp app icons, and offline shell caching for public pages so users can install it straight from their browser.',
+    a: 'Yes. KRR Global is a Progressive Web App (PWA) with a standalone manifest, crisp icons, and offline shell caching. Tap Install App to install directly on Android, iPhone/iPad (Safari), Windows, macOS, Chromebook, or Firefox.',
+  },
+  {
+    q: 'How can parents or employers verify a printed report card or tuition receipt?',
+    a: 'Open the public Verify QR page, point your device camera at the QR code on the official document, or upload a screenshot/photo. The scanner checks the live institutional database to confirm authenticity and official approval status.',
   },
 ];
 
@@ -73,6 +81,13 @@ interface SiteConfig {
   heroSubtitle: string;
   heroCtaLabel: string;
   contactFormSmtpReady?: boolean;
+  pwaAppName?: string;
+  pwaShortName?: string;
+  pwaDescription?: string;
+  pwaThemeColor?: string;
+  pwaBackgroundColor?: string;
+  pwaInstallBannerEnabled?: boolean;
+  pwaDownloadTagline?: string;
 }
 
 interface PublicPage {
@@ -136,6 +151,7 @@ type PublicView =
   | 'features'
   | 'pricing'
   | 'resources'
+  | 'verify'
   | 'article'
   | 'about'
   | 'contact'
@@ -363,6 +379,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
       if (p === '/features') setActiveView('features');
       else if (p === '/pricing') setActiveView('pricing');
       else if (p === '/resources') setActiveView('resources');
+      else if (p === '/verify') setActiveView('verify');
       else if (p.startsWith('/resources/')) {
         setSelectedArticleSlug(p.replace('/resources/', ''));
         setActiveView('article');
@@ -433,6 +450,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
     if (view === 'features') nextPath = '/features';
     else if (view === 'pricing') nextPath = '/pricing';
     else if (view === 'resources') nextPath = '/resources';
+    else if (view === 'verify') nextPath = '/verify';
     else if (view === 'article' && extraSlug) {
       setSelectedArticleSlug(extraSlug);
       nextPath = `/resources/${extraSlug}`;
@@ -532,6 +550,9 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
       } else if (activeView === 'resources') {
         title = `School Governance Resources & Guides | ${siteConfig.brandName}`;
         desc = 'Practical guides for principals, vice principals, bursars, secretaries, and teachers on report cards, mobile money reconciliation, and school governance.';
+      } else if (activeView === 'verify') {
+        title = `Verify Report Card & Receipt QR Code | ${siteConfig.brandName}`;
+        desc = 'Scan a live QR code, upload a photo/screenshot, or enter a verification code to confirm official school report cards and tuition receipts.';
       }
     }
 
@@ -554,6 +575,9 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
     setMeta('meta[name="twitter:description"]', 'content', desc);
     setMeta('meta[name="twitter:image"]', 'content', ogImageUrl);
     setMeta('link[rel="canonical"]', 'href', canonicalUrl);
+    if (siteConfig.pwaThemeColor && /^#[0-9a-f]{6}$/i.test(siteConfig.pwaThemeColor)) {
+      setMeta('meta[name="theme-color"]', 'content', siteConfig.pwaThemeColor);
+    }
 
     const ldId = 'krr-dynamic-ld';
     let ldScript = document.getElementById(ldId) as HTMLScriptElement | null;
@@ -755,6 +779,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
               { label: 'Features', view: 'features' as PublicView },
               { label: 'Pricing', view: 'pricing' as PublicView },
               { label: 'Resources', view: 'resources' as PublicView },
+              { label: 'Verify QR', view: 'verify' as PublicView },
               { label: 'About', view: 'about' as PublicView },
               { label: 'Contact', view: 'contact' as PublicView },
             ].map((item) => (
@@ -817,6 +842,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
             { label: 'Features', view: 'features' as PublicView },
             { label: 'Pricing', view: 'pricing' as PublicView },
             { label: 'Resources', view: 'resources' as PublicView },
+            { label: 'Verify QR', view: 'verify' as PublicView },
             { label: 'About', view: 'about' as PublicView },
             { label: 'Contact', view: 'contact' as PublicView },
           ].map((item) => (
@@ -1172,6 +1198,117 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                 ))}
               </div>
             </section>
+
+            {/* How Schools Run on KRR Global */}
+            <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-20">
+              <div className="rounded-3xl bg-slate-950 text-white p-8 sm:p-12 space-y-10">
+                <div className="max-w-2xl space-y-3">
+                  <p className="text-xs font-semibold uppercase tracking-widest text-blue-400">
+                    End-to-End School Workflow
+                  </p>
+                  <h2 className="text-2xl sm:text-3xl font-bold tracking-tight">
+                    How Campuses Operate Daily on {siteConfig.brandName}
+                  </h2>
+                  <p className="text-sm text-slate-300 leading-relaxed">
+                    Every academic sequence, fee receipt, and governance audit follows one accountable workflow across leadership, staff, and families.
+                  </p>
+                </div>
+                <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                  {[
+                    {
+                      step: '01',
+                      title: 'Configure Structure',
+                      desc: 'Super Admins set branding, academic calendar, bilingual classes, grading scales, fee schedules, and role portals.',
+                    },
+                    {
+                      step: '02',
+                      title: 'Record Attendance & Marks',
+                      desc: 'Teachers submit daily roll calls and sequence assessments while HODs and Exam Officers moderate coefficients.',
+                    },
+                    {
+                      step: '03',
+                      title: 'Reconcile Bursary Payments',
+                      desc: 'Bursars verify cash, bank, MTN MoMo, and Orange Money payments and issue sequentially numbered QR receipts.',
+                    },
+                    {
+                      step: '04',
+                      title: 'Release & Verify Documents',
+                      desc: 'Approved bilingual report cards and fee receipts carry live QR verification codes anyone can scan from any device.',
+                    },
+                  ].map((item) => (
+                    <div key={item.step} className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-2.5">
+                      <span className="text-xs font-mono font-bold text-blue-400">{item.step}</span>
+                      <h3 className="text-sm font-bold text-white">{item.title}</h3>
+                      <p className="text-xs text-slate-300 leading-relaxed">{item.desc}</p>
+                    </div>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => navigatePublic('verify')}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    Verify Report Card or Receipt
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigatePublic('resources')}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-700 hover:bg-slate-800 text-slate-100 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    Explore All Guides
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {/* Cross-Device App Download Section */}
+            {siteConfig.pwaInstallBannerEnabled !== false && (
+              <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-20">
+                <div className="rounded-3xl border border-blue-200 bg-gradient-to-br from-blue-50 via-white to-slate-50 p-7 sm:p-10 flex flex-col lg:flex-row items-center justify-between gap-8">
+                  <div className="space-y-4 max-w-2xl">
+                    <p className="text-xs font-semibold uppercase tracking-widest text-blue-700 flex items-center gap-1.5">
+                      <Smartphone className="w-3.5 h-3.5" />
+                      Cross-Device Progressive Web App
+                    </p>
+                    <h2 className="text-2xl sm:text-3xl font-bold text-slate-950 tracking-tight">
+                      Install {siteConfig.pwaAppName || siteConfig.brandName} on Every Phone, Tablet &amp; Computer
+                    </h2>
+                    <p className="text-sm text-slate-600 leading-relaxed">
+                      {siteConfig.pwaDownloadTagline ||
+                        'Install KRR Global on Android, iPhone, iPad, Windows, Mac, or Chromebook for fast one-tap access, full-screen dashboards, and reliable offline shell launch.'}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-slate-700">
+                      <span className="inline-flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-3 py-1.5">
+                        <Smartphone className="w-3.5 h-3.5 text-blue-700" /> Android Chrome / Edge
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-3 py-1.5">
+                        <Smartphone className="w-3.5 h-3.5 text-blue-700" /> iPhone &amp; iPad Safari
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-3 py-1.5">
+                        <Laptop className="w-3.5 h-3.5 text-blue-700" /> Windows, Mac &amp; Chromebook
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-3 py-1.5">
+                        <Globe className="w-3.5 h-3.5 text-blue-700" /> Firefox &amp; Samsung Internet
+                      </span>
+                    </div>
+                    <div className="pt-1 flex flex-wrap items-center gap-3">
+                      <PWAInstallButton
+                        label={`Download & Install ${siteConfig.pwaShortName || 'App'}`}
+                        appName={siteConfig.pwaAppName || siteConfig.brandName}
+                        className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold shadow-sm transition-colors cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-col items-center gap-2 bg-white border border-slate-200 rounded-2xl p-4 shadow-xs shrink-0">
+                    <QrCodeSvg value={typeof window !== 'undefined' ? window.location.origin : siteConfig.domain} size={118} />
+                    <span className="text-[11px] font-semibold text-slate-700">Scan to open &amp; install on phone</span>
+                  </div>
+                </div>
+              </section>
+            )}
 
             {/* Frequently Asked Questions */}
             <section className="bg-slate-50 border-t border-slate-200 py-20">
@@ -1786,6 +1923,30 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
           </section>
         )}
 
+        {/* VERIFY QR VIEW */}
+        {activeView === 'verify' && (
+          <section className="max-w-4xl mx-auto px-4 sm:px-6 py-14 space-y-6">
+            <div className="space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-widest text-blue-700">
+                Public Document Authenticity Check
+              </p>
+              <h1 className="text-3xl font-extrabold text-slate-950 tracking-tight">
+                Verify Report Cards &amp; Official Fee Receipts
+              </h1>
+              <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">
+                Confirm whether a printed or digital report card or tuition receipt issued on {siteConfig.brandName} is genuinely approved and unaltered by scanning its QR code with your camera, uploading a photo/screenshot, or entering the verification code.
+              </p>
+            </div>
+            <ReportCardQrScanner
+              initialCode={
+                typeof window !== 'undefined'
+                  ? new URLSearchParams(window.location.search).get('code') || ''
+                  : ''
+              }
+            />
+          </section>
+        )}
+
         {/* LEGAL & COMPLIANCE PAGES VIEW */}
         {activeView === 'legal' && (
           <section className="max-w-3xl mx-auto px-4 sm:px-6 py-16 space-y-6">
@@ -1831,6 +1992,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
               <li><button type="button" onClick={() => navigatePublic('features')} className="hover:text-white cursor-pointer">Capabilities & Portals</button></li>
               <li><button type="button" onClick={() => navigatePublic('pricing')} className="hover:text-white cursor-pointer">SaaS School Pricing</button></li>
               <li><button type="button" onClick={() => navigatePublic('resources')} className="hover:text-white cursor-pointer">Governance Resources</button></li>
+              <li><button type="button" onClick={() => navigatePublic('verify')} className="hover:text-white cursor-pointer">Verify Report Card QR</button></li>
               {onOpenMarketplace && (
                 <li><button type="button" onClick={onOpenMarketplace} className="hover:text-white cursor-pointer">Developer API Marketplace</button></li>
               )}

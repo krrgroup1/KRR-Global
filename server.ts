@@ -93,6 +93,7 @@ export async function createApp(): Promise<express.Express> {
   app.use(async (req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
     const origin = req.headers.origin;
     if (origin) {
       const domainCfg = await getResolvedDomainConfig().catch(() => null);
@@ -168,6 +169,7 @@ export async function createApp(): Promise<express.Express> {
         { loc: `${base}/features`, lastmod: today, priority: '0.9' },
         { loc: `${base}/pricing`, lastmod: today, priority: '0.9' },
         { loc: `${base}/resources`, lastmod: today, priority: '0.9' },
+        { loc: `${base}/verify`, lastmod: today, priority: '0.8' },
         ...pages
           .filter((p) => p.slug !== 'features')
           .map((p) => ({
@@ -191,6 +193,56 @@ export async function createApp(): Promise<express.Express> {
     } catch {
       res.status(500).type('text/plain').send('Error generating sitemap');
     }
+  });
+
+  // Dynamic Web App Manifest reflecting Super Admin PWA settings (falls back cleanly if DB unavailable)
+  app.get('/manifest.webmanifest', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    let cfg: any = null;
+    if (isDatabaseConfigured()) {
+      try {
+        await ensureNeonReady();
+        cfg = await dbQueryOne<any>(
+          `SELECT brand_name, pwa_app_name, pwa_short_name, pwa_description, pwa_theme_color, pwa_background_color
+           FROM public_site_config WHERE id = 'default'`
+        );
+      } catch {
+        cfg = null;
+      }
+    }
+    const appName = String(cfg?.pwa_app_name || cfg?.brand_name || 'KRR Global').trim().slice(0, 60);
+    const shortName = String(cfg?.pwa_short_name || 'KRR Global').trim().slice(0, 12);
+    const description = String(
+      cfg?.pwa_description ||
+        'Unified multi-school academic administration, bursary ledger, QR report card verification, and institutional governance platform.'
+    ).trim();
+    const themeColor = /^#[0-9a-f]{6}$/i.test(String(cfg?.pwa_theme_color || '')) ? cfg.pwa_theme_color : '#0f172a';
+    const backgroundColor = /^#[0-9a-f]{6}$/i.test(String(cfg?.pwa_background_color || '')) ? cfg.pwa_background_color : '#0f172a';
+
+    res.type('application/manifest+json').json({
+      id: '/',
+      name: `${appName} — School Management`,
+      short_name: shortName,
+      description,
+      start_url: '/',
+      scope: '/',
+      display: 'standalone',
+      orientation: 'portrait-primary',
+      theme_color: themeColor,
+      background_color: backgroundColor,
+      prefer_related_applications: false,
+      categories: ['education', 'productivity', 'business'],
+      icons: [
+        { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      ],
+      shortcuts: [
+        { name: 'School Login', short_name: 'Login', url: '/login', icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }] },
+        { name: 'Verify Report Card', short_name: 'Verify QR', url: '/verify', icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }] },
+      ],
+    });
   });
 
   // Mount versioned & primary API routers

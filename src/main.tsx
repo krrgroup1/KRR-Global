@@ -5,12 +5,23 @@ import './index.css';
 
 declare const __KRR_BUILD_ID__: string;
 
-// Ensure newly deployed builds on GitHub Pages, Vercel, and Netlify activate immediately without stale cached bundles
+// Ensure newly deployed builds on GitHub Pages, Vercel, and Netlify activate immediately without breaking offline PWA launch
 if ((import.meta as any).env?.PROD && typeof window !== 'undefined') {
   const currentBuildId = typeof __KRR_BUILD_ID__ === 'string' ? __KRR_BUILD_ID__ : '';
   const SW_RELOAD_KEY = 'krr_sw_reloaded_for_update';
   const VERSION_RELOAD_KEY = 'krr_version_reloaded_build';
   let reloading = false;
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker
+      .register('/sw.js', { scope: '/' })
+      .then((registration) => {
+        registration.update().catch(() => {});
+      })
+      .catch(() => {
+        // Ignore registration errors in restricted browser contexts
+      });
+  }
 
   const refreshServiceWorkersAndCaches = async (): Promise<void> => {
     if ('serviceWorker' in navigator) {
@@ -19,9 +30,10 @@ if ((import.meta as any).env?.PROD && typeof window !== 'undefined') {
     }
     if ('caches' in window) {
       const cacheNames = await caches.keys().catch(() => []);
+      // Only clear runtime HTML cache; Workbox cleanupOutdatedCaches manages revisioned precache safely
       await Promise.all(
         cacheNames
-          .filter((name) => name.includes('html') || name.includes('precache') || name.includes('runtime'))
+          .filter((name) => name === 'krr-html-pages')
           .map((name) => caches.delete(name).catch(() => false))
       );
     }

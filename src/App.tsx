@@ -121,6 +121,7 @@ const PUBLIC_SITE_PATHS = new Set([
   '/features',
   '/pricing',
   '/resources',
+  '/verify',
   '/about',
   '/contact',
   '/privacy-policy',

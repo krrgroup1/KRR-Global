@@ -467,7 +467,7 @@ export async function getTableCounts(): Promise<Record<string, number>> {
   return counts;
 }
 
-export const CORE_SCHEMA_VERSION = '2026-12-25-v5';
+export const CORE_SCHEMA_VERSION = '2026-12-28-v6';
 
 export async function initializeSchemaOnExecutor(
   exec: DbExecutor
@@ -1497,6 +1497,13 @@ export async function initializeSchemaOnExecutor(
       footer_text TEXT DEFAULT '',
       login_footer_text TEXT DEFAULT '',
       footer_links_json TEXT DEFAULT '[]',
+      pwa_app_name TEXT DEFAULT 'KRR Global',
+      pwa_short_name TEXT DEFAULT 'KRR Global',
+      pwa_description TEXT DEFAULT 'Unified multi-school academic administration, bursary ledger, QR report card verification, and institutional governance platform.',
+      pwa_theme_color TEXT DEFAULT '#0f172a',
+      pwa_background_color TEXT DEFAULT '#0f172a',
+      pwa_install_banner_enabled INTEGER NOT NULL DEFAULT 1,
+      pwa_download_tagline TEXT DEFAULT 'Install KRR Global on Android, iPhone, iPad, Windows, Mac, or Chromebook for fast one-tap access.',
       updated_at TEXT NOT NULL
     );
 
@@ -2597,6 +2604,13 @@ async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
     { name: 'footer_text', pgDef: "TEXT DEFAULT ''" },
     { name: 'login_footer_text', pgDef: "TEXT DEFAULT ''" },
     { name: 'footer_links_json', pgDef: "TEXT DEFAULT '[]'" },
+    { name: 'pwa_app_name', pgDef: "TEXT DEFAULT 'KRR Global'" },
+    { name: 'pwa_short_name', pgDef: "TEXT DEFAULT 'KRR Global'" },
+    { name: 'pwa_description', pgDef: "TEXT DEFAULT 'Unified multi-school academic administration, bursary ledger, QR report card verification, and institutional governance platform.'" },
+    { name: 'pwa_theme_color', pgDef: "TEXT DEFAULT '#0f172a'" },
+    { name: 'pwa_background_color', pgDef: "TEXT DEFAULT '#0f172a'" },
+    { name: 'pwa_install_banner_enabled', pgDef: 'INTEGER NOT NULL DEFAULT 1' },
+    { name: 'pwa_download_tagline', pgDef: "TEXT DEFAULT 'Install KRR Global on Android, iPhone, iPad, Windows, Mac, or Chromebook for fast one-tap access.'" },
   ];
 
   const migrations: Array<[string, Array<{ name: string; pgDef: string }>]> = [

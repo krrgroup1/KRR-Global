@@ -96,6 +96,7 @@ export const INITIAL_DEVELOPER_SUPER_ADMINS = [
   { id: 'psa_006', email: 'aiinternationalnewschannels@gmail.com', fullName: 'AI International Media Super Admin', designation: 'Platform Super Admin' },
   { id: 'psa_007', email: 'infomadeccconstruction@gmail.com', fullName: 'Platform Infrastructure Admin', designation: 'Infrastructure Super Admin' },
   { id: 'psa_008', email: 'kasahreboya950@gmail.com', fullName: 'Kasah Reboya Super Admin', designation: 'Platform Super Admin' },
+  { id: 'psa_009', email: 'madeccco5@gmail.com', fullName: 'Platform Operations Super Admin', designation: 'Platform Super Admin' },
 ];
 
 export function getConfiguredSuperAdminAllowlist() {
@@ -722,6 +723,72 @@ export async function ensurePlatformConfigSeeds() {
       summary: 'A practical playbook for sports masters covering fixture calendars, parental health clearance, equipment loans, and academic balance.',
       body: `Well-run sports days, football leagues, debate societies, science clubs, and cultural festivals give schools heart. They teach teamwork, resilience, leadership, and pride—often motivating students who struggle to shine solely on written examinations. Keeping those programmes safe and affordable takes steady planning by the Sports Master and school leadership.\n\n## Publish Term Fixture Calendars Early\n\nShare practice days, inter-house meets, and away-match dates before the term gathers pace so parents arrange pickup times comfortably and teachers avoid scheduling major continuous assessment tests on peak tournament afternoons. Early calendars keep athletics working in partnership with academics rather than competing against them.\n\n## Confirm Health Clearance & First-Aid Readiness\n\nCoordinate quietly with the School Nurse before strenuous events such as cross-country runs or football tournaments so staff know which learners have asthma, heart precautions, or injury recovery limits. Keep drinking water, ice packs, bandages, and an emergency contact sheet right on the touchline—never locked back inside the main building.\n\n## Track Jerseys, Balls & Equipment Loans\n\nTeam kits, cones, whistles, volleyball nets, and stopwatches vanish rapidly without simple tracking. Log equipment bags out to team captains or coaches after practice and count them back in right after the final whistle. Proper care stretches limited sports budgets across multiple school years.\n\n## Log Guardian Consent for Off-Campus Trips\n\nWhenever a team, choir, or debate club leaves campus for an inter-school event, collect written guardian permission listing destination, departure and return times, supervising teachers, transport vehicle details, and emergency phone numbers. Share the exact traveler list with the gate Security Supervisor and Principal before the bus pulls away.\n\n## Celebrate Participation & Sportsmanship\n\nHighlight fair play, academic effort, and steady improvement alongside trophies during Monday assemblies. Inclusive co-curricular programmes draw shy learners into campus life and build memories graduates carry long after leaving school.`,
       authorName: 'KRR Global Student Life Desk',
+      readMinutes: 6,
+      coverImage: HERO_IMG,
+    },
+    {
+      id: 'art_025',
+      slug: 'planning-bilingual-school-calendar-and-exam-sequences',
+      title: 'How to Build a Bilingual School Calendar That Keeps Both English and French Sections Synchronized',
+      category: 'Academic Governance',
+      summary: 'A practical scheduling guide for bilingual principals aligning six evaluation sequences, parent meetings, report card approval windows, and national holiday buffers.',
+      body: `Running an English and French subsystem on the same campus brings rich diversity—and real calendar friction whenever exams, grading deadlines, and parent-teacher conferences drift out of sync. A single shared academic calendar eliminates avoidable chaos in the staffroom.\n\n## Anchor the Year Around Shared Term Boundaries\n\nStart every academic year by locking the three official term start dates, mid-term breaks, and end-of-term closing ceremonies in one master calendar before printing student handbooks. When both sections share closing assemblies and school-wide mock examinations, bus routes, bursary fee installments, and canteen staffing stay predictable.\n\n## Standardize Six Evaluation Sequences with Clear Submission Cutoffs\n\nSet firm sequence windows for continuous assessments, mark entry, HOD moderation, and Principal approval. Publish three distinct dates for each sequence: the last day of classroom testing, the teacher mark-entry deadline, and the report card release day. Separating testing from verification gives Exam Officers time to catch missing scores or coefficient errors without delaying parents.\n\n## Reserve Dedicated Catch-Up and Deliberation Days\n\nUnexpected public holidays, weather disruptions, or community events happen every year. Build at least two buffer instructional days and one formal class-council deliberation afternoon into each term before finalizing your timetable so teachers never have to cram end-of-term averages late at night.\n\n## Pair Bilingual Calendars with Automated Role Reminders\n\nKeep the calendar visible inside every portal—Principal, HOD, Teacher, Parent, and Student—in both English and French labels. When parents can check upcoming tuition installment due dates alongside exam weeks from their phones, both attendance on test days and on-time fee clearance improve noticeably.`,
+      authorName: 'KRR Global Academic Advisory',
+      readMinutes: 6,
+      coverImage: HERO_IMG,
+    },
+    {
+      id: 'art_026',
+      slug: 'preventing-tuition-receipt-fraud-with-sequential-qr-verification',
+      title: 'Stopping Tuition Receipt Fraud with Sequential Numbering and QR Verification',
+      category: 'Bursary & Finance',
+      summary: 'How school bursars protect revenue and parent trust by issuing uniquely numbered, QR-verifiable receipts for cash, bank deposit, MTN MoMo, and Orange Money payments.',
+      body: `Altered paper receipts and unverified payment screenshots are among the most common sources of revenue leakage in growing schools. Replacing manual carbon books with sequentially numbered, QR-verifiable digital receipts protects both school accounts and honest parents.\n\n## Never Reuse or Manually Skip Receipt Numbers\n\nEvery approved tuition payment—whether paid in cash at the bursary window, deposited at a bank counter, or transferred via MTN MoMo or Orange Money—should receive an immutable, sequential receipt number generated automatically by the system. Any voided or refunded entry should remain visible as an audited reversal rather than being deleted or overwritten.\n\n## Separate Payment Recording from Final Approval\n\nEven in compact teams, apply clear maker-checker discipline. When a bursar clerk logs a mobile money transaction ID, the record stays pending until the transaction reference is matched against the actual MoMo, OM, or bank statement. Only approved entries should increment the student's paid balance and unlock a valid QR verification code.\n\n## Use QR Codes Every Parent and Auditor Can Verify\n\nPrinting a scannable QR verification code on every official fee receipt lets gate supervisors, examiners, or parents confirm authenticity in seconds using any smartphone camera—no specialized barcode gun required. Scanning resolves directly to the live server verification check showing the school name, student ID, amount paid, currency, payment channel, and approver.\n\n## Track Duplicate Reprints Honestly\n\nWhen a parent misplaces a receipt and asks for a second copy, issue a clearly stamped duplicate reprint while logging the reprint count. Maintaining transparent print histories discourages double-claiming during exam-clearance checks while keeping customer service courteous and fast.`,
+      authorName: 'KRR Global Finance Desk',
+      readMinutes: 6,
+      coverImage: OFFICE_IMG,
+    },
+    {
+      id: 'art_027',
+      slug: 'parent-handbook-using-digital-school-portals-effectively',
+      title: 'A Parent Guide to Following Grades, Attendance, and Tuition Safely Online',
+      category: 'Parent Engagement',
+      summary: 'Clear, everyday advice helping parents and guardians activate their school portal account, verify report cards, track fee balances, and protect their family login.',
+      body: `Checking your child's academic progress should never require taking a half-day off work to stand outside a bursar or secretary office. A modern parent portal brings attendance updates, verified fee receipts, report cards, and school announcements directly to your phone or computer.\n\n## Activate Your Account with Your Official Institutional Email\n\nWhen onboarding begins, register or activate your guardian account using the phone number and email address already on file with the school secretary. Linking your account directly to your child's admission number protects student privacy so only verified guardians can view academic records and financial statements.\n\n## Install the School App on Your Phone Home Screen\n\nYou do not need an app store account or heavy phone storage to keep the portal one tap away. Open the portal in Chrome on Android, Safari on iPhone or iPad, or Edge/Chrome on a laptop and tap Install App or Add to Home Screen. It opens full-screen, remembers your layout preferences, and loads core guidance smoothly even on slower mobile data.\n\n## Verify Official Report Cards and Fee Receipts by QR Scan\n\nWhenever you receive a printed or PDF report card or tuition receipt, open the public verification scanner and point your camera at the QR code—or upload a clear screenshot. Within seconds you can confirm the document is genuinely approved by the school administration and has not been altered.\n\n## Practice Simple Digital Safety Habits\n\nChoose a strong unique password, never share your login link in public group chats, and sign out when checking your child's profile on a shared family computer or cybercafé screen. If you ever suspect unauthorized access, ask the school secretary to reset your password token immediately.`,
+      authorName: 'KRR Global Family Support Team',
+      readMinutes: 5,
+      coverImage: HERO_IMG,
+    },
+    {
+      id: 'art_028',
+      slug: 'technical-vocational-workshop-safety-and-competency-grading',
+      title: 'Managing Technical and Vocational Workshop Safety Alongside Competency Grading',
+      category: 'Technical & Vocational',
+      summary: 'How industrial and commercial schools document safety briefings, tool inventories, practical exam rubrics, and trade-specific fee breakdowns fairly.',
+      body: `Technical and vocational education combines classroom theory with real hands-on craftsmanship across electrical installation, carpentry, automotive mechanics, hospitality, garment design, and computer engineering. Strong documentation keeps workshops safe and grading defensible.\n\n## Document Safety Inductions Before First Practical Session\n\nBefore any learner touches a lathe, soldering iron, sewing machine, or commercial cooker, conduct a mandatory safety briefing covering protective gear, emergency shut-off switches, and fire extinguisher locations. Keep a dated attendance log signed by both the workshop instructor and Head of Department.\n\n## Separate Practical Rubrics from Written Theory Scores\n\nCompetency-based grading works best when each trade defines weighted rubrics covering safety habits, precision of execution, tool care, time management, and written theory. Recording both components transparently helps parents understand why practical workshops carry dedicated evaluation coefficients and helps students target the exact skill holding back their average.\n\n## Itemize Consumable and Workshop Fees Clearly\n\nParents gladly support training materials when they see exactly what funds cover. Separate general tuition from trade-specific workshop consumables, protective equipment, and external certification examination fees on each published fee schedule. Itemized transparency eliminates awkward mid-term collections and builds lasting confidence.\n\n## Track Tool Loans and Maintenance Cycles\n\nMaintain a simple checkout ledger for multimeters, power drills, calipers, and specialty kits so every piece of equipment is inspected on return. Flagging worn cables or dull blades immediately prevents classroom accidents and extends equipment lifespan across many graduating classes.`,
+      authorName: 'KRR Global Technical Education Desk',
+      readMinutes: 6,
+      coverImage: OFFICE_IMG,
+    },
+    {
+      id: 'art_029',
+      slug: 'school-data-privacy-and-student-record-retention-policy',
+      title: 'Essential Data Privacy and Student Record Retention Practices for Private Schools',
+      category: 'Compliance & Security',
+      summary: 'Practical governance steps for protecting student files, limiting staff access by duty post, retaining transcripts properly, and backing up cloud records.',
+      body: `Every school acts as a steward for sensitive personal information—children's birth dates, medical notes, guardian contact details, disciplinary histories, and family tuition ledgers. Thoughtful access control protects your institution's reputation and legal standing.\n\n## Apply Least-Privilege Access by Duty Post\n\nNot every staff member needs full database access. Teachers need rosters and mark sheets for the subjects they teach; Bursars manage invoices and receipts; Nurses hold confidential health notes; Discipline Masters oversee conduct logs; and only authorized Super Administrators manage security rules and cloud integrations. Role-based portals keep workflows fast while protecting privacy.\n\n## Keep Audit Trails on High-Impact Edits\n\nWhenever a published grade is overridden, a fee receipt is reversed, or a user role changes, record who made the change, when it happened, and the business reason behind it. Immutable audit logs deter misconduct and turn tense parent disputes into calm, fact-based reviews.\n\n## Set Clear Retention Schedules for Academic Records\n\nSeparate short-term operational data from permanent archival records. Keep official transcripts, approved report card editions, admission registers, and signed financial ledgers archived safely in encrypted cloud storage so alumni can request certified transcripts years after graduation.\n\n## Review Active Staff Accounts Every Term\n\nAt the close of each term, deactivate logins for departing teachers, interns, or graduating temporary assistants right away. Combining prompt offboarding with strong password rules and locked-account protections closes the most common security gap facing growing schools.`,
+      authorName: 'KRR Global Security & Governance Team',
+      readMinutes: 6,
+      coverImage: OFFICE_IMG,
+    },
+    {
+      id: 'art_030',
+      slug: 'migrating-from-spreadsheets-to-cloud-smis-in-one-term',
+      title: 'How to Migrate Your School from Paper Ledgers and Spreadsheets to Cloud SMIS in One Term',
+      category: 'Digital Transformation',
+      summary: 'A calm, step-by-step rollout blueprint for school owners moving classes, student rosters, fee structures, and report cards onto a cloud platform without disrupting classes.',
+      body: `Many school founders delay digitization because they imagine a disruptive overnight switch that overwhelms busy teachers. In practice, the smoothest migrations happen calmly over one term in four manageable phases.\n\n## Phase 1: Configure Structure, Branding, and Roles First\n\nStart before the term opens by entering the school seal, official motto, academic year, term dates, class levels, subjects, and grading scale. Assign Portal Super Admin, Principal, Bursar, and Secretary accounts first so leadership becomes confident navigating dashboards and approving changes.\n\n## Phase 2: Clean and Import Active Student Rosters\n\nExport existing student lists from Excel or paper registers and check for three essentials: consistent spelling of full names, unique admission numbers, and accurate class assignments alongside at least one verified guardian phone or email. Clean data imported once powers attendance, fee billing, and report cards for years.\n\n## Phase 3: Publish Fee Schedules and Run Parallel Receipting\n\nEnter official tuition amounts, installment dates, and mobile money payment channels. During the first two weeks, let bursary staff issue digital QR receipts alongside a quick end-of-day balance check against bank and MoMo statements. Once numbers reconcile seamlessly for a full week, retire duplicate carbon books.\n\n## Phase 4: Train Teachers on One Workflow at a Time\n\nHold a single 45-minute staffroom briefing focused strictly on daily attendance and sequence mark entry. Once teachers submit marks smoothly for one sequence and verify the first batch of approved QR report cards, confidence spreads naturally—turning skeptics into everyday advocates.`,
+      authorName: 'KRR Global Implementation Team',
       readMinutes: 6,
       coverImage: HERO_IMG,
     },
@@ -2222,7 +2289,7 @@ export async function ensureReportCardGovernanceSeeds(now = new Date().toISOStri
   }
 }
 
-export const PLATFORM_SEED_VERSION = '2026-12-25-v6';
+export const PLATFORM_SEED_VERSION = '2026-12-28-v7';
 
 async function ensureCriticalExistingDbSeeds(): Promise<void> {
   const now = new Date().toISOString();
@@ -2567,6 +2634,122 @@ async function ensureCriticalExistingDbSeeds(): Promise<void> {
            updated_at = ?
        WHERE id = 'default'`,
       [now]
+    ).catch(() => {});
+  }
+
+  // One-time v7 repair: ensure institutional portal initialization is active on existing live DBs
+  // so authorized users & Super Admins are never blocked by stale initialization=false flags.
+  const govRow = await dbQueryOne<{ value_json: string }>(
+    `SELECT value_json FROM infrastructure_settings WHERE key = 'institutional_governance'`
+  ).catch(() => null);
+  let govObj: Record<string, any> = {};
+  if (govRow?.value_json) {
+    try {
+      const parsed = JSON.parse(govRow.value_json);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) govObj = parsed;
+    } catch {
+      govObj = {};
+    }
+  }
+  if (!govRow || govObj.isInitialized === false) {
+    const repairedGov = {
+      ...govObj,
+      isInitialized: true,
+      initializedAt: govObj.initializedAt || now,
+      initializedBy: govObj.initializedBy || 'system_v7_migration',
+      portalAccessMode: govObj.portalAccessMode || 'centralized_rbac',
+      welcomeTitle: govObj.welcomeTitle || 'Welcome to the Official Academic Portal',
+      welcomeSubtitle:
+        govObj.welcomeSubtitle ||
+        'Please sign in with your verified institutional credentials to access your authorized academic dashboard.',
+    };
+    await dbExecute(
+      `INSERT INTO infrastructure_settings (key, value_json, updated_by, updated_at)
+       VALUES ('institutional_governance', ?, 'system_v7_migration', ?)
+       ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+      [JSON.stringify(repairedGov), now]
+    ).catch(() => {});
+  }
+  await dbExecute(
+    `UPDATE schools SET is_initialized = 1, updated_at = ? WHERE status = 'active' AND COALESCE(is_initialized, 0) = 0`,
+    [now]
+  ).catch(() => {});
+
+  // Ensure the 6 new v7 SEO & AdSense-ready Resource Center guides exist on live DBs without overwriting Super Admin edits
+  const v7Articles = [
+    {
+      id: 'art_025',
+      slug: 'planning-bilingual-school-calendar-and-exam-sequences',
+      title: 'How to Build a Bilingual School Calendar That Keeps Both English and French Sections Synchronized',
+      category: 'Academic Governance',
+      summary: 'A practical scheduling guide for bilingual principals aligning six evaluation sequences, parent meetings, report card approval windows, and national holiday buffers.',
+      body: `Running an English and French subsystem on the same campus brings rich diversity—and real calendar friction whenever exams, grading deadlines, and parent-teacher conferences drift out of sync. A single shared academic calendar eliminates avoidable chaos in the staffroom.\n\n## Anchor the Year Around Shared Term Boundaries\n\nStart every academic year by locking the three official term start dates, mid-term breaks, and end-of-term closing ceremonies in one master calendar before printing student handbooks. When both sections share closing assemblies and school-wide mock examinations, bus routes, bursary fee installments, and canteen staffing stay predictable.\n\n## Standardize Six Evaluation Sequences with Clear Submission Cutoffs\n\nSet firm sequence windows for continuous assessments, mark entry, HOD moderation, and Principal approval. Publish three distinct dates for each sequence: the last day of classroom testing, the teacher mark-entry deadline, and the report card release day. Separating testing from verification gives Exam Officers time to catch missing scores or coefficient errors without delaying parents.\n\n## Reserve Dedicated Catch-Up and Deliberation Days\n\nUnexpected public holidays, weather disruptions, or community events happen every year. Build at least two buffer instructional days and one formal class-council deliberation afternoon into each term before finalizing your timetable so teachers never have to cram end-of-term averages late at night.\n\n## Pair Bilingual Calendars with Automated Role Reminders\n\nKeep the calendar visible inside every portal—Principal, HOD, Teacher, Parent, and Student—in both English and French labels. When parents can check upcoming tuition installment due dates alongside exam weeks from their phones, both attendance on test days and on-time fee clearance improve noticeably.`,
+      authorName: 'KRR Global Academic Advisory',
+      readMinutes: 6,
+      coverImage: HERO_IMG,
+    },
+    {
+      id: 'art_026',
+      slug: 'preventing-tuition-receipt-fraud-with-sequential-qr-verification',
+      title: 'Stopping Tuition Receipt Fraud with Sequential Numbering and QR Verification',
+      category: 'Bursary & Finance',
+      summary: 'How school bursars protect revenue and parent trust by issuing uniquely numbered, QR-verifiable receipts for cash, bank deposit, MTN MoMo, and Orange Money payments.',
+      body: `Altered paper receipts and unverified payment screenshots are among the most common sources of revenue leakage in growing schools. Replacing manual carbon books with sequentially numbered, QR-verifiable digital receipts protects both school accounts and honest parents.\n\n## Never Reuse or Manually Skip Receipt Numbers\n\nEvery approved tuition payment—whether paid in cash at the bursary window, deposited at a bank counter, or transferred via MTN MoMo or Orange Money—should receive an immutable, sequential receipt number generated automatically by the system. Any voided or refunded entry should remain visible as an audited reversal rather than being deleted or overwritten.\n\n## Separate Payment Recording from Final Approval\n\nEven in compact teams, apply clear maker-checker discipline. When a bursar clerk logs a mobile money transaction ID, the record stays pending until the transaction reference is matched against the actual MoMo, OM, or bank statement. Only approved entries should increment the student's paid balance and unlock a valid QR verification code.\n\n## Use QR Codes Every Parent and Auditor Can Verify\n\nPrinting a scannable QR verification code on every official fee receipt lets gate supervisors, examiners, or parents confirm authenticity in seconds using any smartphone camera—no specialized barcode gun required. Scanning resolves directly to the live server verification check showing the school name, student ID, amount paid, currency, payment channel, and approver.\n\n## Track Duplicate Reprints Honestly\n\nWhen a parent misplaces a receipt and asks for a second copy, issue a clearly stamped duplicate reprint while logging the reprint count. Maintaining transparent print histories discourages double-claiming during exam-clearance checks while keeping customer service courteous and fast.`,
+      authorName: 'KRR Global Finance Desk',
+      readMinutes: 6,
+      coverImage: OFFICE_IMG,
+    },
+    {
+      id: 'art_027',
+      slug: 'parent-handbook-using-digital-school-portals-effectively',
+      title: 'A Parent Guide to Following Grades, Attendance, and Tuition Safely Online',
+      category: 'Parent Engagement',
+      summary: 'Clear, everyday advice helping parents and guardians activate their school portal account, verify report cards, track fee balances, and protect their family login.',
+      body: `Checking your child's academic progress should never require taking a half-day off work to stand outside a bursar or secretary office. A modern parent portal brings attendance updates, verified fee receipts, report cards, and school announcements directly to your phone or computer.\n\n## Activate Your Account with Your Official Institutional Email\n\nWhen onboarding begins, register or activate your guardian account using the phone number and email address already on file with the school secretary. Linking your account directly to your child's admission number protects student privacy so only verified guardians can view academic records and financial statements.\n\n## Install the School App on Your Phone Home Screen\n\nYou do not need an app store account or heavy phone storage to keep the portal one tap away. Open the portal in Chrome on Android, Safari on iPhone or iPad, or Edge/Chrome on a laptop and tap Install App or Add to Home Screen. It opens full-screen, remembers your layout preferences, and loads core guidance smoothly even on slower mobile data.\n\n## Verify Official Report Cards and Fee Receipts by QR Scan\n\nWhenever you receive a printed or PDF report card or tuition receipt, open the public verification scanner and point your camera at the QR code—or upload a clear screenshot. Within seconds you can confirm the document is genuinely approved by the school administration and has not been altered.\n\n## Practice Simple Digital Safety Habits\n\nChoose a strong unique password, never share your login link in public group chats, and sign out when checking your child's profile on a shared family computer or cybercafé screen. If you ever suspect unauthorized access, ask the school secretary to reset your password token immediately.`,
+      authorName: 'KRR Global Family Support Team',
+      readMinutes: 5,
+      coverImage: HERO_IMG,
+    },
+    {
+      id: 'art_028',
+      slug: 'technical-vocational-workshop-safety-and-competency-grading',
+      title: 'Managing Technical and Vocational Workshop Safety Alongside Competency Grading',
+      category: 'Technical & Vocational',
+      summary: 'How industrial and commercial schools document safety briefings, tool inventories, practical exam rubrics, and trade-specific fee breakdowns fairly.',
+      body: `Technical and vocational education combines classroom theory with real hands-on craftsmanship across electrical installation, carpentry, automotive mechanics, hospitality, garment design, and computer engineering. Strong documentation keeps workshops safe and grading defensible.\n\n## Document Safety Inductions Before First Practical Session\n\nBefore any learner touches a lathe, soldering iron, sewing machine, or commercial cooker, conduct a mandatory safety briefing covering protective gear, emergency shut-off switches, and fire extinguisher locations. Keep a dated attendance log signed by both the workshop instructor and Head of Department.\n\n## Separate Practical Rubrics from Written Theory Scores\n\nCompetency-based grading works best when each trade defines weighted rubrics covering safety habits, precision of execution, tool care, time management, and written theory. Recording both components transparently helps parents understand why practical workshops carry dedicated evaluation coefficients and helps students target the exact skill holding back their average.\n\n## Itemize Consumable and Workshop Fees Clearly\n\nParents gladly support training materials when they see exactly what funds cover. Separate general tuition from trade-specific workshop consumables, protective equipment, and external certification examination fees on each published fee schedule. Itemized transparency eliminates awkward mid-term collections and builds lasting confidence.\n\n## Track Tool Loans and Maintenance Cycles\n\nMaintain a simple checkout ledger for multimeters, power drills, calipers, and specialty kits so every piece of equipment is inspected on return. Flagging worn cables or dull blades immediately prevents classroom accidents and extends equipment lifespan across many graduating classes.`,
+      authorName: 'KRR Global Technical Education Desk',
+      readMinutes: 6,
+      coverImage: OFFICE_IMG,
+    },
+    {
+      id: 'art_029',
+      slug: 'school-data-privacy-and-student-record-retention-policy',
+      title: 'Essential Data Privacy and Student Record Retention Practices for Private Schools',
+      category: 'Compliance & Security',
+      summary: 'Practical governance steps for protecting student files, limiting staff access by duty post, retaining transcripts properly, and backing up cloud records.',
+      body: `Every school acts as a steward for sensitive personal information—children's birth dates, medical notes, guardian contact details, disciplinary histories, and family tuition ledgers. Thoughtful access control protects your institution's reputation and legal standing.\n\n## Apply Least-Privilege Access by Duty Post\n\nNot every staff member needs full database access. Teachers need rosters and mark sheets for the subjects they teach; Bursars manage invoices and receipts; Nurses hold confidential health notes; Discipline Masters oversee conduct logs; and only authorized Super Administrators manage security rules and cloud integrations. Role-based portals keep workflows fast while protecting privacy.\n\n## Keep Audit Trails on High-Impact Edits\n\nWhenever a published grade is overridden, a fee receipt is reversed, or a user role changes, record who made the change, when it happened, and the business reason behind it. Immutable audit logs deter misconduct and turn tense parent disputes into calm, fact-based reviews.\n\n## Set Clear Retention Schedules for Academic Records\n\nSeparate short-term operational data from permanent archival records. Keep official transcripts, approved report card editions, admission registers, and signed financial ledgers archived safely in encrypted cloud storage so alumni can request certified transcripts years after graduation.\n\n## Review Active Staff Accounts Every Term\n\nAt the close of each term, deactivate logins for departing teachers, interns, or graduating temporary assistants right away. Combining prompt offboarding with strong password rules and locked-account protections closes the most common security gap facing growing schools.`,
+      authorName: 'KRR Global Security & Governance Team',
+      readMinutes: 6,
+      coverImage: OFFICE_IMG,
+    },
+    {
+      id: 'art_030',
+      slug: 'migrating-from-spreadsheets-to-cloud-smis-in-one-term',
+      title: 'How to Migrate Your School from Paper Ledgers and Spreadsheets to Cloud SMIS in One Term',
+      category: 'Digital Transformation',
+      summary: 'A calm, step-by-step rollout blueprint for school owners moving classes, student rosters, fee structures, and report cards onto a cloud platform without disrupting classes.',
+      body: `Many school founders delay digitization because they imagine a disruptive overnight switch that overwhelms busy teachers. In practice, the smoothest migrations happen calmly over one term in four manageable phases.\n\n## Phase 1: Configure Structure, Branding, and Roles First\n\nStart before the term opens by entering the school seal, official motto, academic year, term dates, class levels, subjects, and grading scale. Assign Portal Super Admin, Principal, Bursar, and Secretary accounts first so leadership becomes confident navigating dashboards and approving changes.\n\n## Phase 2: Clean and Import Active Student Rosters\n\nExport existing student lists from Excel or paper registers and check for three essentials: consistent spelling of full names, unique admission numbers, and accurate class assignments alongside at least one verified guardian phone or email. Clean data imported once powers attendance, fee billing, and report cards for years.\n\n## Phase 3: Publish Fee Schedules and Run Parallel Receipting\n\nEnter official tuition amounts, installment dates, and mobile money payment channels. During the first two weeks, let bursary staff issue digital QR receipts alongside a quick end-of-day balance check against bank and MoMo statements. Once numbers reconcile seamlessly for a full week, retire duplicate carbon books.\n\n## Phase 4: Train Teachers on One Workflow at a Time\n\nHold a single 45-minute staffroom briefing focused strictly on daily attendance and sequence mark entry. Once teachers submit marks smoothly for one sequence and verify the first batch of approved QR report cards, confidence spreads naturally—turning skeptics into everyday advocates.`,
+      authorName: 'KRR Global Implementation Team',
+      readMinutes: 6,
+      coverImage: HERO_IMG,
+    },
+  ];
+  for (const art of v7Articles) {
+    await dbExecute(
+      `INSERT INTO public_articles (id, slug, title, category, summary, content_body, author_name, read_minutes, cover_image_url, is_published, published_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+       ON CONFLICT (slug) DO NOTHING`,
+      [art.id, art.slug, art.title, art.category, art.summary, art.body, art.authorName, art.readMinutes, art.coverImage, now, now]
     ).catch(() => {});
   }
 }
