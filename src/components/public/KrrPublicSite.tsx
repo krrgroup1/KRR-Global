@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient, setConfiguredSiteDomain } from '../../services/api/apiClient.ts';
 import {
   ShieldCheck,
@@ -19,6 +19,8 @@ import {
   AlertCircle,
   Clock,
   ChevronLeft,
+  ChevronDown,
+  Menu,
   Users,
   Search,
   HelpCircle,
@@ -29,6 +31,7 @@ import { ParentRegistrationModal } from '../auth/ParentRegistrationModal.tsx';
 import { PWAInstallButton } from '../common/PWAInstallButton.tsx';
 import { ReportCardQrScanner } from '../common/ReportCardQrScanner.tsx';
 import { QrCodeSvg } from '../common/QrCodeSvg.tsx';
+import { TextSizeControl } from '../common/TextSizeControl.tsx';
 
 const PUBLIC_FAQS: Array<{ q: string; a: string }> = [
   {
@@ -226,6 +229,30 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('annual');
   const [resourceSearch, setResourceSearch] = useState('');
   const [resourceCategory, setResourceCategory] = useState('All');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(event.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMoreMenuOpen(false);
+        setMobileNavOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [moreMenuOpen]);
 
   // SaaS Subscribe Modal
   const [checkoutPlan, setCheckoutPlan] = useState<SaasPlan | null>(null);
@@ -445,6 +472,8 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
 
   const navigatePublic = (view: PublicView, extraSlug?: string) => {
     setActiveView(view);
+    setMobileNavOpen(false);
+    setMoreMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
     let nextPath = '/';
     if (view === 'features') nextPath = '/features';
@@ -744,127 +773,230 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
 
   return (
     <div className="min-h-screen bg-white text-slate-900 flex flex-col font-sans antialiased">
-      {/* Three-Zone Top Bar */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+      {/* Three-Zone Senior-Friendly Top Bar */}
+      <header className="sticky top-0 z-40 bg-white border-b border-slate-200 shadow-xs">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 min-h-[72px] flex items-center justify-between gap-8">
+          {/* Zone 1: Brand Wordmark */}
           <button
             type="button"
             onClick={() => navigatePublic('home')}
-            className="flex items-center gap-3 text-left shrink-0 cursor-pointer"
+            className="flex items-center gap-3 text-left shrink-0 cursor-pointer rounded-lg py-1"
           >
             <img
               src="/assets/images/krr_platform_crest_1797348958579.jpg"
               alt={siteConfig.brandName}
-              className="w-9 h-9 rounded-lg object-cover border border-slate-200"
+              className="w-10 h-10 rounded-lg object-cover border border-slate-200"
             />
-            <div>
-              <span className="font-bold text-lg tracking-tight text-slate-950 block leading-none">
-                {siteConfig.brandName}
-              </span>
-              <span className="text-[11px] text-slate-500 font-medium hidden sm:block">
-                {(() => {
-                  try {
-                    return new URL(siteConfig.domain || 'https://krrglobal.online').hostname;
-                  } catch {
-                    return String(siteConfig.domain || 'krrglobal.online').replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-                  }
-                })()}
-              </span>
-            </div>
+            <span className="font-bold text-xl tracking-tight text-slate-950 whitespace-nowrap leading-none">
+              {siteConfig.brandName}
+            </span>
           </button>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
+          {/* Zone 2: Calm Primary Links + More Dropdown */}
+          <nav aria-label="Main navigation" className="hidden md:flex items-center gap-7 text-base font-medium text-slate-700">
             {[
               { label: 'Home', view: 'home' as PublicView },
               { label: 'Features', view: 'features' as PublicView },
               { label: 'Pricing', view: 'pricing' as PublicView },
-              { label: 'Resources', view: 'resources' as PublicView },
-              { label: 'Verify QR', view: 'verify' as PublicView },
-              { label: 'About', view: 'about' as PublicView },
-              { label: 'Contact', view: 'contact' as PublicView },
-            ].map((item) => (
+              { label: 'Verify Report', view: 'verify' as PublicView },
+            ].map((item) => {
+              const isActive = activeView === item.view;
+              return (
+                <button
+                  key={item.view}
+                  type="button"
+                  onClick={() => navigatePublic(item.view)}
+                  className={`min-h-[44px] px-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+                    isActive
+                      ? 'text-blue-700 font-semibold border-blue-700'
+                      : 'border-transparent hover:text-slate-950'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+
+            <div className="relative" ref={moreMenuRef}>
               <button
-                key={item.view}
                 type="button"
-                onClick={() => navigatePublic(item.view)}
-                className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeView === item.view || (activeView === 'article' && item.view === 'resources')
-                    ? 'text-blue-700 font-semibold'
-                    : 'hover:text-slate-950'
+                aria-expanded={moreMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setMoreMenuOpen((prev) => !prev)}
+                className={`min-h-[44px] px-3 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  moreMenuOpen || ['resources', 'article', 'about', 'contact', 'legal'].includes(activeView)
+                    ? 'bg-slate-100 text-blue-700 font-semibold'
+                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
                 }`}
               >
-                {item.label}
+                <span>More</span>
+                <ChevronDown className={`w-4 h-4 transition-transform ${moreMenuOpen ? 'rotate-180' : ''}`} />
               </button>
-            ))}
-            {onOpenMarketplace && (
-              <button
-                type="button"
-                onClick={onOpenMarketplace}
-                className="transition-colors whitespace-nowrap shrink-0 cursor-pointer hover:text-blue-700"
-              >
-                Developer API
-              </button>
-            )}
+
+              {moreMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-72 bg-white border border-slate-200 rounded-xl shadow-xl p-2 z-50 space-y-1"
+                >
+                  {[
+                    { label: 'Guides & Articles', view: 'resources' as PublicView },
+                    { label: 'About Us', view: 'about' as PublicView },
+                    { label: 'Contact & Help', view: 'contact' as PublicView },
+                  ].map((item) => (
+                    <button
+                      key={item.view}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => navigatePublic(item.view)}
+                      className={`w-full min-h-[44px] px-3.5 rounded-lg text-left text-[15px] font-medium flex items-center justify-between cursor-pointer transition-colors ${
+                        activeView === item.view || (item.view === 'resources' && activeView === 'article')
+                          ? 'bg-blue-700 text-white font-semibold'
+                          : 'text-slate-800 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                      <ArrowRight className="w-4 h-4 opacity-60 shrink-0" />
+                    </button>
+                  ))}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setShowParentRegModal(true);
+                    }}
+                    className="w-full min-h-[44px] px-3.5 rounded-lg text-left text-[15px] font-medium text-slate-800 hover:bg-slate-100 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Users className="w-4 h-4 text-blue-700 shrink-0" />
+                    <span>Parent Registration</span>
+                  </button>
+
+                  {onOpenMarketplace && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onOpenMarketplace();
+                      }}
+                      className="w-full min-h-[44px] px-3.5 rounded-lg text-left text-[15px] font-medium text-slate-800 hover:bg-slate-100 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <Layers className="w-4 h-4 text-slate-600 shrink-0" />
+                      <span>Developer API</span>
+                    </button>
+                  )}
+
+                  <div className="pt-2 mt-2 border-t border-slate-200 px-2 pb-1 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium text-slate-700">Text Size</span>
+                      <TextSizeControl />
+                    </div>
+                    <PWAInstallButton
+                      label="Install App on This Device"
+                      className="w-full min-h-[44px] justify-center text-sm font-semibold"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            <PWAInstallButton />
-            <button
-              type="button"
-              onClick={() => setShowParentRegModal(true)}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-blue-700 hover:text-blue-900 whitespace-nowrap cursor-pointer"
-            >
-              <Users className="w-3.5 h-3.5" />
-              Parent Registration
-            </button>
-            <button
-              type="button"
-              onClick={() => navigatePublic('pricing')}
-              className="hidden lg:inline-flex px-3.5 py-2 text-sm font-medium text-slate-700 hover:text-slate-950 whitespace-nowrap cursor-pointer"
-            >
-              Subscribe School
-            </button>
+          {/* Zone 3: Single Primary Action + Mobile Menu Button */}
+          <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
               onClick={onOpenLogin}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+              className="min-h-[44px] inline-flex items-center gap-2 px-5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-base font-semibold shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Lock className="w-3.5 h-3.5" />
-              School Login
+              <Lock className="w-4 h-4 shrink-0" />
+              <span>School Login</span>
+            </button>
+            <button
+              type="button"
+              aria-expanded={mobileNavOpen}
+              aria-label={mobileNavOpen ? 'Close menu' : 'Open menu'}
+              onClick={() => setMobileNavOpen((prev) => !prev)}
+              className="md:hidden min-h-[44px] min-w-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border border-slate-300 bg-white text-slate-900 text-base font-semibold hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {mobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              <span>{mobileNavOpen ? 'Close' : 'Menu'}</span>
             </button>
           </div>
         </div>
 
-        {/* Mobile Nav Strip */}
-        <div className="md:hidden border-t border-slate-100 px-4 py-2 flex items-center gap-5 overflow-x-auto text-xs font-medium text-slate-600">
-          {[
-            { label: 'Home', view: 'home' as PublicView },
-            { label: 'Features', view: 'features' as PublicView },
-            { label: 'Pricing', view: 'pricing' as PublicView },
-            { label: 'Resources', view: 'resources' as PublicView },
-            { label: 'Verify QR', view: 'verify' as PublicView },
-            { label: 'About', view: 'about' as PublicView },
-            { label: 'Contact', view: 'contact' as PublicView },
-          ].map((item) => (
+        {/* Senior-Friendly Mobile Full-Width Menu */}
+        {mobileNavOpen && (
+          <nav
+            aria-label="Mobile navigation"
+            className="md:hidden border-t border-slate-200 bg-white px-4 py-4 space-y-2 shadow-lg"
+          >
+            {[
+              { label: 'Home', view: 'home' as PublicView },
+              { label: 'Features', view: 'features' as PublicView },
+              { label: 'Pricing', view: 'pricing' as PublicView },
+              { label: 'Verify Report', view: 'verify' as PublicView },
+              { label: 'Guides & Articles', view: 'resources' as PublicView },
+              { label: 'About Us', view: 'about' as PublicView },
+              { label: 'Contact & Help', view: 'contact' as PublicView },
+            ].map((item) => {
+              const isActive =
+                activeView === item.view || (item.view === 'resources' && activeView === 'article');
+              return (
+                <button
+                  key={item.view}
+                  type="button"
+                  onClick={() => navigatePublic(item.view)}
+                  className={`w-full min-h-[48px] px-4 rounded-lg text-left text-base font-semibold flex items-center justify-between cursor-pointer ${
+                    isActive
+                      ? 'bg-blue-700 text-white'
+                      : 'bg-slate-50 text-slate-900 hover:bg-slate-100 border border-slate-200'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  <ArrowRight className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-500'}`} />
+                </button>
+              );
+            })}
+
             <button
-              key={item.view}
               type="button"
-              onClick={() => navigatePublic(item.view)}
-              className={`whitespace-nowrap shrink-0 ${activeView === item.view ? 'text-blue-700 font-semibold' : ''}`}
+              onClick={() => {
+                setMobileNavOpen(false);
+                setShowParentRegModal(true);
+              }}
+              className="w-full min-h-[48px] px-4 rounded-lg text-left text-base font-semibold bg-slate-50 text-blue-800 hover:bg-blue-50 border border-blue-200 flex items-center gap-2.5 cursor-pointer"
             >
-              {item.label}
+              <Users className="w-5 h-5 shrink-0" />
+              <span>Parent Registration</span>
             </button>
-          ))}
-          {onOpenMarketplace && (
-            <button
-              type="button"
-              onClick={onOpenMarketplace}
-              className="whitespace-nowrap shrink-0 text-blue-700 font-semibold"
-            >
-              Developer API
-            </button>
-          )}
-        </div>
+
+            {onOpenMarketplace && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileNavOpen(false);
+                  onOpenMarketplace();
+                }}
+                className="w-full min-h-[48px] px-4 rounded-lg text-left text-base font-semibold bg-slate-50 text-slate-900 hover:bg-slate-100 border border-slate-200 flex items-center gap-2.5 cursor-pointer"
+              >
+                <Layers className="w-5 h-5 shrink-0 text-slate-600" />
+                <span>Developer API</span>
+              </button>
+            )}
+
+            <div className="pt-3 mt-3 border-t border-slate-200 space-y-3">
+              <div className="flex items-center justify-between gap-3 px-1">
+                <span className="text-base font-medium text-slate-800">Text Size</span>
+                <TextSizeControl />
+              </div>
+              <PWAInstallButton
+                label="Install App on This Device"
+                className="w-full min-h-[48px] justify-center text-base font-semibold"
+              />
+            </div>
+          </nav>
+        )}
       </header>
 
       <main className="flex-1">
@@ -1962,24 +2094,24 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
       </main>
 
       {/* Public Footer */}
-      <footer className="bg-slate-950 text-slate-300 border-t border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-14 grid sm:grid-cols-2 md:grid-cols-4 gap-8">
+      <footer className="bg-slate-950 text-slate-200 border-t border-slate-800">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-14 grid sm:grid-cols-2 md:grid-cols-4 gap-10">
           <div className="space-y-3">
             <div className="flex items-center gap-2.5">
               <img
                 src="/assets/images/krr_platform_crest_1797348958579.jpg"
                 alt={siteConfig.brandName}
-                className="w-8 h-8 rounded object-cover"
+                className="w-9 h-9 rounded object-cover"
               />
-              <span className="font-bold text-white">{siteConfig.brandName}</span>
+              <span className="font-bold text-lg text-white">{siteConfig.brandName}</span>
             </div>
-            <p className="text-xs text-slate-400 leading-relaxed">{siteConfig.tagline}</p>
+            <p className="text-sm text-slate-300 leading-relaxed">{siteConfig.tagline}</p>
             {(siteConfig.websiteUrl || siteConfig.domain) && (
               <a
                 href={siteConfig.websiteUrl || siteConfig.domain}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-block text-xs text-blue-400 hover:text-blue-300 hover:underline break-all"
+                className="inline-block text-sm text-blue-300 hover:text-white hover:underline break-all"
               >
                 {siteConfig.websiteUrl || siteConfig.domain}
               </a>
@@ -1987,45 +2119,45 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
           </div>
 
           <div>
-            <h3 className="text-xs font-bold uppercase tracking-wider text-white mb-3">Platform</h3>
-            <ul className="space-y-2 text-xs">
-              <li><button type="button" onClick={() => navigatePublic('features')} className="hover:text-white cursor-pointer">Capabilities & Portals</button></li>
-              <li><button type="button" onClick={() => navigatePublic('pricing')} className="hover:text-white cursor-pointer">SaaS School Pricing</button></li>
-              <li><button type="button" onClick={() => navigatePublic('resources')} className="hover:text-white cursor-pointer">Governance Resources</button></li>
-              <li><button type="button" onClick={() => navigatePublic('verify')} className="hover:text-white cursor-pointer">Verify Report Card QR</button></li>
+            <h3 className="text-sm font-bold uppercase tracking-wider text-white mb-4">Quick Links</h3>
+            <ul className="space-y-2.5 text-[15px]">
+              <li><button type="button" onClick={() => navigatePublic('features')} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Features</button></li>
+              <li><button type="button" onClick={() => navigatePublic('pricing')} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Pricing</button></li>
+              <li><button type="button" onClick={() => navigatePublic('resources')} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Guides & Articles</button></li>
+              <li><button type="button" onClick={() => navigatePublic('verify')} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Verify a Report Card</button></li>
               {onOpenMarketplace && (
-                <li><button type="button" onClick={onOpenMarketplace} className="hover:text-white cursor-pointer">Developer API Marketplace</button></li>
+                <li><button type="button" onClick={onOpenMarketplace} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Developer API</button></li>
               )}
-              <li><button type="button" onClick={onOpenLogin} className="hover:text-white cursor-pointer">School Portal Login</button></li>
+              <li><button type="button" onClick={onOpenLogin} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">School Login</button></li>
             </ul>
           </div>
 
           <div>
-            <h3 className="text-xs font-bold uppercase tracking-wider text-white mb-3">Compliance & Legal</h3>
-            <ul className="space-y-2 text-xs">
-              <li><button type="button" onClick={() => navigatePublic('legal', 'privacy-policy')} className="hover:text-white cursor-pointer">Privacy Policy</button></li>
-              <li><button type="button" onClick={() => navigatePublic('legal', 'terms-of-service')} className="hover:text-white cursor-pointer">Terms of Service</button></li>
-              <li><button type="button" onClick={() => navigatePublic('legal', 'cookie-policy')} className="hover:text-white cursor-pointer">Cookie Policy</button></li>
-              <li><button type="button" onClick={() => navigatePublic('legal', 'disclaimer')} className="hover:text-white cursor-pointer">Editorial Disclaimer</button></li>
-              <li><button type="button" onClick={() => navigatePublic('legal', 'editorial-policy')} className="hover:text-white cursor-pointer">Editorial Policy</button></li>
+            <h3 className="text-sm font-bold uppercase tracking-wider text-white mb-4">Policies</h3>
+            <ul className="space-y-2.5 text-[15px]">
+              <li><button type="button" onClick={() => navigatePublic('legal', 'privacy-policy')} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Privacy Policy</button></li>
+              <li><button type="button" onClick={() => navigatePublic('legal', 'terms-of-service')} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Terms of Service</button></li>
+              <li><button type="button" onClick={() => navigatePublic('legal', 'cookie-policy')} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Cookie Policy</button></li>
+              <li><button type="button" onClick={() => navigatePublic('legal', 'disclaimer')} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Editorial Disclaimer</button></li>
+              <li><button type="button" onClick={() => navigatePublic('legal', 'editorial-policy')} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Editorial Policy</button></li>
             </ul>
           </div>
 
           <div>
-            <h3 className="text-xs font-bold uppercase tracking-wider text-white mb-3">Support</h3>
-            <ul className="space-y-2 text-xs text-slate-400">
+            <h3 className="text-sm font-bold uppercase tracking-wider text-white mb-4">Help & Support</h3>
+            <ul className="space-y-2.5 text-[15px] text-slate-300">
               <li>Email: {siteConfig.supportEmail}</li>
               {!isPlaceholderContact(siteConfig.supportPhone) && (
                 <li>Phone: {siteConfig.supportPhone}</li>
               )}
               <li>{siteConfig.headquartersAddress}</li>
-              <li><button type="button" onClick={() => navigatePublic('contact')} className="text-blue-400 hover:underline cursor-pointer">Contact Support Form →</button></li>
+              <li><button type="button" onClick={() => navigatePublic('contact')} className="text-blue-300 hover:text-white hover:underline cursor-pointer py-0.5 font-medium">Contact Us →</button></li>
             </ul>
           </div>
         </div>
-        <div className="border-t border-slate-800 py-4 px-4 text-center text-xs text-slate-500 space-y-2">
+        <div className="border-t border-slate-800 py-5 px-4 text-center text-sm text-slate-300 space-y-2">
           {Array.isArray(siteConfig.footerLinks) && siteConfig.footerLinks.length > 0 && (
-            <div className="flex flex-wrap items-center justify-center gap-4 text-slate-400">
+            <div className="flex flex-wrap items-center justify-center gap-5 text-slate-200">
               {siteConfig.footerLinks.map((lnk) => (
                 <a
                   key={`${lnk.label}-${lnk.url}`}

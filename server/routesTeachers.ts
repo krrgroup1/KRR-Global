@@ -8,15 +8,24 @@ import {
   getSchoolPlanLimitsAndUsage,
 } from './services/subscriptionService.ts';
 import {
+  DEFAULT_PRIMARY_BANDS,
+  DEFAULT_PRIMARY_WEIGHTS,
   RECOMMENDED_NURSERY_LEARNING_AREAS,
   RECOMMENDED_NURSERY_SCALES,
   RECOMMENDED_PRIMARY_SUBJECTS,
   buildTeacherEmployeeCode,
   canRoleViewMedical,
+  computeAttendanceSummary,
   computeMarksProgressPct,
+  computePrimarySubjectWeightedScore,
+  computeSecondaryLetterAndGpa,
   deduplicateStudentTeacherIds,
+  evaluateGradeFromBands,
+  evaluateMultiSubjectMarksCompleteness,
+  generateVerificationCode,
   maskStudentMedicalFields,
   normalizeLevelCode,
+  safeJsonParse,
 } from './services/educationService.ts';
 
 function isTeacherManager(role: string, dutyPost?: string): boolean {
@@ -50,6 +59,7 @@ function isMarksReviewer(role: string, dutyPost?: string): boolean {
     'primary_coordinator',
     'exam_officer',
     'hod',
+    'school_secretary',
   ]);
   return allowed.has(role) || Boolean(dutyPost && allowed.has(dutyPost));
 }
@@ -924,14 +934,36 @@ export function buildTeachersRouter(): Router {
             graded = Number(gRow?.c || 0);
           } else {
             const gRow = await dbQueryOne<{ c: number | string }>(
-              `SELECT CAST(COUNT(DISTINCT student_id) AS INTEGER) as c
-               FROM results WHERE school_id = ? AND class_level_id = ? ${a.subject_id ? 'AND subject_id = ?' : ''}`,
+              `SELECT CAST(COUNT(DISTINCT sr.student_id) AS INTEGER) as c
+               FROM student_results sr
+               JOIN students st ON st.id = sr.student_id
+               WHERE sr.school_id = ? AND st.current_class_level_id = ? ${a.subject_id ? 'AND sr.subject_id = ?' : ''}`,
               a.subject_id ? [schoolId, a.class_level_id, a.subject_id] : [schoolId, a.class_level_id]
             ).catch(() => ({ c: 0 }));
             graded = Number(gRow?.c || 0);
           }
 
-          const latestSub = submissions.find((s) => s.allocation_id === a.id) || null;
+          const latestSub =
+            submissions.find((s) => s.allocation_id === a.id) ||
+            submissions.find(
+              (s) =>
+                s.staff_id === a.staff_id &&
+                s.class_level_id === a.class_level_id &&
+                s.education_level_code === a.education_level_code &&
+                (s.period_id === a.period_id || s.period_id === 'ALL' || !a.period_id)
+            ) ||
+            null;
+          const totalCells = Number(latestSub?.total_cells || 0);
+          const filledCells = Number(latestSub?.filled_cells || 0);
+          const missingSummary = safeJsonParse<any[]>(latestSub?.missing_summary_json, []);
+          const forwardedToRoles = safeJsonParse<string[]>(latestSub?.forwarded_to_roles_json, [
+            'vice_principal',
+            'school_secretary',
+            'principal',
+            'exam_officer',
+            'head_teacher',
+          ]);
+
           return {
             allocationId: a.id,
             staffId: a.staff_id,
@@ -950,9 +982,16 @@ export function buildTeachersRouter(): Router {
             periodName: a.period_name || a.period_id,
             expectedStudents: expected,
             gradedStudents: graded,
-            progressPct: computeMarksProgressPct(graded, expected),
+            totalCells,
+            filledCells,
+            missingCount: Math.max(0, totalCells - filledCells),
+            missingSummary,
+            progressPct: totalCells > 0 ? computeMarksProgressPct(filledCells, totalCells) : computeMarksProgressPct(graded, expected),
             submissionId: latestSub?.id || null,
             submissionStatus: latestSub?.status || 'draft',
+            forwardedToRoles,
+            reportCardsGeneratedAt: latestSub?.report_cards_generated_at || null,
+            reportCardsCount: Number(latestSub?.report_cards_count || 0),
             teacherNotes: latestSub?.teacher_notes || '',
             reviewerNotes: latestSub?.reviewer_notes || '',
             reviewedBy: latestSub?.reviewed_by || null,
@@ -961,9 +1000,774 @@ export function buildTeachersRouter(): Router {
         })
       );
 
+      // Also include any multi-subject class submissions not matched to a single allocation row
+      const matchedSubIds = new Set(rows.map((r) => r.submissionId).filter(Boolean));
+      const extraSubs = submissions.filter((s) => !matchedSubIds.has(s.id));
+      for (const s of extraSubs) {
+        const [stRow, clRow, ayRow, apRow] = await Promise.all([
+          dbQueryOne<{ full_name: string; employee_code: string }>(`SELECT full_name, employee_code FROM staff WHERE id = ?`, [s.staff_id]).catch(() => null),
+          dbQueryOne<{ name: string }>(`SELECT name FROM class_levels WHERE id = ?`, [s.class_level_id]).catch(() => null),
+          dbQueryOne<{ name: string }>(`SELECT name FROM academic_years WHERE id = ?`, [s.academic_year_id]).catch(() => null),
+          dbQueryOne<{ name: string }>(`SELECT name FROM academic_periods WHERE id = ?`, [s.period_id]).catch(() => null),
+        ]);
+        const totalCells = Number(s.total_cells || 0);
+        const filledCells = Number(s.filled_cells || 0);
+        rows.unshift({
+          allocationId: s.allocation_id || '',
+          staffId: s.staff_id,
+          teacherName: stRow?.full_name || 'Assigned Teacher',
+          teacherCode: stRow?.employee_code || '',
+          educationLevelCode: s.education_level_code,
+          classLevelId: s.class_level_id,
+          classLevelName: clRow?.name || s.class_level_id,
+          sectionName: '',
+          subjectId: s.subject_id || '',
+          subjectName: s.education_level_code === 'nursery' ? 'All Nursery Learning Areas' : 'All Class Subjects',
+          learningAreaId: s.learning_area_id || '',
+          academicYearId: s.academic_year_id,
+          academicYearName: ayRow?.name || s.academic_year_id,
+          periodId: s.period_id,
+          periodName: apRow?.name || s.period_id,
+          expectedStudents: Number(s.expected_students || 0),
+          gradedStudents: Number(s.graded_students || 0),
+          totalCells,
+          filledCells,
+          missingCount: Math.max(0, totalCells - filledCells),
+          missingSummary: safeJsonParse<any[]>(s.missing_summary_json, []),
+          progressPct: totalCells > 0 ? computeMarksProgressPct(filledCells, totalCells) : computeMarksProgressPct(Number(s.graded_students || 0), Number(s.expected_students || 0)),
+          submissionId: s.id,
+          submissionStatus: s.status || 'draft',
+          forwardedToRoles: safeJsonParse<string[]>(s.forwarded_to_roles_json, [
+            'vice_principal',
+            'school_secretary',
+            'principal',
+            'exam_officer',
+            'head_teacher',
+          ]),
+          reportCardsGeneratedAt: s.report_cards_generated_at || null,
+          reportCardsCount: Number(s.report_cards_count || 0),
+          teacherNotes: s.teacher_notes || '',
+          reviewerNotes: s.reviewer_notes || '',
+          reviewedBy: s.reviewed_by || null,
+          submittedAt: s.submitted_at || null,
+        });
+      }
+
       res.json({ items: rows });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to load marks review progress.' });
+    }
+  });
+
+  // =========================================================================
+  // 4B. MULTI-SUBJECT MARKS ENTRY MATRIX (COMPLETENESS-GATED SUBMISSION)
+  // =========================================================================
+
+  const FORWARD_LEADERSHIP_ROLES = [
+    'vice_principal',
+    'school_secretary',
+    'principal',
+    'exam_officer',
+    'head_teacher',
+  ];
+
+  async function resolveMarksSheetContext(params: {
+    schoolId: string;
+    level: string;
+    classLevelId: string;
+    academicYearId: string;
+    periodId: string;
+    staffId?: string;
+    userRole: string;
+    userDutyPost?: string;
+  }) {
+    const { schoolId, classLevelId, academicYearId, periodId } = params;
+    const levelCode = normalizeLevelCode(params.level);
+
+    // 1. Students: use assigned roster for a specific teacher if any exist, else active class roster
+    let students: any[] = [];
+    if (params.staffId) {
+      students = await dbQueryAll<any>(
+        `SELECT DISTINCT stu.id, stu.admission_number, stu.first_name, stu.last_name,
+                stu.current_section_id, cs.name as section_name
+         FROM teacher_student_assignments tsa
+         JOIN students stu ON stu.id = tsa.student_id
+         LEFT JOIN class_sections cs ON cs.id = stu.current_section_id
+         WHERE tsa.school_id = ? AND tsa.staff_id = ? AND tsa.class_level_id = ?
+           AND tsa.status = 'active' AND COALESCE(stu.status, 'active') = 'active'
+         ORDER BY stu.last_name ASC, stu.first_name ASC`,
+        [schoolId, params.staffId, classLevelId]
+      ).catch(() => []);
+    }
+    if (students.length === 0) {
+      students = await dbQueryAll<any>(
+        `SELECT stu.id, stu.admission_number, stu.first_name, stu.last_name,
+                stu.current_section_id, cs.name as section_name
+         FROM students stu
+         LEFT JOIN class_sections cs ON cs.id = stu.current_section_id
+         WHERE stu.school_id = ? AND stu.current_class_level_id = ?
+           AND COALESCE(stu.status, 'active') = 'active'
+         ORDER BY stu.last_name ASC, stu.first_name ASC`,
+        [schoolId, classLevelId]
+      ).catch(() => []);
+    }
+
+    const formattedStudents = students.map((s) => ({
+      id: s.id,
+      admissionNumber: s.admission_number || '',
+      firstName: s.first_name || '',
+      lastName: s.last_name || '',
+      fullName: `${s.last_name || ''} ${s.first_name || ''}`.trim() || s.admission_number || s.id,
+      sectionId: s.current_section_id || '',
+      sectionName: s.section_name || '',
+    }));
+
+    // 2. Columns (ALL offered subjects or Nursery learning areas)
+    let columns: Array<{ id: string; code: string; name: string; nameFr: string; coefficient: number; maxScore: number }> = [];
+    let scales: any[] = [];
+
+    if (levelCode === 'nursery') {
+      const [areaRows, scaleRows] = await Promise.all([
+        dbQueryAll<any>(
+          `SELECT * FROM nursery_learning_areas
+           WHERE school_id IN (?, 'global') AND is_active = 1
+           ORDER BY CASE WHEN school_id = ? THEN 0 ELSE 1 END, sort_order ASC, name ASC`,
+          [schoolId, schoolId]
+        ).catch(() => []),
+        dbQueryAll<any>(
+          `SELECT * FROM nursery_assessment_scales
+           WHERE school_id IN (?, 'global') AND is_active = 1
+           ORDER BY CASE WHEN school_id = ? THEN 0 ELSE 1 END, rank_order DESC`,
+          [schoolId, schoolId]
+        ).catch(() => []),
+      ]);
+      const areaMap = new Map<string, any>();
+      for (const a of areaRows) if (!areaMap.has(a.code)) areaMap.set(a.code, a);
+      columns = Array.from(areaMap.values())
+        .sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0))
+        .map((a) => ({
+          id: a.id,
+          code: a.code,
+          name: a.name,
+          nameFr: a.name_fr || '',
+          coefficient: 1,
+          maxScore: 0,
+        }));
+
+      const scaleMap = new Map<string, any>();
+      for (const sc of scaleRows) if (!scaleMap.has(sc.code)) scaleMap.set(sc.code, sc);
+      scales = Array.from(scaleMap.values()).sort((a, b) => Number(b.rank_order || 0) - Number(a.rank_order || 0));
+    } else {
+      const allocSubjects = await dbQueryAll<any>(
+        `SELECT DISTINCT sub.id, sub.code, sub.name, sub.name_fr,
+                COALESCE(csa.coefficient, sub.default_coefficient, 1) as coefficient
+         FROM class_subject_allocations csa
+         JOIN subjects sub ON sub.id = csa.subject_id
+         WHERE csa.school_id = ? AND csa.class_level_id = ? AND csa.status = 'active'
+           AND COALESCE(sub.is_archived, 0) = 0
+         ORDER BY sub.name ASC`,
+        [schoolId, classLevelId]
+      ).catch(() => []);
+
+      let subjectList = allocSubjects;
+      if (subjectList.length === 0) {
+        subjectList = await dbQueryAll<any>(
+          `SELECT id, code, name, name_fr, COALESCE(default_coefficient, 1) as coefficient
+           FROM subjects
+           WHERE school_id = ? AND education_level_code = ? AND COALESCE(is_archived, 0) = 0
+           ORDER BY subject_group ASC, name ASC`,
+          [schoolId, levelCode]
+        ).catch(() => []);
+      }
+      if (subjectList.length === 0 && levelCode === 'secondary') {
+        subjectList = await dbQueryAll<any>(
+          `SELECT id, code, name, name_fr, COALESCE(default_coefficient, 1) as coefficient
+           FROM subjects
+           WHERE school_id = ? AND COALESCE(is_archived, 0) = 0
+             AND (education_level_code IS NULL OR education_level_code = '' OR education_level_code = 'secondary')
+           ORDER BY name ASC`,
+          [schoolId]
+        ).catch(() => []);
+      }
+      columns = subjectList.map((s) => ({
+        id: s.id,
+        code: s.code || '',
+        name: s.name,
+        nameFr: s.name_fr || '',
+        coefficient: Number(s.coefficient || 1),
+        maxScore: levelCode === 'primary' ? 20 : 100,
+      }));
+    }
+
+    // 3. Load existing cells
+    const cells: Record<string, any> = {};
+    const studentIdSet = new Set(formattedStudents.map((s) => s.id));
+    const colIdSet = new Set(columns.map((c) => c.id));
+
+    if (levelCode === 'nursery') {
+      const rows = await dbQueryAll<any>(
+        `SELECT * FROM nursery_assessments
+         WHERE school_id = ? AND class_level_id = ? AND academic_year_id = ? AND period_id = ?`,
+        [schoolId, classLevelId, academicYearId, periodId]
+      ).catch(() => []);
+      for (const r of rows) {
+        if (!studentIdSet.has(r.student_id) || !colIdSet.has(r.learning_area_id)) continue;
+        cells[`${r.student_id}::${r.learning_area_id}`] = {
+          scaleCode: r.scale_code || '',
+          scaleLabel: r.scale_label || '',
+          comment: r.teacher_comment || '',
+          status: r.status || 'draft',
+        };
+      }
+    } else if (levelCode === 'primary') {
+      const rows = await dbQueryAll<any>(
+        `SELECT * FROM primary_assessments
+         WHERE school_id = ? AND class_level_id = ? AND academic_year_id = ? AND period_id = ?`,
+        [schoolId, classLevelId, academicYearId, periodId]
+      ).catch(() => []);
+      for (const r of rows) {
+        if (!studentIdSet.has(r.student_id) || !colIdSet.has(r.subject_id)) continue;
+        const key = `${r.student_id}::${r.subject_id}`;
+        const existing = cells[key] || { caScore: '', examScore: '', maxScore: 20, status: r.status || 'draft', comment: '' };
+        if (r.assessment_type === 'ca') {
+          existing.caScore = r.score;
+        } else {
+          existing.examScore = r.score;
+          existing.maxScore = Number(r.max_score || 20);
+        }
+        if (r.teacher_remarks) existing.comment = r.teacher_remarks;
+        if (r.status) existing.status = r.status;
+        cells[key] = existing;
+      }
+    } else {
+      const rows = await dbQueryAll<any>(
+        `SELECT sr.* FROM student_results sr
+         JOIN students st ON st.id = sr.student_id
+         WHERE sr.school_id = ? AND st.current_class_level_id = ?
+           AND sr.academic_year_id = ? AND sr.period_id = ?`,
+        [schoolId, classLevelId, academicYearId, periodId]
+      ).catch(() => []);
+      for (const r of rows) {
+        if (!studentIdSet.has(r.student_id) || !colIdSet.has(r.subject_id)) continue;
+        cells[`${r.student_id}::${r.subject_id}`] = {
+          caScore: r.ca_score,
+          examScore: r.exam_score,
+          totalScore: r.total_score,
+          gradeLetter: r.grade_letter,
+          gpaPoint: r.gpa_point,
+          comment: r.teacher_remarks || '',
+          status: r.status || 'draft',
+        };
+      }
+    }
+
+    const isCellFilled = (studentId: string, colId: string): boolean => {
+      const c = cells[`${studentId}::${colId}`];
+      if (!c) return false;
+      if (levelCode === 'nursery') {
+        return Boolean(String(c.scaleCode || '').trim());
+      }
+      if (levelCode === 'primary') {
+        const hasExam = c.examScore !== '' && c.examScore !== null && c.examScore !== undefined && Number.isFinite(Number(c.examScore));
+        const hasCa = c.caScore !== '' && c.caScore !== null && c.caScore !== undefined && Number.isFinite(Number(c.caScore));
+        return hasExam || hasCa;
+      }
+      const hasExam = c.examScore !== '' && c.examScore !== null && c.examScore !== undefined && Number.isFinite(Number(c.examScore));
+      const hasCa = c.caScore !== '' && c.caScore !== null && c.caScore !== undefined && Number.isFinite(Number(c.caScore));
+      const hasTotal = c.totalScore !== '' && c.totalScore !== null && c.totalScore !== undefined && Number.isFinite(Number(c.totalScore));
+      return hasExam || hasCa || hasTotal;
+    };
+
+    const completeness = evaluateMultiSubjectMarksCompleteness({
+      students: formattedStudents.map((s) => ({ id: s.id, fullName: s.fullName })),
+      columns: columns.map((c) => ({ id: c.id, name: c.name })),
+      isCellFilled,
+    });
+
+    const submission = await dbQueryOne<any>(
+      `SELECT * FROM marks_review_submissions
+       WHERE school_id = ? AND education_level_code = ? AND class_level_id = ?
+         AND academic_year_id = ? AND period_id = ?
+       ORDER BY updated_at DESC LIMIT 1`,
+      [schoolId, levelCode, classLevelId, academicYearId, periodId]
+    ).catch(() => null);
+
+    return {
+      levelCode,
+      students: formattedStudents,
+      columns,
+      scales,
+      cells,
+      completeness,
+      submission: submission
+        ? {
+            id: submission.id,
+            status: submission.status,
+            staffId: submission.staff_id,
+            totalCells: Number(submission.total_cells || 0),
+            filledCells: Number(submission.filled_cells || 0),
+            forwardedToRoles: safeJsonParse<string[]>(submission.forwarded_to_roles_json, FORWARD_LEADERSHIP_ROLES),
+            teacherNotes: submission.teacher_notes || '',
+            reviewerNotes: submission.reviewer_notes || '',
+            reviewedBy: submission.reviewed_by || null,
+            submittedAt: submission.submitted_at || null,
+            reportCardsGeneratedAt: submission.report_cards_generated_at || null,
+            reportCardsCount: Number(submission.report_cards_count || 0),
+          }
+        : null,
+    };
+  }
+
+  router.get('/teachers/marks-sheet', ...authGuard, async (req: Request, res: Response) => {
+    try {
+      const schoolId = req.auth!.schoolId;
+      const level = String(req.query.level || 'secondary');
+      const classLevelId = String(req.query.classLevelId || '').trim();
+      const academicYearId = String(req.query.academicYearId || '').trim();
+      const periodId = String(req.query.periodId || '').trim();
+      if (!classLevelId || !academicYearId || !periodId) {
+        return res.status(400).json({ error: 'classLevelId, academicYearId, and periodId are required.' });
+      }
+
+      let staffId = String(req.query.staffId || '').trim();
+      if (!staffId) {
+        const staffRow = await dbQueryOne<{ id: string }>(
+          `SELECT id FROM staff WHERE school_id = ? AND (LOWER(email) = ? OR id = (SELECT linked_staff_id FROM users WHERE id = ? LIMIT 1)) LIMIT 1`,
+          [schoolId, req.auth!.user.email.toLowerCase(), req.auth!.user.id]
+        ).catch(() => null);
+        staffId = staffRow?.id || '';
+      }
+
+      const sheet = await resolveMarksSheetContext({
+        schoolId,
+        level,
+        classLevelId,
+        academicYearId,
+        periodId,
+        staffId: staffId || undefined,
+        userRole: req.auth!.user.role,
+        userDutyPost: req.auth!.user.dutyPostCode,
+      });
+
+      res.json(sheet);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load multi-subject marks sheet.' });
+    }
+  });
+
+  router.post('/teachers/marks-sheet/save', ...authGuard, async (req: Request, res: Response) => {
+    try {
+      const schoolId = req.auth!.schoolId;
+      const b = req.body || {};
+      const levelCode = normalizeLevelCode(b.level || 'secondary');
+      const classLevelId = String(b.classLevelId || '').trim();
+      const academicYearId = String(b.academicYearId || '').trim();
+      const periodId = String(b.periodId || '').trim();
+      const entries = Array.isArray(b.entries) ? b.entries : [];
+
+      if (!classLevelId || !academicYearId || !periodId) {
+        return res.status(400).json({ error: 'classLevelId, academicYearId, and periodId are required.' });
+      }
+      if (!entries.length) {
+        return res.status(400).json({ error: 'No mark entries provided to save.' });
+      }
+
+      const now = new Date().toISOString();
+      const recordedBy = req.auth!.user.email;
+      let savedCount = 0;
+
+      const scaleLabelMap = new Map<string, string>();
+      if (levelCode === 'nursery') {
+        const scaleRows = await dbQueryAll<any>(
+          `SELECT code, label FROM nursery_assessment_scales WHERE school_id IN (?, 'global') AND is_active = 1
+           ORDER BY CASE WHEN school_id = ? THEN 0 ELSE 1 END`,
+          [schoolId, schoolId]
+        ).catch(() => []);
+        for (const sc of scaleRows) {
+          if (!scaleLabelMap.has(sc.code)) scaleLabelMap.set(sc.code, sc.label);
+        }
+      }
+
+      await runInTransaction(async (tx) => {
+        for (const item of entries) {
+          const studentId = String(item.studentId || '').trim();
+          const columnId = String(item.columnId || '').trim();
+          if (!studentId || !columnId) continue;
+
+          const stu = await tx.queryOne<{ current_section_id: string }>(
+            `SELECT current_section_id FROM students WHERE id = ? AND school_id = ?`,
+            [studentId, schoolId]
+          );
+          if (!stu) continue;
+          const sectionId = String(stu.current_section_id || 'sec_default');
+
+          if (levelCode === 'nursery') {
+            const scaleCode = String(item.scaleCode || '').trim();
+            if (!scaleCode) continue;
+            const scaleLabel = scaleLabelMap.get(scaleCode) || String(item.scaleLabel || scaleCode).trim();
+            const comment = String(item.comment || '').trim();
+            await tx.execute(
+              `INSERT INTO nursery_assessments (
+                id, school_id, student_id, class_level_id, class_section_id,
+                academic_year_id, period_id, learning_area_id, scale_code, scale_label,
+                teacher_comment, status, recorded_by, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)
+              ON CONFLICT (school_id, student_id, learning_area_id, academic_year_id, period_id) DO UPDATE SET
+                scale_code = excluded.scale_code,
+                scale_label = excluded.scale_label,
+                teacher_comment = excluded.teacher_comment,
+                status = CASE WHEN nursery_assessments.status = 'approved' THEN 'approved' ELSE 'draft' END,
+                recorded_by = excluded.recorded_by,
+                updated_at = excluded.updated_at`,
+              [
+                `na_${crypto.randomUUID().slice(0, 10)}`,
+                schoolId,
+                studentId,
+                classLevelId,
+                stu.current_section_id || '',
+                academicYearId,
+                periodId,
+                columnId,
+                scaleCode,
+                scaleLabel,
+                comment,
+                recordedBy,
+                now,
+              ]
+            );
+            savedCount++;
+          } else if (levelCode === 'primary') {
+            const maxScore = Math.max(1, Number(item.maxScore || 20));
+            const hasCa = item.caScore !== '' && item.caScore !== null && item.caScore !== undefined;
+            const hasExam = item.examScore !== '' && item.examScore !== null && item.examScore !== undefined;
+            const comment = String(item.comment || '').trim();
+
+            if (hasCa) {
+              const caScore = Number(item.caScore);
+              if (!Number.isFinite(caScore) || caScore < 0 || caScore > maxScore) {
+                throw Object.assign(new Error(`Primary CA score must be between 0 and ${maxScore}.`), { status: 400 });
+              }
+              const existingCa = await tx.queryOne<{ id: string }>(
+                `SELECT id FROM primary_assessments
+                 WHERE school_id = ? AND student_id = ? AND subject_id = ? AND academic_year_id = ? AND period_id = ? AND assessment_type = 'ca'`,
+                [schoolId, studentId, columnId, academicYearId, periodId]
+              );
+              if (existingCa) {
+                await tx.execute(
+                  `UPDATE primary_assessments SET score = ?, max_score = ?, teacher_remarks = ?, recorded_by = ?, updated_at = ? WHERE id = ?`,
+                  [caScore, maxScore, comment, recordedBy, now, existingCa.id]
+                );
+              } else {
+                await tx.execute(
+                  `INSERT INTO primary_assessments (
+                    id, school_id, student_id, subject_id, class_level_id, class_section_id,
+                    academic_year_id, period_id, assessment_type, title, score, max_score,
+                    weight_pct, teacher_remarks, status, recorded_by, created_at, updated_at
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ca', 'Continuous Assessment', ?, ?, ?, ?, 'draft', ?, ?, ?)`,
+                  [
+                    `pa_${crypto.randomUUID().slice(0, 10)}`,
+                    schoolId,
+                    studentId,
+                    columnId,
+                    classLevelId,
+                    stu.current_section_id || '',
+                    academicYearId,
+                    periodId,
+                    caScore,
+                    maxScore,
+                    DEFAULT_PRIMARY_WEIGHTS.ca,
+                    comment,
+                    recordedBy,
+                    now,
+                    now,
+                  ]
+                );
+              }
+              savedCount++;
+            }
+
+            if (hasExam) {
+              const examScore = Number(item.examScore);
+              if (!Number.isFinite(examScore) || examScore < 0 || examScore > maxScore) {
+                throw Object.assign(new Error(`Primary Exam score must be between 0 and ${maxScore}.`), { status: 400 });
+              }
+              const existingExam = await tx.queryOne<{ id: string }>(
+                `SELECT id FROM primary_assessments
+                 WHERE school_id = ? AND student_id = ? AND subject_id = ? AND academic_year_id = ? AND period_id = ? AND assessment_type = 'term_exam'`,
+                [schoolId, studentId, columnId, academicYearId, periodId]
+              );
+              if (existingExam) {
+                await tx.execute(
+                  `UPDATE primary_assessments SET score = ?, max_score = ?, teacher_remarks = ?, recorded_by = ?, updated_at = ? WHERE id = ?`,
+                  [examScore, maxScore, comment, recordedBy, now, existingExam.id]
+                );
+              } else {
+                await tx.execute(
+                  `INSERT INTO primary_assessments (
+                    id, school_id, student_id, subject_id, class_level_id, class_section_id,
+                    academic_year_id, period_id, assessment_type, title, score, max_score,
+                    weight_pct, teacher_remarks, status, recorded_by, created_at, updated_at
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'term_exam', 'Term Examination', ?, ?, ?, ?, 'draft', ?, ?, ?)`,
+                  [
+                    `pa_${crypto.randomUUID().slice(0, 10)}`,
+                    schoolId,
+                    studentId,
+                    columnId,
+                    classLevelId,
+                    stu.current_section_id || '',
+                    academicYearId,
+                    periodId,
+                    examScore,
+                    maxScore,
+                    DEFAULT_PRIMARY_WEIGHTS.term_exam,
+                    comment,
+                    recordedBy,
+                    now,
+                    now,
+                  ]
+                );
+              }
+              savedCount++;
+            }
+          } else {
+            const hasCa = item.caScore !== '' && item.caScore !== null && item.caScore !== undefined;
+            const hasExam = item.examScore !== '' && item.examScore !== null && item.examScore !== undefined;
+            if (!hasCa && !hasExam) continue;
+
+            const caScore = hasCa ? Number(item.caScore) : 0;
+            const examScore = hasExam ? Number(item.examScore) : 0;
+            if (!Number.isFinite(caScore) || caScore < 0 || caScore > 40) {
+              throw Object.assign(new Error('Secondary CA score must be between 0 and 40.'), { status: 400 });
+            }
+            if (!Number.isFinite(examScore) || examScore < 0 || examScore > 100) {
+              throw Object.assign(new Error('Secondary Exam score must be between 0 and 100.'), { status: 400 });
+            }
+            const totalScore = Math.round(Math.min(100, caScore + examScore) * 100) / 100;
+            const { gradeLetter, gpaPoint, competencyRemark } = computeSecondaryLetterAndGpa(totalScore);
+            const coefficient = Math.max(1, Number(item.coefficient || 1));
+            const comment = String(item.comment || '').trim();
+
+            await tx.execute(
+              `INSERT INTO student_results (
+                id, school_id, student_id, subject_id, class_section_id, academic_year_id, period_id,
+                ca_score, exam_score, total_score, max_score, coefficient,
+                grade_letter, gpa_point, competency_remark, teacher_remarks, status, submitted_by, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 100, ?, ?, ?, ?, ?, 'draft', ?, ?)
+              ON CONFLICT (school_id, student_id, subject_id, academic_year_id, period_id) DO UPDATE SET
+                ca_score = excluded.ca_score,
+                exam_score = excluded.exam_score,
+                total_score = excluded.total_score,
+                coefficient = excluded.coefficient,
+                grade_letter = excluded.grade_letter,
+                gpa_point = excluded.gpa_point,
+                competency_remark = excluded.competency_remark,
+                teacher_remarks = excluded.teacher_remarks,
+                status = CASE WHEN student_results.status = 'approved' THEN 'approved' ELSE 'draft' END,
+                submitted_by = excluded.submitted_by,
+                updated_at = excluded.updated_at`,
+              [
+                `sr_${crypto.randomUUID().slice(0, 10)}`,
+                schoolId,
+                studentId,
+                columnId,
+                sectionId,
+                academicYearId,
+                periodId,
+                caScore,
+                examScore,
+                totalScore,
+                coefficient,
+                gradeLetter,
+                gpaPoint,
+                competencyRemark,
+                comment,
+                recordedBy,
+                now,
+              ]
+            );
+            savedCount++;
+          }
+        }
+      });
+
+      const refreshed = await resolveMarksSheetContext({
+        schoolId,
+        level: levelCode,
+        classLevelId,
+        academicYearId,
+        periodId,
+        userRole: req.auth!.user.role,
+        userDutyPost: req.auth!.user.dutyPostCode,
+      });
+
+      res.json({
+        ok: true,
+        savedCount,
+        completeness: refreshed.completeness,
+        cells: refreshed.cells,
+      });
+    } catch (err: any) {
+      res.status(err?.status || 500).json({ error: err?.message || 'Failed to save marks sheet.' });
+    }
+  });
+
+  router.post('/teachers/marks-sheet/submit', ...authGuard, async (req: Request, res: Response) => {
+    try {
+      const schoolId = req.auth!.schoolId;
+      const b = req.body || {};
+      const levelCode = normalizeLevelCode(b.level || 'secondary');
+      const classLevelId = String(b.classLevelId || '').trim();
+      const academicYearId = String(b.academicYearId || '').trim();
+      const periodId = String(b.periodId || '').trim();
+      const teacherNotes = String(b.teacherNotes || '').trim();
+
+      if (!classLevelId || !academicYearId || !periodId) {
+        return res.status(400).json({ error: 'classLevelId, academicYearId, and periodId are required.' });
+      }
+
+      const sheet = await resolveMarksSheetContext({
+        schoolId,
+        level: levelCode,
+        classLevelId,
+        academicYearId,
+        periodId,
+        userRole: req.auth!.user.role,
+        userDutyPost: req.auth!.user.dutyPostCode,
+      });
+
+      if (sheet.students.length === 0) {
+        return res.status(400).json({
+          error: 'No active registered students found in this class. Enroll students before submitting marks.',
+          code: 'NO_STUDENTS',
+        });
+      }
+      if (sheet.columns.length === 0) {
+        return res.status(400).json({
+          error: 'No offered subjects or learning areas configured for this class. Configure subjects first.',
+          code: 'NO_SUBJECTS',
+        });
+      }
+      if (!sheet.completeness.isComplete) {
+        return res.status(400).json({
+          error: `Incomplete marks sheet: ${sheet.completeness.filledCells}/${sheet.completeness.totalCells} entries filled (${sheet.completeness.missingCount} missing). You must fill ALL offered subjects for EVERY student before submitting to the Vice Principal & Secretary.`,
+          code: 'INCOMPLETE_MARKS_SHEET',
+          completeness: sheet.completeness,
+        });
+      }
+
+      const staffRow = await dbQueryOne<{ id: string }>(
+        `SELECT id FROM staff WHERE school_id = ? AND (LOWER(email) = ? OR id = (SELECT linked_staff_id FROM users WHERE id = ? LIMIT 1)) LIMIT 1`,
+        [schoolId, req.auth!.user.email.toLowerCase(), req.auth!.user.id]
+      ).catch(() => null);
+      const staffId = String(b.staffId || staffRow?.id || req.auth!.user.id);
+      const now = new Date().toISOString();
+
+      const existingSub = await dbQueryOne<{ id: string }>(
+        `SELECT id FROM marks_review_submissions
+         WHERE school_id = ? AND education_level_code = ? AND class_level_id = ?
+           AND academic_year_id = ? AND period_id = ?
+         ORDER BY updated_at DESC LIMIT 1`,
+        [schoolId, levelCode, classLevelId, academicYearId, periodId]
+      ).catch(() => null);
+
+      const submissionId = existingSub?.id || `mrs_${crypto.randomUUID().slice(0, 10)}`;
+
+      await runInTransaction(async (tx) => {
+        if (levelCode === 'nursery') {
+          await tx.execute(
+            `UPDATE nursery_assessments SET status = 'submitted', updated_at = ?
+             WHERE school_id = ? AND class_level_id = ? AND academic_year_id = ? AND period_id = ? AND status = 'draft'`,
+            [now, schoolId, classLevelId, academicYearId, periodId]
+          );
+        } else if (levelCode === 'primary') {
+          await tx.execute(
+            `UPDATE primary_assessments SET status = 'submitted', updated_at = ?
+             WHERE school_id = ? AND class_level_id = ? AND academic_year_id = ? AND period_id = ? AND status = 'draft'`,
+            [now, schoolId, classLevelId, academicYearId, periodId]
+          );
+        } else {
+          await tx.execute(
+            `UPDATE student_results SET status = 'submitted', updated_at = ?
+             WHERE school_id = ? AND academic_year_id = ? AND period_id = ? AND status = 'draft'
+               AND student_id IN (SELECT id FROM students WHERE school_id = ? AND current_class_level_id = ?)`,
+            [now, schoolId, academicYearId, periodId, schoolId, classLevelId]
+          );
+        }
+
+        if (existingSub) {
+          await tx.execute(
+            `UPDATE marks_review_submissions SET
+              staff_id = ?, expected_students = ?, graded_students = ?,
+              total_cells = ?, filled_cells = ?, missing_summary_json = '[]',
+              forwarded_to_roles_json = ?, status = 'submitted',
+              teacher_notes = ?, submitted_at = ?, updated_at = ?
+             WHERE id = ? AND school_id = ?`,
+            [
+              staffId,
+              sheet.students.length,
+              sheet.students.length,
+              sheet.completeness.totalCells,
+              sheet.completeness.filledCells,
+              JSON.stringify(FORWARD_LEADERSHIP_ROLES),
+              teacherNotes,
+              now,
+              now,
+              submissionId,
+              schoolId,
+            ]
+          );
+        } else {
+          await tx.execute(
+            `INSERT INTO marks_review_submissions (
+              id, school_id, allocation_id, staff_id, education_level_code, academic_year_id,
+              period_id, class_level_id, class_section_id, subject_id, learning_area_id,
+              expected_students, graded_students, total_cells, filled_cells, missing_summary_json,
+              forwarded_to_roles_json, status, teacher_notes, submitted_at, created_at, updated_at
+            ) VALUES (?, ?, '', ?, ?, ?, ?, ?, '', '', '', ?, ?, ?, ?, '[]', ?, 'submitted', ?, ?, ?, ?)`,
+            [
+              submissionId,
+              schoolId,
+              staffId,
+              levelCode,
+              academicYearId,
+              periodId,
+              classLevelId,
+              sheet.students.length,
+              sheet.students.length,
+              sheet.completeness.totalCells,
+              sheet.completeness.filledCells,
+              JSON.stringify(FORWARD_LEADERSHIP_ROLES),
+              teacherNotes,
+              now,
+              now,
+              now,
+            ]
+          );
+        }
+      });
+
+      await writeAuditLog({
+        schoolId,
+        action: 'MARKS_SHEET_SUBMITTED_TO_LEADERSHIP',
+        entityType: 'marks_review_submission',
+        entityId: submissionId,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName || req.auth!.user.email,
+        actorRole: req.auth!.user.role,
+        details: `Submitted 100% complete ${levelCode} marks sheet (${sheet.completeness.filledCells}/${sheet.completeness.totalCells} entries) for class ${classLevelId} to VP, Secretary, Principal, Exam Officer & Head Teacher.`,
+      }).catch(() => {});
+
+      res.status(201).json({
+        ok: true,
+        submissionId,
+        status: 'submitted',
+        forwardedToRoles: FORWARD_LEADERSHIP_ROLES,
+        completeness: sheet.completeness,
+        message: 'Complete marks sheet submitted to Vice Principal, School Secretary, Principal, Head Teacher, and Exam Officer for approval and report card generation.',
+      });
+    } catch (err: any) {
+      res.status(err?.status || 500).json({ error: err?.message || 'Failed to submit complete marks sheet.' });
     }
   });
 
@@ -981,8 +1785,8 @@ export function buildTeachersRouter(): Router {
         `INSERT INTO marks_review_submissions (
           id, school_id, allocation_id, staff_id, education_level_code, academic_year_id,
           period_id, class_level_id, class_section_id, subject_id, learning_area_id,
-          expected_students, graded_students, status, teacher_notes, submitted_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?, ?, ?)`,
+          expected_students, graded_students, forwarded_to_roles_json, status, teacher_notes, submitted_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?, ?, ?)`,
         [
           id,
           schoolId,
@@ -997,13 +1801,14 @@ export function buildTeachersRouter(): Router {
           alloc.learning_area_id || '',
           Number(b.expectedStudents ?? 0),
           Number(b.gradedStudents ?? 0),
+          JSON.stringify(FORWARD_LEADERSHIP_ROLES),
           String(b.teacherNotes || '').trim(),
           now,
           now,
           now,
         ]
       );
-      res.status(201).json({ id, status: 'submitted' });
+      res.status(201).json({ id, status: 'submitted', forwardedToRoles: FORWARD_LEADERSHIP_ROLES });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to submit marks for review.' });
     }
@@ -1016,10 +1821,37 @@ export function buildTeachersRouter(): Router {
         ? String(req.body.status)
         : 'approved';
       const now = new Date().toISOString();
-      await dbExecute(
-        `UPDATE marks_review_submissions SET status = ?, reviewer_notes = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ? AND school_id = ?`,
-        [decision, String(req.body?.reviewerNotes || '').trim(), req.auth!.user.email, now, now, req.params.id, schoolId]
-      );
+      const sub = await dbQueryOne<any>(`SELECT * FROM marks_review_submissions WHERE id = ? AND school_id = ?`, [req.params.id, schoolId]);
+      if (!sub) return res.status(404).json({ error: 'Submission not found.' });
+
+      await runInTransaction(async (tx) => {
+        await tx.execute(
+          `UPDATE marks_review_submissions SET status = ?, reviewer_notes = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ? WHERE id = ? AND school_id = ?`,
+          [decision, String(req.body?.reviewerNotes || '').trim(), req.auth!.user.email, now, now, req.params.id, schoolId]
+        );
+        const rowStatus = decision === 'approved' ? 'approved' : 'draft';
+        if (sub.education_level_code === 'nursery') {
+          await tx.execute(
+            `UPDATE nursery_assessments SET status = ?, approved_by = ?, approved_at = ?, updated_at = ?
+             WHERE school_id = ? AND class_level_id = ? AND academic_year_id = ? AND period_id = ?`,
+            [rowStatus, decision === 'approved' ? req.auth!.user.email : null, decision === 'approved' ? now : null, now, schoolId, sub.class_level_id, sub.academic_year_id, sub.period_id]
+          );
+        } else if (sub.education_level_code === 'primary') {
+          await tx.execute(
+            `UPDATE primary_assessments SET status = ?, approved_by = ?, updated_at = ?
+             WHERE school_id = ? AND class_level_id = ? AND academic_year_id = ? AND period_id = ?`,
+            [rowStatus, decision === 'approved' ? req.auth!.user.email : null, now, schoolId, sub.class_level_id, sub.academic_year_id, sub.period_id]
+          );
+        } else {
+          await tx.execute(
+            `UPDATE student_results SET status = ?, approved_by = ?, updated_at = ?
+             WHERE school_id = ? AND academic_year_id = ? AND period_id = ?
+               AND student_id IN (SELECT id FROM students WHERE school_id = ? AND current_class_level_id = ?)`,
+            [rowStatus, decision === 'approved' ? req.auth!.user.email : null, now, schoolId, sub.academic_year_id, sub.period_id, schoolId, sub.class_level_id]
+          );
+        }
+      });
+
       await writeAuditLog({
         schoolId,
         action: `MARKS_SUBMISSION_${decision.toUpperCase()}`,
@@ -1038,8 +1870,283 @@ export function buildTeachersRouter(): Router {
   });
 
   // =========================================================================
-  // 5. UNIFIED DIGITAL REPORT CARDS HUB
+  // 5. UNIFIED DIGITAL REPORT CARDS HUB & BATCH GENERATION
   // =========================================================================
+
+  router.post('/teachers/report-cards/generate-batch', ...authGuard, requireReviewer, async (req: Request, res: Response) => {
+    try {
+      const schoolId = req.auth!.schoolId;
+      const submissionId = String(req.body?.submissionId || '').trim();
+      if (!submissionId) {
+        return res.status(400).json({ error: 'submissionId is required to generate class report cards.' });
+      }
+      const sub = await dbQueryOne<any>(
+        `SELECT * FROM marks_review_submissions WHERE id = ? AND school_id = ?`,
+        [submissionId, schoolId]
+      );
+      if (!sub) return res.status(404).json({ error: 'Marks submission not found.' });
+      if (sub.status !== 'approved') {
+        return res.status(400).json({
+          error: `Only approved marks submissions can generate official report cards (current status: '${sub.status}').`,
+          code: 'SUBMISSION_NOT_APPROVED',
+        });
+      }
+
+      const levelCode = normalizeLevelCode(sub.education_level_code);
+      const classLevel = await dbQueryOne<any>(`SELECT * FROM class_levels WHERE id = ? AND school_id = ?`, [sub.class_level_id, schoolId]).catch(() => null);
+      const students = await dbQueryAll<any>(
+        `SELECT stu.*, cs.name as section_name
+         FROM students stu
+         LEFT JOIN class_sections cs ON cs.id = stu.current_section_id
+         WHERE stu.school_id = ? AND stu.current_class_level_id = ? AND COALESCE(stu.status, 'active') = 'active'
+         ORDER BY stu.last_name ASC, stu.first_name ASC`,
+        [schoolId, sub.class_level_id]
+      );
+      if (!students.length) {
+        return res.status(400).json({ error: 'No active students found in this class.' });
+      }
+
+      const now = new Date().toISOString();
+      const approverName = req.auth!.user.displayName || req.auth!.user.email;
+      const generated: any[] = [];
+
+      if (levelCode === 'nursery') {
+        for (const stu of students) {
+          const items = await dbQueryAll<any>(
+            `SELECT na.learning_area_id, nla.name as learning_area_name, nla.name_fr as learning_area_name_fr,
+                    na.scale_code, na.scale_label, na.teacher_comment
+             FROM nursery_assessments na
+             LEFT JOIN nursery_learning_areas nla ON nla.id = na.learning_area_id
+             WHERE na.school_id = ? AND na.student_id = ? AND na.academic_year_id = ? AND na.period_id = ?`,
+            [schoolId, stu.id, sub.academic_year_id, sub.period_id]
+          ).catch(() => []);
+          const attRows = await dbQueryAll<{ status: string }>(
+            `SELECT status FROM student_attendance WHERE school_id = ? AND student_id = ?`,
+            [schoolId, stu.id]
+          ).catch(() => []);
+          const attSummary = computeAttendanceSummary(attRows);
+          const id = `nrc_${crypto.randomUUID().slice(0, 10)}`;
+          const verificationCode = generateVerificationCode('NUR');
+          const reportNumber = `NUR-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+          await dbExecute(
+            `INSERT INTO nursery_report_cards (
+              id, school_id, report_number, verification_code, student_id, class_level_id, class_section_id,
+              academic_year_id, period_id, language_mode, items_json, attendance_summary_json,
+              teacher_comment, head_teacher_comment, teacher_name, head_teacher_name,
+              issued_at, status, created_by, approved_by, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'bilingual', ?, ?, ?, ?, '', ?, ?, 'published', ?, ?, ?)`,
+            [
+              id,
+              schoolId,
+              reportNumber,
+              verificationCode,
+              stu.id,
+              sub.class_level_id,
+              stu.current_section_id || '',
+              sub.academic_year_id,
+              sub.period_id,
+              JSON.stringify(items),
+              JSON.stringify(attSummary),
+              sub.teacher_notes || 'Warm developmental progress across learning areas.',
+              sub.reviewer_notes || 'Verified by school leadership.',
+              approverName,
+              now,
+              req.auth!.user.email,
+              req.auth!.user.email,
+              now,
+            ]
+          );
+          generated.push({ id, studentId: stu.id, studentName: `${stu.last_name} ${stu.first_name}`.trim(), reportNumber, verificationCode });
+        }
+      } else if (levelCode === 'primary') {
+        const computedRows: Array<{ stu: any; subjects: any[]; total: number; maxPossible: number; avg: number; attSummary: any }> = [];
+        for (const stu of students) {
+          const paRows = await dbQueryAll<any>(
+            `SELECT pa.*, sub.name as subject_name, sub.name_fr as subject_name_fr
+             FROM primary_assessments pa
+             LEFT JOIN subjects sub ON sub.id = pa.subject_id
+             WHERE pa.school_id = ? AND pa.student_id = ? AND pa.academic_year_id = ? AND pa.period_id = ?`,
+            [schoolId, stu.id, sub.academic_year_id, sub.period_id]
+          ).catch(() => []);
+          const bySub = new Map<string, any[]>();
+          const subNames = new Map<string, string>();
+          for (const r of paRows) {
+            const arr = bySub.get(r.subject_id) || [];
+            arr.push({ assessmentType: r.assessment_type, score: Number(r.score), maxScore: Number(r.max_score || 20), weightPct: Number(r.weight_pct || 10) });
+            bySub.set(r.subject_id, arr);
+            subNames.set(r.subject_id, r.subject_name || r.subject_id);
+          }
+          const subjectsSnapshot: any[] = [];
+          let totalScore = 0;
+          for (const [sid, list] of bySub.entries()) {
+            const calc = computePrimarySubjectWeightedScore(list, DEFAULT_PRIMARY_WEIGHTS, 20);
+            const grade = evaluateGradeFromBands(calc.weightedScore, DEFAULT_PRIMARY_BANDS);
+            subjectsSnapshot.push({
+              subjectId: sid,
+              subjectName: subNames.get(sid) || sid,
+              weightedScore: calc.weightedScore,
+              outOf: 20,
+              grade: grade.grade,
+              remark: grade.remark,
+            });
+            totalScore += calc.weightedScore;
+          }
+          const maxPossible = subjectsSnapshot.length * 20;
+          const avg = subjectsSnapshot.length > 0 ? Math.round((totalScore / subjectsSnapshot.length) * 100) / 100 : 0;
+          const attRows = await dbQueryAll<{ status: string }>(
+            `SELECT status FROM student_attendance WHERE school_id = ? AND student_id = ?`,
+            [schoolId, stu.id]
+          ).catch(() => []);
+          computedRows.push({ stu, subjects: subjectsSnapshot, total: Math.round(totalScore * 100) / 100, maxPossible, avg, attSummary: computeAttendanceSummary(attRows) });
+        }
+
+        const ranked = [...computedRows].sort((a, b) => b.avg - a.avg);
+        for (let idx = 0; idx < ranked.length; idx++) {
+          const item = ranked[idx];
+          const grade = evaluateGradeFromBands(item.avg, DEFAULT_PRIMARY_BANDS);
+          const id = `prc_${crypto.randomUUID().slice(0, 10)}`;
+          const verificationCode = generateVerificationCode('PRI');
+          const reportNumber = `PRI-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+          await dbExecute(
+            `INSERT INTO primary_report_cards (
+              id, school_id, report_number, verification_code, student_id, class_level_id, class_section_id,
+              academic_year_id, period_id, language_mode, subjects_json, total_score, max_possible_score,
+              average_score, average_out_of, grade_label, class_position, class_size, conduct,
+              attendance_summary_json, teacher_comment, head_teacher_comment, promotion_decision,
+              teacher_name, head_teacher_name, issued_at, status, created_by, approved_by, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'bilingual', ?, ?, ?, ?, 20, ?, ?, ?, 'Good', ?, ?, ?, ?, '', ?, ?, 'published', ?, ?, ?)`,
+            [
+              id,
+              schoolId,
+              reportNumber,
+              verificationCode,
+              item.stu.id,
+              sub.class_level_id,
+              item.stu.current_section_id || '',
+              sub.academic_year_id,
+              sub.period_id,
+              JSON.stringify(item.subjects),
+              item.total,
+              item.maxPossible,
+              item.avg,
+              `${grade.grade} (${grade.remark})`,
+              idx + 1,
+              ranked.length,
+              JSON.stringify(item.attSummary),
+              sub.teacher_notes || grade.remark,
+              sub.reviewer_notes || 'Approved by school leadership.',
+              item.avg >= 10 ? 'promoted' : 'review',
+              approverName,
+              now,
+              req.auth!.user.email,
+              req.auth!.user.email,
+              now,
+            ]
+          );
+          generated.push({ id, studentId: item.stu.id, studentName: `${item.stu.last_name} ${item.stu.first_name}`.trim(), reportNumber, verificationCode, average: item.avg, position: idx + 1 });
+        }
+      } else {
+        const secRows: Array<{ stu: any; results: any[]; weightedAvg: number; attSummary: any }> = [];
+        for (const stu of students) {
+          const resRows = await dbQueryAll<any>(
+            `SELECT sr.*, sub.name as subject_name, sub.name_fr as subject_name_fr, sub.code as subject_code
+             FROM student_results sr
+             LEFT JOIN subjects sub ON sub.id = sr.subject_id
+             WHERE sr.school_id = ? AND sr.student_id = ? AND sr.academic_year_id = ? AND sr.period_id = ?`,
+            [schoolId, stu.id, sub.academic_year_id, sub.period_id]
+          ).catch(() => []);
+          let wSum = 0;
+          let cSum = 0;
+          for (const r of resRows) {
+            const coef = Math.max(1, Number(r.coefficient || 1));
+            wSum += Number(r.total_score || 0) * coef;
+            cSum += coef;
+          }
+          const weightedAvg = cSum > 0 ? Math.round((wSum / cSum) * 100) / 100 : 0;
+          const attRows = await dbQueryAll<{ status: string }>(
+            `SELECT status FROM student_attendance WHERE school_id = ? AND student_id = ?`,
+            [schoolId, stu.id]
+          ).catch(() => []);
+          secRows.push({ stu, results: resRows, weightedAvg, attSummary: computeAttendanceSummary(attRows) });
+        }
+
+        const ranked = [...secRows].sort((a, b) => b.weightedAvg - a.weightedAvg);
+        for (let idx = 0; idx < ranked.length; idx++) {
+          const item = ranked[idx];
+          const id = `irc_${crypto.randomUUID().slice(0, 10)}`;
+          const verificationCode = `SEC-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+          const studentName = `${item.stu.last_name || ''} ${item.stu.first_name || ''}`.trim() || item.stu.admission_number || item.stu.id;
+          const posLabel = `${idx + 1} / ${ranked.length}`;
+
+          await dbExecute(
+            `INSERT INTO issued_report_cards (
+              id, school_id, verification_code, student_id, student_name, admission_number,
+              class_level_name, section_name, academic_year_id, period_id, template_id,
+              language, template_snapshot_json, results_snapshot_json, attendance_snapshot_json,
+              weighted_average, class_position_label, class_teacher_comment, principal_remark,
+              promotion_decision, workflow_status, approved_by_user_id, approved_by_name, approved_at,
+              version, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'tpl_default', 'bilingual', '{}', ?, ?, ?, ?, ?, ?, ?, 'published', ?, ?, ?, 1, ?, ?)`,
+            [
+              id,
+              schoolId,
+              verificationCode,
+              item.stu.id,
+              studentName,
+              item.stu.admission_number || '',
+              classLevel?.name || sub.class_level_id,
+              item.stu.section_name || '',
+              sub.academic_year_id,
+              sub.period_id,
+              JSON.stringify(item.results),
+              JSON.stringify(item.attSummary),
+              item.weightedAvg,
+              posLabel,
+              sub.teacher_notes || '',
+              sub.reviewer_notes || 'Approved and published by school leadership.',
+              item.weightedAvg >= 50 ? 'Promoted' : 'Review',
+              req.auth!.user.id,
+              approverName,
+              now,
+              now,
+              now,
+            ]
+          );
+          generated.push({ id, studentId: item.stu.id, studentName, reportNumber: verificationCode, verificationCode, average: item.weightedAvg, position: idx + 1 });
+        }
+      }
+
+      await dbExecute(
+        `UPDATE marks_review_submissions SET report_cards_generated_at = ?, report_cards_count = ?, updated_at = ?
+         WHERE id = ? AND school_id = ?`,
+        [now, generated.length, now, submissionId, schoolId]
+      );
+
+      await writeAuditLog({
+        schoolId,
+        action: 'BATCH_REPORT_CARDS_GENERATED',
+        entityType: 'marks_review_submission',
+        entityId: submissionId,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: approverName,
+        actorRole: req.auth!.user.role,
+        details: `Generated ${generated.length} official ${levelCode} report cards for class ${sub.class_level_id} (${sub.academic_year_id} / ${sub.period_id}).`,
+      }).catch(() => {});
+
+      res.status(201).json({
+        ok: true,
+        level: levelCode,
+        generated: generated.length,
+        reportCards: generated,
+        message: `Generated ${generated.length} official digital report card(s) with unique QR verification codes.`,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to generate batch report cards.' });
+    }
+  });
 
   router.get('/teachers/report-cards', ...authGuard, async (req: Request, res: Response) => {
     try {
@@ -1065,12 +2172,11 @@ export function buildTeachersRouter(): Router {
           [schoolId]
         ).catch(() => []),
         dbQueryAll<any>(
-          `SELECT irc.id, irc.report_number, irc.verification_code, irc.student_id,
-                  irc.status, irc.issued_at, st.first_name, st.last_name, cl.name as class_level_name
+          `SELECT irc.id, irc.verification_code as report_number, irc.verification_code, irc.student_id,
+                  irc.student_name, irc.class_level_name, irc.weighted_average, irc.class_position_label,
+                  irc.workflow_status as status, irc.created_at as issued_at, irc.approved_by_name as approved_by
            FROM issued_report_cards irc
-           LEFT JOIN students st ON st.id = irc.student_id
-           LEFT JOIN class_levels cl ON cl.id = irc.class_level_id
-           WHERE irc.school_id = ? ORDER BY irc.issued_at DESC LIMIT 60`,
+           WHERE irc.school_id = ? ORDER BY irc.created_at DESC LIMIT 60`,
           [schoolId]
         ).catch(() => []),
       ]);
@@ -1078,7 +2184,13 @@ export function buildTeachersRouter(): Router {
       const reportCards = [
         ...nursery.map((r) => ({ ...r, educationLevelCode: 'nursery', scoreLabel: 'Qualitative' })),
         ...primary.map((r) => ({ ...r, educationLevelCode: 'primary', scoreLabel: `${r.average_score ?? 0}/20` })),
-        ...secondary.map((r) => ({ ...r, educationLevelCode: 'secondary', scoreLabel: 'MINESEC' })),
+        ...secondary.map((r) => ({
+          ...r,
+          first_name: r.first_name || r.student_name || '',
+          last_name: r.last_name || '',
+          educationLevelCode: 'secondary',
+          scoreLabel: `${r.weighted_average ?? 0}/100`,
+        })),
       ];
 
       res.json({ reportCards });
@@ -1091,15 +2203,16 @@ export function buildTeachersRouter(): Router {
     try {
       const schoolId = req.auth!.schoolId;
       const lvl = normalizeLevelCode(req.params.level);
-      const table =
-        lvl === 'nursery'
-          ? 'nursery_report_cards'
-          : lvl === 'primary'
-            ? 'primary_report_cards'
-            : 'issued_report_cards';
+      const now = new Date().toISOString();
       if (lvl === 'secondary') {
-        await dbExecute(`UPDATE ${table} SET status = 'published' WHERE id = ? AND school_id = ?`, [req.params.id, schoolId]);
+        await dbExecute(
+          `UPDATE issued_report_cards
+           SET workflow_status = 'published', approved_by_user_id = ?, approved_by_name = ?, approved_at = ?, updated_at = ?
+           WHERE id = ? AND school_id = ?`,
+          [req.auth!.user.id, req.auth!.user.displayName || req.auth!.user.email, now, now, req.params.id, schoolId]
+        );
       } else {
+        const table = lvl === 'nursery' ? 'nursery_report_cards' : 'primary_report_cards';
         await dbExecute(`UPDATE ${table} SET status = 'published', approved_by = ? WHERE id = ? AND school_id = ?`, [
           req.auth!.user.email,
           req.params.id,

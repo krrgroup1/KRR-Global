@@ -38,9 +38,11 @@ import {
   Clock,
 } from 'lucide-react';
 import { QrCodeSvg } from '../common/QrCodeSvg.tsx';
+import { SystemConfigPanel } from './SystemConfigPanel.tsx';
 
 export type InfraTab =
   | 'overview'
+  | 'integrations'
   | 'database'
   | 'storage'
   | 'auth'
@@ -57,6 +59,7 @@ interface InfrastructureControlCenterProps {
 
 const TABS: { id: InfraTab; label: string; icon: any }[] = [
   { id: 'overview', label: 'Infrastructure & Secrets', icon: Server },
+  { id: 'integrations', label: 'Integrations & Tests', icon: Lock },
   { id: 'database', label: 'Neon DB & Migration', icon: Database },
   { id: 'storage', label: 'Cloud Storage & Files', icon: HardDrive },
   { id: 'auth', label: 'Auth & Super Admins', icon: ShieldCheck },
@@ -1567,6 +1570,11 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
           </button>
         </div>
       )}
+
+      {/* ===================================================================== */}
+      {/* TAB: PERMANENT ENCRYPTED INTEGRATIONS & LIVE DIAGNOSTICS */}
+      {/* ===================================================================== */}
+      {tab === 'integrations' && <SystemConfigPanel />}
 
       {/* ===================================================================== */}
       {/* TAB 1: INFRASTRUCTURE OVERVIEW */}

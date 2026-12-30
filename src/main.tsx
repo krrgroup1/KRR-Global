@@ -2,6 +2,9 @@ import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { initSavedTextSize } from './utils/accessibilityPrefs.ts';
+
+initSavedTextSize();
 
 declare const __KRR_BUILD_ID__: string;
 

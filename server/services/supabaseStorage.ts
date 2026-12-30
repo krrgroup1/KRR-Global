@@ -22,28 +22,54 @@ export const ORGANIZED_STORAGE_BUCKETS: SupabaseBucketPolicy[] = [
   { name: 'system-backups', public: false, purpose: 'Verified cloud backup snapshots' },
 ];
 
-export function getSupabaseCredentials(): { url: string; serviceRoleKey: string; configured: boolean } {
-  const url = (
+let dbOverrideSupabase: { url: string; serviceRoleKey: string } | null = null;
+let cachedClient: SupabaseClient | null = null;
+let cachedSignature = '';
+
+export function setRuntimeSupabaseCredentialsOverride(creds: { url?: string; serviceRoleKey?: string } | null): void {
+  const url = String(creds?.url || '').trim();
+  const serviceRoleKey = String(creds?.serviceRoleKey || '').trim();
+  dbOverrideSupabase = url || serviceRoleKey ? { url, serviceRoleKey } : null;
+  // Force clean client recreation on next access
+  cachedClient = null;
+  cachedSignature = '';
+}
+
+export function getSupabaseCredentials(): {
+  url: string;
+  serviceRoleKey: string;
+  configured: boolean;
+  source: 'database' | 'environment' | 'mixed' | 'none';
+} {
+  const envUrl = (
     process.env.SUPABASE_URL ||
     process.env.NEXT_PUBLIC_SUPABASE_URL ||
     process.env.VITE_SUPABASE_URL ||
     ''
   ).trim();
-  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const envKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const dbUrl = String(dbOverrideSupabase?.url || '').trim();
+  const dbKey = String(dbOverrideSupabase?.serviceRoleKey || '').trim();
+
+  const url = dbUrl || envUrl;
+  const serviceRoleKey = dbKey || envKey;
+  const hasDb = Boolean(dbUrl || dbKey);
+  const hasEnv = Boolean(envUrl || envKey);
+  const source: 'database' | 'environment' | 'mixed' | 'none' =
+    hasDb && !hasEnv ? 'database' : hasEnv && !hasDb ? 'environment' : hasDb && hasEnv ? 'mixed' : 'none';
+
   return {
     url,
     serviceRoleKey,
     configured: Boolean(url && serviceRoleKey),
+    source,
   };
 }
-
-let cachedClient: SupabaseClient | null = null;
-let cachedSignature = '';
 
 export function getSupabaseAdminClient(): SupabaseClient | null {
   const { url, serviceRoleKey, configured } = getSupabaseCredentials();
   if (!configured) return null;
-  const sig = `${url}:${serviceRoleKey.slice(0, 8)}`;
+  const sig = `${url}:${serviceRoleKey.slice(0, 8)}:${serviceRoleKey.slice(-4)}`;
   if (!cachedClient || cachedSignature !== sig) {
     cachedClient = createClient(url, serviceRoleKey, {
       auth: { persistSession: false, autoRefreshToken: false },

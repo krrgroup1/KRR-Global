@@ -39,6 +39,8 @@ import { SchoolWhatsAppPortal } from './components/modules/SchoolWhatsAppPortal.
 import { EducationLevelsAdminCenter } from './components/superadmin/EducationLevelsAdminCenter.tsx';
 import { EducationLevelsWorkspace } from './components/modules/EducationLevelsWorkspace.tsx';
 import { TeacherManagementCenter } from './components/superadmin/TeacherManagementCenter.tsx';
+import { VirtualClassroomHub } from './components/virtual-classroom/VirtualClassroomHub.tsx';
+import { VirtualClassroomAdminPanel } from './components/superadmin/VirtualClassroomAdminPanel.tsx';
 import { PrincipalPortal, VicePrincipalPortal, AdministrationPortal } from './components/portals/ExecutivePortals.tsx';
 import { BursarPortal, SecretaryPortal, DisciplinePortal, SecurityPortal } from './components/portals/OperationalPortals.tsx';
 import { StaffTeacherPortal, StudentParentPortal } from './components/portals/AcademicCommunityPortals.tsx';
@@ -55,7 +57,8 @@ import {
 import { OperationsModulesSuite } from './components/modules/OperationsModulesSuite.tsx';
 import { GenericModuleView } from './components/modules/GenericModuleView.tsx';
 import { OfflineIndicator } from './components/common/OfflineIndicator.tsx';
-import { ShieldAlert, Compass, ArrowLeft } from 'lucide-react';
+import { ShieldAlert, Compass, ArrowLeft, Home } from 'lucide-react';
+import { getFriendlyTabLabel } from './utils/accessibilityPrefs.ts';
 
 const STATIC_PORTAL_ROUTE_MAP: Record<string, { portalId: string; label: string }> = {
   '/super-admin': { portalId: 'portal_super_admin', label: 'Super Admin Governance Portal' },
@@ -180,6 +183,7 @@ function MainApp() {
   });
 
   const [warningDismissed, setWarningDismissed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const {
     isAuthenticated,
     currentUser,
@@ -284,6 +288,20 @@ function MainApp() {
       navigatePath('/login');
     }
   }, [isAuthenticated, currentUser?.id, portalResolution?.assignedPortal]);
+
+  // Keep authenticated users who hit / or /login cleanly inside their exclusive portal route
+  useEffect(() => {
+    if (!isAuthenticated || !portalResolution?.assignedPortal) return;
+    if (currentPath === '/' || currentPath === '/login') {
+      const assigned = portalResolution.assignedPortal;
+      const targetSlug = portalResolution.routeSlug || PORTAL_TO_DEFAULT_SLUG[assigned] || '/admin';
+      setActiveTab(assigned);
+      setActivePortal(assigned);
+      if (targetSlug !== currentPath) {
+        navigatePath(targetSlug);
+      }
+    }
+  }, [isAuthenticated, currentPath, portalResolution?.assignedPortal, portalResolution?.routeSlug]);
 
   // Sync URL cleanly when switching top-level portals inside authenticated shell
   const handleNavigateTab = (nextTab: string) => {
@@ -567,6 +585,8 @@ function MainApp() {
         return <EducationLevelsAdminCenter />;
       case 'super_teacher_management':
         return <TeacherManagementCenter initialTab="directory" onNavigate={handleNavigateTab} />;
+      case 'super_virtual_classroom':
+        return canRenderSuperAdminTab ? <VirtualClassroomAdminPanel /> : <VirtualClassroomHub />;
 
       // Individual Professional Duty Portals
       case 'portal_principal':
@@ -670,8 +690,12 @@ function MainApp() {
         return <TeacherManagementCenter initialTab="assign_students" onNavigate={handleNavigateTab} />;
       case 'mod_curriculum_presets':
         return <TeacherManagementCenter initialTab="curriculum" onNavigate={handleNavigateTab} />;
+      case 'mod_marks_entry':
+        return <TeacherManagementCenter initialTab="marks_entry" onNavigate={handleNavigateTab} />;
       case 'mod_my_students':
         return <TeacherManagementCenter initialTab="my_students" onNavigate={handleNavigateTab} />;
+      case 'mod_virtual_classroom':
+        return <VirtualClassroomHub />;
       case 'mod_hostel':
         return <GenericModuleView moduleId="hostel" onNavigate={handleNavigateTab} />;
 
@@ -714,31 +738,66 @@ function MainApp() {
     }
   };
 
+  const homeTabId = isPlatformSuperAdmin ? 'portal_super_admin' : assignedPortalId;
+  const isOnHomeTab =
+    effectiveTab === homeTabId ||
+    (isPlatformSuperAdmin && (effectiveTab === 'super_admin_home' || effectiveTab === 'portal_super_admin'));
+
   return (
-    <div className="min-h-screen bg-slate-100 flex flex-col font-sans text-slate-900 antialiased selection:bg-blue-500 selection:text-white">
-      <Header activeTab={effectiveTab} setActiveTab={handleNavigateTab} />
+    <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-900 antialiased selection:bg-blue-600 selection:text-white">
+      <Header
+        activeTab={effectiveTab}
+        setActiveTab={handleNavigateTab}
+        onOpenMobileMenu={() => setMobileNavOpen(true)}
+      />
       {!isPlatformSuperAdmin &&
         !isDeveloperUser &&
         !warningDismissed &&
         subscriptionState?.status === 'approaching_expiration' && (
-          <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2 print:hidden">
+          <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5 text-sm text-amber-950 flex flex-wrap items-center justify-between gap-2 print:hidden">
             <div>
-              <strong>Subscription Reminder / Rappel Abonnement:</strong>{' '}
+              <strong>Subscription Reminder:</strong>{' '}
               {subscriptionState.messageEn} ({subscriptionState.daysRemaining ?? 0} days remaining) ·{' '}
               <span className="text-amber-800">{subscriptionState.messageFr}</span>
             </div>
             <button
               type="button"
               onClick={() => setWarningDismissed(true)}
-              className="text-xs font-bold text-amber-800 hover:underline"
+              className="text-sm font-bold text-amber-900 hover:underline px-2 py-1 cursor-pointer"
             >
               Dismiss
             </button>
           </div>
         )}
       <div className="flex-1 flex">
-        <Navigation activeTab={effectiveTab} setActiveTab={handleNavigateTab} />
-        <main className="flex-1 overflow-y-auto min-w-0 pb-12">{renderActiveView()}</main>
+        <Navigation
+          activeTab={effectiveTab}
+          setActiveTab={handleNavigateTab}
+          mobileOpen={mobileNavOpen}
+          onCloseMobile={() => setMobileNavOpen(false)}
+        />
+        <main className="flex-1 overflow-y-auto min-w-0 pb-12">
+          {!isOnHomeTab && (
+            <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 print:hidden">
+              <div className="flex items-center gap-2 text-sm text-slate-700 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => handleNavigateTab(homeTabId)}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-sm font-semibold text-slate-900 shrink-0 cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <Home className="w-4 h-4 hidden sm:block" />
+                  <span>Back to Home</span>
+                </button>
+                <span className="text-slate-400" aria-hidden="true">/</span>
+                <span className="font-bold text-slate-950 truncate">
+                  {getFriendlyTabLabel(effectiveTab, 'Current Page')}
+                </span>
+              </div>
+            </div>
+          )}
+          {renderActiveView()}
+        </main>
       </div>
     </div>
   );

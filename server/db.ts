@@ -498,7 +498,7 @@ export async function getTableCounts(): Promise<Record<string, number>> {
   return counts;
 }
 
-export const CORE_SCHEMA_VERSION = '2026-12-29-v9';
+export const CORE_SCHEMA_VERSION = '2026-12-30-v11';
 
 export async function initializeSchemaOnExecutor(
   exec: DbExecutor
@@ -3477,10 +3477,300 @@ async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
     `ALTER TABLE fee_structures ADD COLUMN IF NOT EXISTS materials_fee DOUBLE PRECISION NOT NULL DEFAULT 0`,
     `ALTER TABLE report_card_templates ADD COLUMN IF NOT EXISTS education_level_code TEXT NOT NULL DEFAULT 'secondary'`,
     `ALTER TABLE admissions ADD COLUMN IF NOT EXISTS education_level_code TEXT NOT NULL DEFAULT 'secondary'`,
+    `ALTER TABLE marks_review_submissions ADD COLUMN IF NOT EXISTS total_cells INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE marks_review_submissions ADD COLUMN IF NOT EXISTS filled_cells INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE marks_review_submissions ADD COLUMN IF NOT EXISTS missing_summary_json TEXT NOT NULL DEFAULT '[]'`,
+    `ALTER TABLE marks_review_submissions ADD COLUMN IF NOT EXISTS forwarded_to_roles_json TEXT NOT NULL DEFAULT '["vice_principal","school_secretary","principal","exam_officer","head_teacher"]'`,
+    `ALTER TABLE marks_review_submissions ADD COLUMN IF NOT EXISTS report_cards_generated_at TEXT`,
+    `ALTER TABLE marks_review_submissions ADD COLUMN IF NOT EXISTS report_cards_count INTEGER NOT NULL DEFAULT 0`,
   ];
   for (const stmt of additiveAlters) {
     await exec.execRaw(stmt).catch(() => {});
   }
+
+  // Virtual Classroom & Live Online Teaching System tables
+  await exec.execRaw(`
+    CREATE TABLE IF NOT EXISTS vc_school_settings (
+      school_id TEXT PRIMARY KEY,
+      is_enabled INTEGER NOT NULL DEFAULT 1,
+      plan_allows_vc INTEGER NOT NULL DEFAULT 1,
+      nursery_enabled INTEGER NOT NULL DEFAULT 1,
+      primary_enabled INTEGER NOT NULL DEFAULT 1,
+      secondary_enabled INTEGER NOT NULL DEFAULT 1,
+      max_participants INTEGER NOT NULL DEFAULT 100,
+      max_duration_minutes INTEGER NOT NULL DEFAULT 120,
+      max_concurrent_rooms INTEGER NOT NULL DEFAULT 15,
+      recording_enabled INTEGER NOT NULL DEFAULT 1,
+      recording_retention_days INTEGER NOT NULL DEFAULT 90,
+      require_guardian_consent INTEGER NOT NULL DEFAULT 1,
+      default_waiting_room INTEGER NOT NULL DEFAULT 1,
+      default_chat_enabled INTEGER NOT NULL DEFAULT 1,
+      default_bandwidth_mode TEXT NOT NULL DEFAULT 'low',
+      default_language TEXT NOT NULL DEFAULT 'bilingual',
+      min_attendance_minutes INTEGER NOT NULL DEFAULT 15,
+      min_attendance_percent INTEGER NOT NULL DEFAULT 50,
+      allow_student_cameras INTEGER NOT NULL DEFAULT 1,
+      allow_student_screen_share INTEGER NOT NULL DEFAULT 0,
+      allow_parent_assisted_join INTEGER NOT NULL DEFAULT 1,
+      updated_by TEXT DEFAULT 'system',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vc_sessions (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      academic_year_id TEXT DEFAULT '',
+      period_id TEXT DEFAULT '',
+      education_level_code TEXT NOT NULL DEFAULT 'secondary',
+      class_level_id TEXT DEFAULT '',
+      class_level_name TEXT DEFAULT '',
+      class_section_id TEXT DEFAULT '',
+      class_section_name TEXT DEFAULT '',
+      subject_id TEXT DEFAULT '',
+      subject_name TEXT DEFAULT '',
+      learning_area_id TEXT DEFAULT '',
+      teacher_user_id TEXT NOT NULL,
+      teacher_staff_id TEXT DEFAULT '',
+      teacher_name TEXT NOT NULL DEFAULT '',
+      co_teacher_user_ids_json TEXT NOT NULL DEFAULT '[]',
+      invited_student_ids_json TEXT NOT NULL DEFAULT '[]',
+      title TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      objectives TEXT DEFAULT '',
+      required_materials TEXT DEFAULT '',
+      room_name TEXT NOT NULL UNIQUE,
+      join_code TEXT NOT NULL,
+      scheduled_start TEXT NOT NULL,
+      scheduled_end TEXT NOT NULL,
+      actual_started_at TEXT,
+      actual_ended_at TEXT,
+      timezone TEXT NOT NULL DEFAULT 'Africa/Douala',
+      recurrence_rule TEXT NOT NULL DEFAULT 'none',
+      max_participants INTEGER NOT NULL DEFAULT 100,
+      waiting_room_enabled INTEGER NOT NULL DEFAULT 1,
+      chat_enabled INTEGER NOT NULL DEFAULT 1,
+      student_mic_allowed INTEGER NOT NULL DEFAULT 1,
+      student_cam_allowed INTEGER NOT NULL DEFAULT 1,
+      student_screen_share_allowed INTEGER NOT NULL DEFAULT 0,
+      recording_enabled INTEGER NOT NULL DEFAULT 0,
+      is_locked INTEGER NOT NULL DEFAULT 0,
+      bandwidth_mode TEXT NOT NULL DEFAULT 'low',
+      language_mode TEXT NOT NULL DEFAULT 'bilingual',
+      min_attendance_minutes INTEGER NOT NULL DEFAULT 15,
+      reminder_minutes_before INTEGER NOT NULL DEFAULT 15,
+      status TEXT NOT NULL DEFAULT 'scheduled',
+      livekit_egress_id TEXT DEFAULT '',
+      active_stage TEXT NOT NULL DEFAULT 'video',
+      active_board_page_id TEXT DEFAULT '',
+      whiteboard_editors_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_vc_sessions_school_status ON vc_sessions (school_id, status, scheduled_start);
+    CREATE INDEX IF NOT EXISTS idx_vc_sessions_teacher ON vc_sessions (school_id, teacher_user_id, scheduled_start);
+
+    CREATE TABLE IF NOT EXISTS vc_participants (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      school_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      student_id TEXT DEFAULT '',
+      display_name TEXT NOT NULL DEFAULT '',
+      role_in_room TEXT NOT NULL DEFAULT 'student',
+      admission_status TEXT NOT NULL DEFAULT 'admitted',
+      is_online INTEGER NOT NULL DEFAULT 0,
+      is_muted_by_host INTEGER NOT NULL DEFAULT 0,
+      is_cam_blocked_by_host INTEGER NOT NULL DEFAULT 0,
+      can_draw INTEGER NOT NULL DEFAULT 0,
+      can_share_screen INTEGER NOT NULL DEFAULT 0,
+      hand_raised INTEGER NOT NULL DEFAULT 0,
+      hand_raised_at TEXT,
+      current_breakout_id TEXT DEFAULT '',
+      first_joined_at TEXT,
+      last_joined_at TEXT,
+      last_left_at TEXT,
+      total_duration_seconds INTEGER NOT NULL DEFAULT 0,
+      reconnect_count INTEGER NOT NULL DEFAULT 0,
+      late_join INTEGER NOT NULL DEFAULT 0,
+      attendance_status TEXT NOT NULL DEFAULT 'absent',
+      engagement_events_count INTEGER NOT NULL DEFAULT 0,
+      connection_quality TEXT NOT NULL DEFAULT 'unknown',
+      guardian_consent_at TEXT,
+      guardian_consent_by TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      updated_at TEXT NOT NULL,
+      UNIQUE (session_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_vc_participants_session ON vc_participants (session_id, admission_status);
+
+    CREATE TABLE IF NOT EXISTS vc_chat_messages (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      school_id TEXT NOT NULL,
+      breakout_id TEXT DEFAULT '',
+      sender_user_id TEXT NOT NULL,
+      sender_name TEXT NOT NULL,
+      sender_role TEXT NOT NULL DEFAULT 'student',
+      recipient_user_id TEXT DEFAULT '',
+      message_type TEXT NOT NULL DEFAULT 'text',
+      content TEXT NOT NULL,
+      attachment_file_id TEXT DEFAULT '',
+      attachment_name TEXT DEFAULT '',
+      reactions_json TEXT NOT NULL DEFAULT '{}',
+      is_question INTEGER NOT NULL DEFAULT 0,
+      is_answered INTEGER NOT NULL DEFAULT 0,
+      is_deleted INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_vc_chat_session ON vc_chat_messages (session_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS vc_whiteboard_pages (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      school_id TEXT NOT NULL,
+      page_index INTEGER NOT NULL DEFAULT 0,
+      title TEXT NOT NULL DEFAULT 'Page 1',
+      background_type TEXT NOT NULL DEFAULT 'blank',
+      background_image_url TEXT DEFAULT '',
+      objects_json TEXT NOT NULL DEFAULT '[]',
+      version INTEGER NOT NULL DEFAULT 1,
+      updated_by TEXT DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_vc_wb_pages_session ON vc_whiteboard_pages (session_id, page_index);
+
+    CREATE TABLE IF NOT EXISTS vc_whiteboard_snapshots (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      session_id TEXT DEFAULT '',
+      teacher_user_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      subject_name TEXT DEFAULT '',
+      class_level_name TEXT DEFAULT '',
+      pages_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vc_polls (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      school_id TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      question TEXT NOT NULL,
+      poll_type TEXT NOT NULL DEFAULT 'mcq',
+      options_json TEXT NOT NULL DEFAULT '[]',
+      correct_option TEXT DEFAULT '',
+      duration_seconds INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'open',
+      closes_at TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_vc_polls_session ON vc_polls (session_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS vc_poll_responses (
+      id TEXT PRIMARY KEY,
+      poll_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      school_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      user_name TEXT NOT NULL DEFAULT '',
+      answer_text TEXT NOT NULL DEFAULT '',
+      is_correct INTEGER,
+      score DOUBLE PRECISION,
+      teacher_feedback TEXT DEFAULT '',
+      submitted_at TEXT NOT NULL,
+      UNIQUE (poll_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS vc_breakout_rooms (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      school_id TEXT NOT NULL,
+      room_label TEXT NOT NULL,
+      livekit_room_name TEXT NOT NULL,
+      assigned_user_ids_json TEXT NOT NULL DEFAULT '[]',
+      duration_minutes INTEGER NOT NULL DEFAULT 15,
+      ends_at TEXT,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vc_materials (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      school_id TEXT NOT NULL,
+      uploaded_by TEXT NOT NULL,
+      uploaded_by_name TEXT NOT NULL DEFAULT '',
+      material_type TEXT NOT NULL DEFAULT 'notes',
+      title TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      file_id TEXT DEFAULT '',
+      file_name TEXT DEFAULT '',
+      mime_type TEXT DEFAULT '',
+      external_url TEXT DEFAULT '',
+      due_date TEXT,
+      max_marks DOUBLE PRECISION,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_vc_materials_session ON vc_materials (session_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS vc_assignment_submissions (
+      id TEXT PRIMARY KEY,
+      material_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      school_id TEXT NOT NULL,
+      student_user_id TEXT NOT NULL,
+      student_id TEXT DEFAULT '',
+      student_name TEXT NOT NULL DEFAULT '',
+      submission_text TEXT DEFAULT '',
+      file_id TEXT DEFAULT '',
+      file_name TEXT DEFAULT '',
+      score DOUBLE PRECISION,
+      feedback TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'submitted',
+      submitted_at TEXT NOT NULL,
+      graded_at TEXT,
+      graded_by TEXT DEFAULT '',
+      UNIQUE (material_id, student_user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS vc_recordings (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      school_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      started_by TEXT NOT NULL,
+      livekit_egress_id TEXT DEFAULT '',
+      storage_provider TEXT DEFAULT 'supabase',
+      storage_bucket TEXT DEFAULT 'generated-pdfs',
+      object_key TEXT DEFAULT '',
+      file_id TEXT DEFAULT '',
+      mime_type TEXT DEFAULT 'video/mp4',
+      duration_seconds INTEGER NOT NULL DEFAULT 0,
+      file_size INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'recording',
+      consent_confirmed INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT DEFAULT '',
+      expires_at TEXT,
+      started_at TEXT NOT NULL,
+      ended_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_vc_recordings_session ON vc_recordings (session_id, started_at);
+
+    CREATE TABLE IF NOT EXISTS vc_audit_logs (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      session_id TEXT DEFAULT '',
+      actor_user_id TEXT DEFAULT '',
+      actor_name TEXT DEFAULT '',
+      action TEXT NOT NULL,
+      target_user_id TEXT DEFAULT '',
+      details_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_vc_audit_school ON vc_audit_logs (school_id, created_at);
+  `);
 
   // Stamp schema version so subsequent serverless cold starts complete in 1 single query
   const now = new Date().toISOString();

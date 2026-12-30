@@ -1,0 +1,937 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  BarChart3,
+  Calendar,
+  CheckCircle2,
+  Download,
+  FileText,
+  FolderOpen,
+  HardDrive,
+  Play,
+  Plus,
+  RefreshCw,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  Users,
+  Video,
+  Wifi,
+  X,
+} from 'lucide-react';
+import { apiClient, getApiAuthToken, getApiBaseUrl } from '../../services/api/apiClient.ts';
+import { useAuth } from '../../context/AuthContext.tsx';
+import { PreJoinDeviceCheck, type PreJoinSettings } from './PreJoinDeviceCheck.tsx';
+import { LiveClassroomRoom } from './LiveClassroomRoom.tsx';
+import { LocalDeviceRecorder } from './LocalDeviceRecorder.tsx';
+import {
+  VC_LABELS,
+  getLevelTheme,
+  type VcBandwidthMode,
+  type VcEducationLevel,
+  type VcLanguage,
+  type VcSession,
+} from './vcTypes.ts';
+
+interface VirtualClassroomHubProps {
+  mode?: 'auto' | 'teacher' | 'student' | 'parent' | 'admin';
+}
+
+export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode = 'auto' }) => {
+  const { currentUser } = useAuth();
+  const [lang, setLang] = useState<VcLanguage>('en');
+  const t = VC_LABELS[lang];
+
+  const [ctx, setCtx] = useState<any>(null);
+  const [sessions, setSessions] = useState<VcSession[]>([]);
+  const [parentData, setParentData] = useState<{ children: any[]; sessions: VcSession[]; attendance: any[]; assignments: any[] } | null>(null);
+  const [analytics, setAnalytics] = useState<any>(null);
+  const [savedBoards, setSavedBoards] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [tab, setTab] = useState<'live' | 'upcoming' | 'past' | 'boards' | 'policy' | 'analytics'>('live');
+  const [showSchedule, setShowSchedule] = useState(false);
+  const [editingSession, setEditingSession] = useState<VcSession | null>(null);
+
+  // Pre-join & Active live classroom
+  const [preJoinSession, setPreJoinSession] = useState<VcSession | null>(null);
+  const [activeRoom, setActiveRoom] = useState<{ sessionId: string; preJoin: PreJoinSettings } | null>(null);
+
+  // Attendance & Local Recorder drawers
+  const [attendanceModal, setAttendanceModal] = useState<{ session: VcSession; rows: any[] } | null>(null);
+  const [recordingSession, setRecordingSession] = useState<VcSession | null>(null);
+
+  // Schedule / instant form state
+  const [formTitle, setFormTitle] = useState('');
+  const [formLevel, setFormLevel] = useState<VcEducationLevel>('secondary');
+  const [formClassId, setFormClassId] = useState('');
+  const [formSectionId, setFormSectionId] = useState('');
+  const [formSubjectId, setFormSubjectId] = useState('');
+  const [formStart, setFormStart] = useState(() => {
+    const d = new Date(Date.now() + 15 * 60_000);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  });
+  const [formDuration, setFormDuration] = useState(45);
+  const [formRecurrence, setFormRecurrence] = useState<'none' | 'weekly'>('none');
+  const [formWeeks, setFormWeeks] = useState(4);
+  const [formObjectives, setFormObjectives] = useState('');
+  const [formBandwidth, setFormBandwidth] = useState<VcBandwidthMode>('low');
+  const [formWaiting, setFormWaiting] = useState(true);
+  const [formChat, setFormChat] = useState(true);
+  const [formStudentMic, setFormStudentMic] = useState(false);
+  const [formStudentCam, setFormStudentCam] = useState(true);
+  const [formRecording, setFormRecording] = useState(false);
+  const [formMaxPart, setFormMaxPart] = useState(60);
+  const [formMinAtt, setFormMinAtt] = useState(15);
+  const [formLangMode, setFormLangMode] = useState<'en' | 'fr' | 'bilingual'>('bilingual');
+  const [formNotifyEmail, setFormNotifyEmail] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  // School Admin Policy state
+  const [schoolPolicy, setSchoolPolicy] = useState<any>(null);
+
+  const effectiveRole = useMemo(() => {
+    if (mode !== 'auto') return mode;
+    const r = String(currentUser?.role || '').toLowerCase();
+    if (r === 'parent' || r === 'guardian') return 'parent';
+    if (r === 'student') return 'student';
+    if (['super_admin', 'platform_super_admin', 'admin', 'school_admin', 'principal', 'vice_principal', 'proprietor'].includes(r)) {
+      return 'admin';
+    }
+    return 'teacher';
+  }, [mode, currentUser?.role]);
+
+  const isTeacherOrAdmin = effectiveRole === 'teacher' || effectiveRole === 'admin';
+  const isAdmin = effectiveRole === 'admin' || Boolean(ctx?.isAdmin);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const contextRes = await apiClient.get('/vc/context');
+      setCtx(contextRes);
+      if (contextRes?.settings) setSchoolPolicy(contextRes.settings);
+
+      if (effectiveRole === 'parent') {
+        const pRes = await apiClient.get('/vc/parent/overview');
+        setParentData(pRes);
+        setSessions(pRes.sessions || []);
+      } else {
+        const sessRes = await apiClient.get('/vc/sessions');
+        setSessions(sessRes.sessions || []);
+      }
+
+      if (isTeacherOrAdmin) {
+        apiClient.get('/vc/whiteboard/snapshots').then((r) => setSavedBoards(r.snapshots || [])).catch(() => {});
+      }
+      if (contextRes?.isAdmin || effectiveRole === 'admin') {
+        apiClient.get('/vc/school/analytics').then((r) => setAnalytics(r)).catch(() => {});
+      }
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'Unable to load Virtual Classroom.' });
+    } finally {
+      setLoading(false);
+    }
+  }, [effectiveRole, isTeacherOrAdmin]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const liveSessions = useMemo(() => sessions.filter((s) => s.status === 'live' || s.status === 'paused'), [sessions]);
+  const upcomingSessions = useMemo(() => sessions.filter((s) => s.status === 'scheduled'), [sessions]);
+  const pastSessions = useMemo(() => sessions.filter((s) => s.status === 'ended' || s.status === 'canceled'), [sessions]);
+
+  const filteredClasses = useMemo(
+    () => (ctx?.classLevels || []).filter((c: any) => !c.education_level_code || c.education_level_code === formLevel),
+    [ctx?.classLevels, formLevel]
+  );
+  const filteredSections = useMemo(
+    () => (ctx?.sections || []).filter((s: any) => !formClassId || s.class_level_id === formClassId),
+    [ctx?.sections, formClassId]
+  );
+  const filteredSubjects = useMemo(
+    () => (ctx?.subjects || []).filter((s: any) => !s.education_level_code || s.education_level_code === formLevel),
+    [ctx?.subjects, formLevel]
+  );
+
+  const handleInstantStart = async () => {
+    setSubmitting(true);
+    setBanner(null);
+    try {
+      const now = new Date();
+      const end = new Date(now.getTime() + 45 * 60_000);
+      const res = await apiClient.post('/vc/sessions', {
+        title: formTitle.trim() || `Live Lesson (${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`,
+        educationLevelCode: formLevel,
+        classLevelId: formClassId || undefined,
+        classSectionId: formSectionId || undefined,
+        subjectId: formSubjectId || undefined,
+        scheduledStart: now.toISOString(),
+        scheduledEnd: end.toISOString(),
+        startImmediately: true,
+        bandwidthMode: schoolPolicy?.defaultBandwidthMode || 'low',
+        waitingRoomEnabled: Boolean(schoolPolicy?.defaultWaitingRoom ?? true),
+        chatEnabled: true,
+        studentMicAllowed: false,
+        studentCamAllowed: true,
+        languageMode: lang === 'fr' ? 'fr' : 'bilingual',
+      });
+      const created = res.sessions?.[0] || res.session;
+      if (created) {
+        setPreJoinSession(created);
+        loadAll();
+      }
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'Unable to start instant class.' });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSaveSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formTitle.trim()) {
+      setBanner({ type: 'err', text: 'Please enter a lesson title.' });
+      return;
+    }
+    setSubmitting(true);
+    setBanner(null);
+    try {
+      const startDate = new Date(formStart);
+      const endDate = new Date(startDate.getTime() + formDuration * 60_000);
+      const payload = {
+        title: formTitle.trim(),
+        educationLevelCode: formLevel,
+        classLevelId: formClassId || undefined,
+        classSectionId: formSectionId || undefined,
+        subjectId: formSubjectId || undefined,
+        scheduledStart: startDate.toISOString(),
+        scheduledEnd: endDate.toISOString(),
+        recurrenceRule: formRecurrence === 'weekly' ? 'weekly' : '',
+        recurrenceWeeks: formRecurrence === 'weekly' ? formWeeks : 1,
+        objectives: formObjectives.trim(),
+        bandwidthMode: formBandwidth,
+        waitingRoomEnabled: formWaiting,
+        chatEnabled: formChat,
+        studentMicAllowed: formStudentMic,
+        studentCamAllowed: formStudentCam,
+        recordingEnabled: formRecording,
+        maxParticipants: formMaxPart,
+        minAttendanceMinutes: formMinAtt,
+        languageMode: formLangMode,
+        sendEmailReminder: formNotifyEmail,
+      };
+      if (editingSession) {
+        await apiClient.patch(`/vc/sessions/${editingSession.id}`, payload);
+        setBanner({ type: 'ok', text: 'Class rescheduled and updated.' });
+      } else {
+        await apiClient.post('/vc/sessions', payload);
+        setBanner({ type: 'ok', text: formRecurrence === 'weekly' ? `Scheduled ${formWeeks} weekly sessions.` : 'Class scheduled successfully.' });
+      }
+      setShowSchedule(false);
+      setEditingSession(null);
+      setFormTitle('');
+      setFormObjectives('');
+      loadAll();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'Unable to save class.' });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleLifecycle = async (session: VcSession, action: 'start' | 'pause' | 'resume' | 'end' | 'cancel') => {
+    try {
+      await apiClient.post(`/vc/sessions/${session.id}/${action}`, {});
+      if (action === 'start' || action === 'resume') {
+        setPreJoinSession({ ...session, status: 'live' });
+      } else {
+        setBanner({ type: 'ok', text: `Lesson ${action}ed.` });
+      }
+      loadAll();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || `Action "${action}" failed.` });
+    }
+  };
+
+  const handleOpenAttendance = async (session: VcSession) => {
+    try {
+      const res = await apiClient.get(`/vc/sessions/${session.id}/attendance`);
+      setAttendanceModal({ session, rows: res.attendance || [] });
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'Unable to load attendance.' });
+    }
+  };
+
+  const handleCorrectAttendance = async (sessionId: string, userId: string, status: string) => {
+    try {
+      await apiClient.patch(`/vc/sessions/${sessionId}/attendance/correct`, { userId, attendanceStatus: status });
+      setAttendanceModal((cur) =>
+        cur ? { ...cur, rows: cur.rows.map((r) => (r.user_id === userId ? { ...r, attendance_status: status } : r)) } : cur
+      );
+      setBanner({ type: 'ok', text: 'Attendance updated.' });
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'Update failed.' });
+    }
+  };
+
+  const handleDownloadCsv = async (sessionId: string) => {
+    try {
+      const token = getApiAuthToken();
+      const resp = await fetch(`${getApiBaseUrl()}/vc/sessions/${sessionId}/attendance/export.csv`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!resp.ok) throw new Error('Unable to export CSV.');
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `vc_attendance_${sessionId.slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'CSV export failed.' });
+    }
+  };
+
+  const handleParentConsent = async (sessionId: string, studentId: string) => {
+    try {
+      await apiClient.post('/vc/parent/consent', { sessionId, studentId });
+      setBanner({ type: 'ok', text: 'Guardian recording consent confirmed.' });
+      loadAll();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'Could not save consent.' });
+    }
+  };
+
+  const handleSaveSchoolPolicy = async () => {
+    if (!schoolPolicy) return;
+    try {
+      const res = await apiClient.put('/vc/school/settings', schoolPolicy);
+      setSchoolPolicy(res.settings);
+      setBanner({ type: 'ok', text: 'School Virtual Classroom policy saved.' });
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'Failed to save policy.' });
+    }
+  };
+
+  const openEditSchedule = (s: VcSession) => {
+    setEditingSession(s);
+    setFormTitle(s.title);
+    setFormLevel((s.educationLevelCode as VcEducationLevel) || 'secondary');
+    setFormClassId(s.classLevelId || '');
+    setFormSectionId(s.classSectionId || '');
+    setFormSubjectId(s.subjectId || '');
+    setFormObjectives(s.objectives || '');
+    setFormBandwidth(s.bandwidthMode || 'low');
+    setFormWaiting(s.waitingRoomEnabled);
+    setFormChat(s.chatEnabled);
+    setFormStudentMic(s.studentMicAllowed);
+    setFormStudentCam(s.studentCamAllowed);
+    setFormRecording(s.recordingEnabled);
+    setFormMaxPart(s.maxParticipants || 60);
+    setFormMinAtt(s.minAttendanceMinutes || 15);
+    setFormLangMode(s.languageMode || 'bilingual');
+    setShowSchedule(true);
+  };
+
+  if (activeRoom) {
+    return (
+      <LiveClassroomRoom
+        sessionId={activeRoom.sessionId}
+        initialLang={lang}
+        preJoin={activeRoom.preJoin}
+        currentUserId={currentUser?.id || ''}
+        currentUserName={currentUser?.displayName || currentUser?.email || 'User'}
+        onExit={() => {
+          setActiveRoom(null);
+          loadAll();
+        }}
+      />
+    );
+  }
+
+  const renderSessionCard = (s: VcSession) => {
+    const theme = getLevelTheme(s.educationLevelCode);
+    const isLive = s.status === 'live';
+    const isPaused = s.status === 'paused';
+    return (
+      <div key={s.id} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm hover:shadow-md transition-shadow flex flex-col gap-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${theme.badge}`}>
+                {lang === 'fr' ? theme.labelFr : theme.labelEn}
+              </span>
+              <span
+                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                  isLive
+                    ? 'bg-rose-600 text-white'
+                    : isPaused
+                    ? 'bg-amber-500 text-white'
+                    : s.status === 'scheduled'
+                    ? 'bg-blue-100 text-blue-800'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {t[s.status] || s.status}
+              </span>
+              {s.bandwidthMode === 'audio_only' && (
+                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  Eco-Data
+                </span>
+              )}
+            </div>
+            <h3 className="text-base font-bold text-slate-900 truncate">{s.title}</h3>
+            <p className="text-xs text-slate-600">
+              {s.subjectName ? `${s.subjectName} · ` : ''}
+              {s.classLevelName || 'All Classes'} {s.classSectionName || ''} · {s.teacherName}
+            </p>
+          </div>
+          <span className="text-[11px] font-mono bg-slate-100 border border-slate-200 px-2 py-1 rounded-lg text-slate-700 shrink-0">
+            {s.joinCode}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+          <span className="inline-flex items-center gap-1">
+            <Calendar className="w-3.5 h-3.5" />
+            {new Date(s.scheduledStart).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Users className="w-3.5 h-3.5" />
+            {s.onlineCount || 0} online / {s.totalParticipants || 0}
+          </span>
+        </div>
+
+        {s.objectives && <p className="text-xs text-slate-600 bg-slate-50 border border-slate-100 rounded-lg p-2">{s.objectives}</p>}
+
+        <div className="flex flex-wrap items-center gap-2 pt-1 mt-auto">
+          {(isLive || isPaused) && (
+            <button
+              type="button"
+              onClick={() => setPreJoinSession(s)}
+              className={`inline-flex items-center gap-1.5 rounded-xl text-white font-bold shadow cursor-pointer ${theme.btnSize} ${theme.accent}`}
+            >
+              <Play className="w-4 h-4" />
+              <span>{t.joinClass}</span>
+            </button>
+          )}
+          {s.status === 'scheduled' && isTeacherOrAdmin && (
+            <button
+              type="button"
+              onClick={() => handleLifecycle(s, 'start')}
+              className={`inline-flex items-center gap-1.5 rounded-xl text-white font-bold shadow cursor-pointer ${theme.btnSize} ${theme.accent}`}
+            >
+              <Video className="w-4 h-4" />
+              <span>Start Class</span>
+            </button>
+          )}
+          {s.status === 'scheduled' && !isTeacherOrAdmin && (
+            <span className="text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-3 py-2 rounded-xl">
+              Waiting for teacher to start
+            </span>
+          )}
+          {isTeacherOrAdmin && s.status === 'scheduled' && (
+            <button
+              type="button"
+              onClick={() => openEditSchedule(s)}
+              className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              Reschedule
+            </button>
+          )}
+          {isTeacherOrAdmin && (s.status === 'ended' || isLive || isPaused) && (
+            <button
+              type="button"
+              onClick={() => handleOpenAttendance(s)}
+              className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              Attendance
+            </button>
+          )}
+          {isTeacherOrAdmin && s.status !== 'canceled' && (
+            <button
+              type="button"
+              onClick={() => setRecordingSession(s)}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+              title="Record video/audio to your device and send to absent students"
+            >
+              <HardDrive className="w-3.5 h-3.5" /> Record & Share
+            </button>
+          )}
+          {isTeacherOrAdmin && s.status === 'scheduled' && (
+            <button
+              type="button"
+              onClick={() => handleLifecycle(s, 'cancel')}
+              className="px-3 py-2 rounded-xl border border-rose-200 text-xs font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+          )}
+          {effectiveRole === 'parent' && parentData?.children?.map((child) => (
+            <button
+              key={child.id}
+              type="button"
+              onClick={() => handleParentConsent(s.id, child.id)}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-blue-200 bg-blue-50 text-blue-900 text-xs font-semibold cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" /> Confirm Consent ({child.first_name})
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Video className="w-6 h-6 text-blue-700" />
+            <h1 className="text-xl font-extrabold text-slate-900">{t.virtualClassroom}</h1>
+            <span
+              className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
+                ctx?.platform?.livekitConfigured
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`}
+            >
+              <Wifi className="w-3 h-3" />
+              {ctx?.platform?.livekitConfigured ? 'LiveKit SFU Ready' : 'Direct WebRTC Mode'}
+            </span>
+          </div>
+          <p className="text-sm text-slate-600">
+            {effectiveRole === 'parent'
+              ? 'View your children’s live & scheduled online classes, attendance, homework deadlines, and guardian consent.'
+              : 'Live video lessons, collaborative whiteboard, polls, breakout rooms, materials, and attendance built directly into your portal.'}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setLang((l) => (l === 'en' ? 'fr' : 'en'))}
+            className="min-h-[42px] px-3 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            {lang === 'en' ? 'FR' : 'EN'}
+          </button>
+          <button
+            type="button"
+            onClick={loadAll}
+            className="min-h-[42px] px-3 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            title="Refresh"
+          >
+            <RefreshCw className="w-4 h-4" />
+          </button>
+          {isTeacherOrAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingSession(null);
+                  setShowSchedule(true);
+                }}
+                className="min-h-[44px] inline-flex items-center gap-1.5 px-4 rounded-xl border border-slate-300 bg-white text-slate-800 text-sm font-bold hover:bg-slate-50 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{t.scheduleClass}</span>
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleInstantStart}
+                className="min-h-[44px] inline-flex items-center gap-1.5 px-5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold shadow cursor-pointer disabled:opacity-50"
+              >
+                <Video className="w-4 h-4" />
+                <span>{t.startInstant}</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {banner && (
+        <div
+          className={`rounded-xl px-4 py-3 text-sm font-medium border flex items-center justify-between ${
+            banner.type === 'ok' ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          <span>{banner.text}</span>
+          <button type="button" onClick={() => setBanner(null)} className="font-bold cursor-pointer">✕</button>
+        </div>
+      )}
+
+      {/* Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
+        {([
+          ['live', `Live Now (${liveSessions.length})`],
+          ['upcoming', `Scheduled (${upcomingSessions.length})`],
+          ['past', `Past (${pastSessions.length})`],
+          ...(isTeacherOrAdmin ? ([['boards', 'Saved Whiteboards']] as const) : []),
+          ...(isAdmin ? ([['analytics', 'Analytics'], ['policy', 'School Policy']] as const) : []),
+        ] as Array<[typeof tab, string]>).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={`min-h-[40px] px-4 rounded-xl text-xs font-bold cursor-pointer ${
+              tab === id ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {loading ? (
+        <div className="py-12 text-center text-sm text-slate-500">Loading virtual classrooms...</div>
+      ) : tab === 'boards' ? (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {savedBoards.length === 0 ? (
+            <p className="text-sm text-slate-500 col-span-full py-8 text-center">No saved whiteboard snapshots yet.</p>
+          ) : (
+            savedBoards.map((b) => (
+              <div key={b.id} className="bg-white rounded-xl border border-slate-200 p-4 space-y-1">
+                <div className="flex items-center gap-2 font-bold text-slate-900">
+                  <FolderOpen className="w-4 h-4 text-blue-700" /> {b.title}
+                </div>
+                <div className="text-xs text-slate-500">Saved {String(b.created_at || '').slice(0, 16).replace('T', ' ')}</div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : tab === 'analytics' && isAdmin ? (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            ['Total Sessions', analytics?.totals?.totalSessions ?? 0],
+            ['Live Now', analytics?.totals?.liveSessions ?? 0],
+            ['Total Participant Joins', analytics?.attendance?.totalJoins ?? 0],
+            ['Avg Duration (min)', analytics?.attendance?.avgDurationMinutes ?? 0],
+          ].map(([label, value]) => (
+            <div key={String(label)} className="bg-white rounded-xl border border-slate-200 p-4">
+              <div className="text-xs font-semibold text-slate-500">{label}</div>
+              <div className="text-2xl font-extrabold text-slate-900 mt-1">{value}</div>
+            </div>
+          ))}
+        </div>
+      ) : tab === 'policy' && isAdmin && schoolPolicy ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4 max-w-2xl">
+          <div className="flex items-center gap-2 font-bold text-slate-900">
+            <Settings className="w-5 h-5 text-blue-700" /> School Virtual Classroom Policy
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+            {[
+              ['isEnabled', 'Enable Virtual Classroom for School'],
+              ['nurseryEnabled', 'Enable Nursery Level'],
+              ['primaryEnabled', 'Enable Primary Level'],
+              ['secondaryEnabled', 'Enable Secondary Level'],
+              ['recordingEnabled', 'Allow Cloud Recording'],
+              ['requireGuardianConsent', 'Require Guardian Consent'],
+              ['defaultWaitingRoom', 'Waiting Room ON by Default'],
+              ['allowStudentCameras', 'Allow Student Cameras'],
+            ].map(([key, label]) => (
+              <label key={key} className="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(schoolPolicy[key])}
+                  onChange={(e) => setSchoolPolicy((p: any) => ({ ...p, [key]: e.target.checked }))}
+                />
+                <span className="text-xs font-semibold text-slate-800">{label}</span>
+              </label>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+            <label className="font-semibold text-slate-700">
+              Default Bandwidth
+              <select
+                value={schoolPolicy.defaultBandwidthMode || 'low'}
+                onChange={(e) => setSchoolPolicy((p: any) => ({ ...p, defaultBandwidthMode: e.target.value }))}
+                className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2 bg-white"
+              >
+                <option value="audio_only">Audio Only</option>
+                <option value="low">Low Bandwidth</option>
+                <option value="standard">Standard</option>
+              </select>
+            </label>
+            <label className="font-semibold text-slate-700">
+              Min Attendance (min)
+              <input
+                type="number"
+                value={schoolPolicy.minAttendanceMinutes || 15}
+                onChange={(e) => setSchoolPolicy((p: any) => ({ ...p, minAttendanceMinutes: Number(e.target.value) }))}
+                className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2"
+              />
+            </label>
+            <label className="font-semibold text-slate-700">
+              Max Participants
+              <input
+                type="number"
+                value={schoolPolicy.maxParticipants || 60}
+                onChange={(e) => setSchoolPolicy((p: any) => ({ ...p, maxParticipants: Number(e.target.value) }))}
+                className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2"
+              />
+            </label>
+          </div>
+          <button
+            type="button"
+            onClick={handleSaveSchoolPolicy}
+            className="min-h-[42px] px-5 rounded-xl bg-blue-700 text-white text-sm font-bold cursor-pointer"
+          >
+            Save School Policy
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {(tab === 'live' ? liveSessions : tab === 'upcoming' ? upcomingSessions : pastSessions).map(renderSessionCard)}
+          </div>
+          {(tab === 'live' ? liveSessions : tab === 'upcoming' ? upcomingSessions : pastSessions).length === 0 && (
+            <div className="bg-white rounded-2xl border border-dashed border-slate-300 py-12 text-center space-y-2">
+              <Video className="w-10 h-10 text-slate-300 mx-auto" />
+              <p className="text-sm font-semibold text-slate-600">{t.noClassesYet}</p>
+            </div>
+          )}
+
+          {effectiveRole === 'parent' && parentData && (parentData.assignments.length > 0 || parentData.attendance.length > 0) && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <FileText className="w-4 h-4 text-blue-700" /> Online Homework Deadlines
+                </h3>
+                {parentData.assignments.length === 0 ? (
+                  <p className="text-xs text-slate-500">No upcoming assignments.</p>
+                ) : (
+                  parentData.assignments.map((a) => (
+                    <div key={a.id} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-800">{a.title}</span>
+                      <span className="text-amber-700 font-bold">{a.due_date ? String(a.due_date).slice(0, 10) : 'Open'}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700" /> Children’s Attendance Summary
+                </h3>
+                {parentData.attendance.length === 0 ? (
+                  <p className="text-xs text-slate-500">No online attendance recorded yet.</p>
+                ) : (
+                  parentData.attendance.map((att) => (
+                    <div key={att.id} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-800">{att.display_name}</span>
+                      <span className="uppercase font-bold text-emerald-700">{att.attendance_status} ({Math.round((att.total_duration_seconds || 0) / 60)}m)</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Schedule / Reschedule Modal */}
+      {showSchedule && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4 overflow-y-auto">
+          <form onSubmit={handleSaveSchedule} className="bg-white rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-slate-900">{editingSession ? 'Reschedule Lesson' : t.scheduleClass}</h2>
+              <button type="button" onClick={() => setShowSchedule(false)} className="p-1.5 rounded hover:bg-slate-100 cursor-pointer"><X className="w-5 h-5" /></button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <label className="sm:col-span-2 font-semibold text-slate-700">
+                Lesson Title
+                <input required type="text" value={formTitle} onChange={(e) => setFormTitle(e.target.value)} placeholder="e.g. Algebra – Linear Equations" className="w-full mt-1 border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+              </label>
+              <label className="font-semibold text-slate-700">
+                Education Level
+                <select value={formLevel} onChange={(e) => setFormLevel(e.target.value as VcEducationLevel)} className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2 bg-white">
+                  <option value="nursery">Nursery / Maternelle</option>
+                  <option value="primary">Primary / Primaire</option>
+                  <option value="secondary">Secondary / Secondaire</option>
+                </select>
+              </label>
+              <label className="font-semibold text-slate-700">
+                Class
+                <select value={formClassId} onChange={(e) => setFormClassId(e.target.value)} className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2 bg-white">
+                  <option value="">All Classes</option>
+                  {filteredClasses.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </label>
+              <label className="font-semibold text-slate-700">
+                Section / Stream
+                <select value={formSectionId} onChange={(e) => setFormSectionId(e.target.value)} className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2 bg-white">
+                  <option value="">All Sections</option>
+                  {filteredSections.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+              </label>
+              <label className="font-semibold text-slate-700">
+                Subject
+                <select value={formSubjectId} onChange={(e) => setFormSubjectId(e.target.value)} className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2 bg-white">
+                  <option value="">General</option>
+                  {filteredSubjects.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+              </label>
+              <label className="font-semibold text-slate-700">
+                Start Date & Time
+                <input required type="datetime-local" value={formStart} onChange={(e) => setFormStart(e.target.value)} className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2" />
+              </label>
+              <label className="font-semibold text-slate-700">
+                Duration (minutes)
+                <input type="number" min={10} max={240} value={formDuration} onChange={(e) => setFormDuration(Number(e.target.value))} className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2" />
+              </label>
+              {!editingSession && (
+                <>
+                  <label className="font-semibold text-slate-700">
+                    Repeat
+                    <select value={formRecurrence} onChange={(e) => setFormRecurrence(e.target.value as any)} className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2 bg-white">
+                      <option value="none">One-time</option>
+                      <option value="weekly">Weekly Recurring</option>
+                    </select>
+                  </label>
+                  {formRecurrence === 'weekly' && (
+                    <label className="font-semibold text-slate-700">
+                      Number of Weeks
+                      <input type="number" min={2} max={16} value={formWeeks} onChange={(e) => setFormWeeks(Number(e.target.value))} className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2" />
+                    </label>
+                  )}
+                </>
+              )}
+              <label className="font-semibold text-slate-700">
+                Bandwidth Preset
+                <select value={formBandwidth} onChange={(e) => setFormBandwidth(e.target.value as VcBandwidthMode)} className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2 bg-white">
+                  <option value="audio_only">Audio Only (Low Data)</option>
+                  <option value="low">Low Bandwidth</option>
+                  <option value="standard">Standard Video</option>
+                </select>
+              </label>
+              <label className="font-semibold text-slate-700">
+                Language Mode
+                <select value={formLangMode} onChange={(e) => setFormLangMode(e.target.value as any)} className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2 bg-white">
+                  <option value="bilingual">Bilingual EN/FR</option>
+                  <option value="en">English</option>
+                  <option value="fr">Français</option>
+                </select>
+              </label>
+              <label className="sm:col-span-2 font-semibold text-slate-700">
+                Lesson Objectives
+                <textarea rows={2} value={formObjectives} onChange={(e) => setFormObjectives(e.target.value)} className="w-full mt-1 border border-slate-300 rounded-lg px-3 py-2" />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap gap-3 text-xs">
+              {[
+                [formWaiting, setFormWaiting, 'Waiting Room'],
+                [formChat, setFormChat, 'Enable Chat'],
+                [formStudentMic, setFormStudentMic, 'Allow Student Mics'],
+                [formStudentCam, setFormStudentCam, 'Allow Student Cameras'],
+                [formRecording, setFormRecording, 'Enable Recording'],
+                [formNotifyEmail, setFormNotifyEmail, 'Send Email Reminder'],
+              ].map(([val, setter, label]: any) => (
+                <label key={label} className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={val} onChange={(e) => setter(e.target.checked)} />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowSchedule(false)} className="min-h-[42px] px-4 rounded-xl border border-slate-300 text-xs font-bold cursor-pointer">Cancel</button>
+              <button type="submit" disabled={submitting} className="min-h-[42px] px-6 rounded-xl bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50">
+                {editingSession ? 'Save Changes' : 'Schedule Class'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Attendance Modal */}
+      {attendanceModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-3xl w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">Attendance — {attendanceModal.session.title}</h2>
+                <p className="text-xs text-slate-500">Min threshold: {attendanceModal.session.minAttendanceMinutes} min</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadCsv(attendanceModal.session.id)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" /> CSV
+                </button>
+                <button type="button" onClick={() => setAttendanceModal(null)} className="p-1.5 rounded hover:bg-slate-100 cursor-pointer"><X className="w-5 h-5" /></button>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-700">
+                    <th className="p-2">Name</th>
+                    <th className="p-2">Role</th>
+                    <th className="p-2">Duration</th>
+                    <th className="p-2">Reconnects</th>
+                    <th className="p-2">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {attendanceModal.rows.map((r) => (
+                    <tr key={r.id} className="border-t border-slate-200">
+                      <td className="p-2 font-semibold">{r.display_name}</td>
+                      <td className="p-2 uppercase text-slate-500">{r.role_in_room}</td>
+                      <td className="p-2">{Math.round((Number(r.total_duration_seconds) || 0) / 60)} min</td>
+                      <td className="p-2">{r.reconnect_count || 0}</td>
+                      <td className="p-2">
+                        <select
+                          value={r.attendance_status}
+                          onChange={(e) => handleCorrectAttendance(attendanceModal.session.id, r.user_id, e.target.value)}
+                          className="border border-slate-300 rounded px-2 py-1 bg-white font-semibold"
+                        >
+                          <option value="present">Present</option>
+                          <option value="late">Late</option>
+                          <option value="partial">Partial</option>
+                          <option value="absent">Absent</option>
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pre-Join Device Check */}
+      {preJoinSession && (
+        <PreJoinDeviceCheck
+          session={preJoinSession}
+          lang={lang}
+          requireGuardianConsent={Boolean(ctx?.settings?.requireGuardianConsent && preJoinSession.recordingEnabled)}
+          onCancel={() => setPreJoinSession(null)}
+          onConfirmJoin={(settings) => {
+            const targetId = preJoinSession.id;
+            setPreJoinSession(null);
+            setActiveRoom({ sessionId: targetId, preJoin: settings });
+          }}
+        />
+      )}
+
+      {/* Teacher Local Video/Audio Recorder & Share with Absent Students */}
+      {recordingSession && (
+        <LocalDeviceRecorder
+          sessionId={recordingSession.id}
+          sessionTitle={recordingSession.title}
+          lang={lang}
+          onClose={() => setRecordingSession(null)}
+          onUploaded={() => loadAll()}
+        />
+      )}
+    </div>
+  );
+};

@@ -493,3 +493,70 @@ export function deduplicateStudentTeacherIds(studentIds: string[]): string[] {
   return Array.from(new Set(studentIds.map((id) => String(id || '').trim()).filter(Boolean)));
 }
 
+export interface MarksCompletenessResult {
+  totalCells: number;
+  filledCells: number;
+  missingCount: number;
+  completionPct: number;
+  isComplete: boolean;
+  missingByStudent: Array<{ studentId: string; studentName: string; missingColumns: string[] }>;
+}
+
+/**
+ * Verifies every active student has a recorded mark/indicator for EVERY offered subject/learning area
+ * before allowing submission to VP, Secretary, Principal, or Exam Officer.
+ */
+export function evaluateMultiSubjectMarksCompleteness(params: {
+  students: Array<{ id: string; fullName: string }>;
+  columns: Array<{ id: string; name: string }>;
+  isCellFilled: (studentId: string, columnId: string) => boolean;
+}): MarksCompletenessResult {
+  const { students, columns, isCellFilled } = params;
+  const totalCells = students.length * columns.length;
+  let filledCells = 0;
+  const missingByStudent: Array<{ studentId: string; studentName: string; missingColumns: string[] }> = [];
+
+  for (const stu of students) {
+    const missingColumns: string[] = [];
+    for (const col of columns) {
+      if (isCellFilled(stu.id, col.id)) {
+        filledCells++;
+      } else {
+        missingColumns.push(col.name);
+      }
+    }
+    if (missingColumns.length > 0) {
+      missingByStudent.push({
+        studentId: stu.id,
+        studentName: stu.fullName,
+        missingColumns,
+      });
+    }
+  }
+
+  const missingCount = Math.max(0, totalCells - filledCells);
+  const completionPct = totalCells > 0 ? Math.round((filledCells / totalCells) * 100) : 0;
+  return {
+    totalCells,
+    filledCells,
+    missingCount,
+    completionPct,
+    isComplete: totalCells > 0 && missingCount === 0,
+    missingByStudent,
+  };
+}
+
+export function computeSecondaryLetterAndGpa(scoreOutOf100: number): {
+  gradeLetter: string;
+  gpaPoint: number;
+  competencyRemark: string;
+} {
+  const s = Math.max(0, Math.min(100, Number.isFinite(scoreOutOf100) ? scoreOutOf100 : 0));
+  if (s >= 90) return { gradeLetter: 'A+', gpaPoint: 4.0, competencyRemark: 'Distinction / Acquis avec Excellence' };
+  if (s >= 80) return { gradeLetter: 'A', gpaPoint: 3.7, competencyRemark: 'Excellent / Très Bien' };
+  if (s >= 70) return { gradeLetter: 'B+', gpaPoint: 3.3, competencyRemark: 'Very Good / Bien' };
+  if (s >= 60) return { gradeLetter: 'B', gpaPoint: 3.0, competencyRemark: 'Good / Assez Bien' };
+  if (s >= 50) return { gradeLetter: 'C', gpaPoint: 2.3, competencyRemark: 'Pass / Passable' };
+  if (s >= 40) return { gradeLetter: 'D', gpaPoint: 1.5, competencyRemark: 'Weak / Insuffisant' };
+  return { gradeLetter: 'F', gpaPoint: 0.0, competencyRemark: 'Fail / Non Acquis' };
+}

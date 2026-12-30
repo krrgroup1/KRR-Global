@@ -1,0 +1,23 @@
+{
+  "buildId": "20261230111023-125f7e",
+  "builtAt": "2026-12-30T11:10:23.807Z",
+  "targets": {
+    "vercel": {
+      "ready": true,
+      "config": "vercel.json",
+      "apiBundle": "api/_server.mjs"
+    },
+    "netlify": {
+      "ready": true,
+      "config": "netlify.toml",
+      "publishDir": "dist"
+    },
+    "wordpress": {
+      "ready": true,
+      "pluginDir": "wordpress/krr-global-school-portal",
+      "zipCreated": true
+    }
+  },
+  "permissionsPolicyVerified": true,
+  "pwaReady": true
+}

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { ParentSelfServicePortal } from './ParentSelfServicePortal.tsx';
 import { OfficialReceiptModal, OfficialReportCardModal } from '../common/OfficialPrintModals.tsx';
+import { VirtualClassroomHub } from '../virtual-classroom/VirtualClassroomHub.tsx';
 
 // ============================================================================
 // 4.8 STAFF & TEACHER WORKSPACE PORTAL
@@ -26,7 +27,7 @@ export const StaffTeacherPortal: React.FC<{ mode: 'teacher' | 'staff'; onNavigat
   const { currentUser, hasPerm } = useAuth();
   const { currentSchool, currentConfig, formatSchoolMoney } = useTenant();
 
-  const [tab, setTab] = useState<'classes' | 'attendance' | 'marks' | 'lessons' | 'assignments' | 'leave' | 'directory'>(
+  const [tab, setTab] = useState<'classes' | 'virtual_classroom' | 'attendance' | 'marks' | 'lessons' | 'assignments' | 'leave' | 'directory'>(
     mode === 'teacher' ? 'classes' : 'leave'
   );
   const [academic, setAcademic] = useState<any>({ classSections: [], subjects: [] });
@@ -188,7 +189,7 @@ export const StaffTeacherPortal: React.FC<{ mode: 'teacher' | 'staff'; onNavigat
         </div>
         <div className="flex flex-wrap gap-2">
           {(mode === 'teacher'
-            ? (['classes', 'attendance', 'marks', 'lessons', 'assignments', 'leave', 'directory'] as const)
+            ? (['classes', 'virtual_classroom', 'attendance', 'marks', 'lessons', 'assignments', 'leave', 'directory'] as const)
             : (['leave', 'directory', 'classes'] as const)
           ).map((t) => (
             <button
@@ -199,7 +200,7 @@ export const StaffTeacherPortal: React.FC<{ mode: 'teacher' | 'staff'; onNavigat
                 tab === t ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
             >
-              {t === 'marks' ? 'Marks & Grades' : t === 'lessons' ? 'Lesson Plans' : t}
+              {t === 'marks' ? 'Marks & Grades' : t === 'lessons' ? 'Lesson Plans' : t === 'virtual_classroom' ? 'Virtual Classroom' : t}
             </button>
           ))}
         </div>
@@ -210,6 +211,10 @@ export const StaffTeacherPortal: React.FC<{ mode: 'teacher' | 'staff'; onNavigat
           <span>{statusMsg}</span>
           <button type="button" onClick={() => setStatusMsg(null)} className="font-bold">✕</button>
         </div>
+      )}
+
+      {tab === 'virtual_classroom' && (
+        <VirtualClassroomHub mode="teacher" />
       )}
 
       {tab === 'classes' && (
@@ -567,7 +572,7 @@ export const StudentParentPortal: React.FC<{ mode: 'student' | 'parent' }> = ({ 
   const { currentUser } = useAuth();
   const { currentSchool, currentConfig, governancePolicy, formatSchoolMoney } = useTenant();
 
-  const [tab, setTab] = useState<'overview' | 'results' | 'attendance' | 'finance' | 'assignments' | 'comms'>('overview');
+  const [tab, setTab] = useState<'overview' | 'virtual_classroom' | 'results' | 'attendance' | 'finance' | 'assignments' | 'comms'>('overview');
   const [students, setStudents] = useState<any[]>([]);
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [results, setResults] = useState<any[]>([]);
@@ -700,7 +705,7 @@ export const StudentParentPortal: React.FC<{ mode: 'student' | 'parent' }> = ({ 
               ))}
             </select>
           )}
-          {(['overview', 'results', 'attendance', 'finance', 'assignments', 'comms'] as const).map((t) => (
+          {(['overview', 'virtual_classroom', 'results', 'attendance', 'finance', 'assignments', 'comms'] as const).map((t) => (
             <button
               key={t}
               type="button"
@@ -709,7 +714,7 @@ export const StudentParentPortal: React.FC<{ mode: 'student' | 'parent' }> = ({ 
                 tab === t ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
             >
-              {t === 'comms' ? 'Messages' : t === 'finance' ? 'Fees & Receipts' : t}
+              {t === 'comms' ? 'Messages' : t === 'finance' ? 'Fees & Receipts' : t === 'virtual_classroom' ? 'Online Classes' : t}
             </button>
           ))}
         </div>
@@ -976,6 +981,10 @@ export const StudentParentPortal: React.FC<{ mode: 'student' | 'parent' }> = ({ 
             </div>
           </div>
         </div>
+      )}
+
+      {tab === 'virtual_classroom' && (
+        <VirtualClassroomHub mode="student" />
       )}
 
       {/* Official Multi-Page A4 Report Card Modal */}

@@ -15,8 +15,10 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Send,
   ShieldCheck,
   Sparkles,
+  Table2,
   Trash2,
   UserCheck,
   UserPlus,
@@ -27,6 +29,7 @@ export type TeacherCenterTab =
   | 'directory'
   | 'assign_students'
   | 'curriculum'
+  | 'marks_entry'
   | 'marks_review'
   | 'report_cards'
   | 'my_students';
@@ -164,6 +167,24 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
   const [myStudents, setMyStudents] = useState<any[]>([]);
   const [myCanViewMedical, setMyCanViewMedical] = useState(false);
 
+  // Multi-subject marks matrix state
+  const [sheetFilter, setSheetFilter] = useState({
+    level: 'secondary',
+    classLevelId: '',
+    academicYearId: '',
+    periodId: '',
+  });
+  const [sheetLoading, setSheetLoading] = useState(false);
+  const [sheetStudents, setSheetStudents] = useState<any[]>([]);
+  const [sheetColumns, setSheetColumns] = useState<any[]>([]);
+  const [sheetScales, setSheetScales] = useState<any[]>([]);
+  const [sheetDraft, setSheetDraft] = useState<Record<string, any>>({});
+  const [sheetDirtyKeys, setSheetDirtyKeys] = useState<Record<string, boolean>>({});
+  const [sheetSubmission, setSheetSubmission] = useState<any>(null);
+  const [sheetNotes, setSheetNotes] = useState('');
+  const [showMissingDetails, setShowMissingDetails] = useState(false);
+  const [generatingSubId, setGeneratingSubId] = useState<string | null>(null);
+
   const showNotice = useCallback((type: 'ok' | 'err', text: string) => {
     setNotice({ type, text });
   }, []);
@@ -209,6 +230,15 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
 
       if (!allocForm.academicYearId && ov?.academicYears?.length > 0) {
         setAllocForm((p) => ({ ...p, academicYearId: ov.academicYears[0].id }));
+      }
+      if (!sheetFilter.academicYearId && ov?.academicYears?.length > 0) {
+        const firstYearId = ov.academicYears[0].id;
+        const firstPeriod = (ov?.academicPeriods || []).find((ap: any) => ap.academic_year_id === firstYearId) || (ov?.academicPeriods || [])[0];
+        setSheetFilter((p) => ({
+          ...p,
+          academicYearId: p.academicYearId || firstYearId,
+          periodId: p.periodId || firstPeriod?.id || '',
+        }));
       }
       if (!assignFilter.staffId && ov?.teachers?.length > 0) {
         setAssignFilter((p) => ({ ...p, staffId: ov.teachers[0].staffId }));
@@ -263,6 +293,32 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
     }
   }, [showNotice]);
 
+  const loadMarksSheet = useCallback(async (override?: Partial<typeof sheetFilter>) => {
+    const f = { ...sheetFilter, ...(override || {}) };
+    if (!f.classLevelId || !f.academicYearId || !f.periodId) return;
+    setSheetLoading(true);
+    try {
+      const params = new URLSearchParams({
+        level: f.level,
+        classLevelId: f.classLevelId,
+        academicYearId: f.academicYearId,
+        periodId: f.periodId,
+      });
+      const res = await apiClient.get(`/teachers/marks-sheet?${params.toString()}`);
+      setSheetStudents(Array.isArray(res?.students) ? res.students : []);
+      setSheetColumns(Array.isArray(res?.columns) ? res.columns : []);
+      setSheetScales(Array.isArray(res?.scales) ? res.scales : []);
+      setSheetDraft(res?.cells && typeof res.cells === 'object' ? res.cells : {});
+      setSheetDirtyKeys({});
+      setSheetSubmission(res?.submission || null);
+      if (res?.submission?.teacherNotes) setSheetNotes(res.submission.teacherNotes);
+    } catch (err: any) {
+      showNotice('err', err?.message || 'Failed to load multi-subject marks matrix.');
+    } finally {
+      setSheetLoading(false);
+    }
+  }, [sheetFilter, showNotice]);
+
   useEffect(() => {
     void loadOverview();
   }, []);
@@ -272,7 +328,10 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
     else if (tab === 'marks_review') void loadMarksReview();
     else if (tab === 'report_cards') void loadReportCards();
     else if (tab === 'my_students') void loadMyStudents();
-  }, [tab, assignFilter.level, assignFilter.classLevelId]);
+    else if (tab === 'marks_entry' && sheetFilter.classLevelId && sheetFilter.academicYearId && sheetFilter.periodId) {
+      void loadMarksSheet();
+    }
+  }, [tab, assignFilter.level, assignFilter.classLevelId, sheetFilter.level, sheetFilter.classLevelId, sheetFilter.academicYearId, sheetFilter.periodId]);
 
   const copyText = (value: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -596,12 +655,143 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
     }
   };
 
+  const handleGenerateBatchReports = async (submissionId: string) => {
+    setGeneratingSubId(submissionId);
+    try {
+      const res = await apiClient.post('/teachers/report-cards/generate-batch', { submissionId });
+      showNotice('ok', res?.message || `Generated ${res?.generated || 0} official digital report cards.`);
+      await Promise.all([loadMarksReview(), loadReportCards()]);
+    } catch (err: any) {
+      showNotice('err', err?.message || 'Failed to generate class report cards.');
+    } finally {
+      setGeneratingSubId(null);
+    }
+  };
+
+  const updateSheetCell = (studentId: string, colId: string, patch: Record<string, any>) => {
+    const key = `${studentId}::${colId}`;
+    setSheetDraft((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), ...patch } }));
+    setSheetDirtyKeys((prev) => ({ ...prev, [key]: true }));
+  };
+
+  const isSheetCellFilled = (studentId: string, colId: string): boolean => {
+    const c = sheetDraft[`${studentId}::${colId}`];
+    if (!c) return false;
+    if (sheetFilter.level === 'nursery') return Boolean(String(c.scaleCode || '').trim());
+    const hasExam = c.examScore !== '' && c.examScore !== null && c.examScore !== undefined && Number.isFinite(Number(c.examScore));
+    const hasCa = c.caScore !== '' && c.caScore !== null && c.caScore !== undefined && Number.isFinite(Number(c.caScore));
+    const hasTotal = c.totalScore !== '' && c.totalScore !== null && c.totalScore !== undefined && Number.isFinite(Number(c.totalScore));
+    return hasExam || hasCa || hasTotal;
+  };
+
+  const liveCompleteness = useMemo(() => {
+    const totalCells = sheetStudents.length * sheetColumns.length;
+    let filledCells = 0;
+    const missingByStudent: Array<{ studentId: string; studentName: string; missingColumns: string[] }> = [];
+    for (const stu of sheetStudents) {
+      const missingCols: string[] = [];
+      for (const col of sheetColumns) {
+        if (isSheetCellFilled(stu.id, col.id)) filledCells++;
+        else missingCols.push(col.name);
+      }
+      if (missingCols.length > 0) {
+        missingByStudent.push({ studentId: stu.id, studentName: stu.fullName, missingColumns: missingCols });
+      }
+    }
+    const missingCount = Math.max(0, totalCells - filledCells);
+    return {
+      totalCells,
+      filledCells,
+      missingCount,
+      completionPct: totalCells > 0 ? Math.round((filledCells / totalCells) * 100) : 0,
+      isComplete: totalCells > 0 && missingCount === 0,
+      missingByStudent,
+    };
+  }, [sheetStudents, sheetColumns, sheetDraft, sheetFilter.level]);
+
+  const dirtyCount = Object.keys(sheetDirtyKeys).length;
+
+  const handleSaveMarksSheet = async () => {
+    if (!sheetFilter.classLevelId || !sheetFilter.academicYearId || !sheetFilter.periodId) {
+      showNotice('err', 'Select class, academic year, and term/sequence first.');
+      return;
+    }
+    const keysToSave = Object.keys(sheetDirtyKeys);
+    if (keysToSave.length === 0) {
+      showNotice('ok', 'No unsaved changes to save.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const entries = keysToSave.map((k) => {
+        const [studentId, columnId] = k.split('::');
+        const cell = sheetDraft[k] || {};
+        const col = sheetColumns.find((c) => c.id === columnId);
+        return {
+          studentId,
+          columnId,
+          scaleCode: cell.scaleCode || '',
+          caScore: cell.caScore ?? '',
+          examScore: cell.examScore ?? '',
+          maxScore: col?.maxScore || (sheetFilter.level === 'primary' ? 20 : 100),
+          coefficient: col?.coefficient || 1,
+          comment: cell.comment || '',
+        };
+      });
+      const res = await apiClient.post('/teachers/marks-sheet/save', {
+        level: sheetFilter.level,
+        classLevelId: sheetFilter.classLevelId,
+        academicYearId: sheetFilter.academicYearId,
+        periodId: sheetFilter.periodId,
+        entries,
+      });
+      if (res?.cells) setSheetDraft(res.cells);
+      setSheetDirtyKeys({});
+      showNotice('ok', `Saved ${res?.savedCount || entries.length} mark entries (${res?.completeness?.filledCells ?? 0}/${res?.completeness?.totalCells ?? 0} complete).`);
+    } catch (err: any) {
+      showNotice('err', err?.message || 'Failed to save marks sheet.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSubmitMarksSheet = async () => {
+    if (dirtyCount > 0) {
+      showNotice('err', 'Please click Save Draft first so all entered marks are saved to the database before submitting.');
+      return;
+    }
+    if (!liveCompleteness.isComplete) {
+      setShowMissingDetails(true);
+      showNotice('err', `Cannot submit yet: ${liveCompleteness.missingCount} subject mark(s) are still missing. Fill all subjects for every student first.`);
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await apiClient.post('/teachers/marks-sheet/submit', {
+        level: sheetFilter.level,
+        classLevelId: sheetFilter.classLevelId,
+        academicYearId: sheetFilter.academicYearId,
+        periodId: sheetFilter.periodId,
+        teacherNotes: sheetNotes,
+      });
+      showNotice('ok', res?.message || 'Complete marks sheet submitted to Vice Principal & School Secretary.');
+      await Promise.all([loadMarksSheet(), loadMarksReview()]);
+    } catch (err: any) {
+      setShowMissingDetails(true);
+      showNotice('err', err?.message || 'Failed to submit marks sheet.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const filteredClassesForAlloc = classes.filter((c) => (c.education_level_code || 'secondary') === allocForm.educationLevelCode);
   const filteredSubjectsForAlloc = subjects.filter((s) => (s.education_level_code || 'secondary') === allocForm.educationLevelCode);
   const filteredSectionsForAlloc = sections.filter((s) => !allocForm.classLevelId || s.class_level_id === allocForm.classLevelId);
   const filteredSubjectsForCurr = subjects.filter((s) => (s.education_level_code || 'secondary') === currLevel);
   const filteredClassesForAssign = classes.filter((c) => !assignFilter.level || (c.education_level_code || 'secondary') === assignFilter.level);
   const filteredSubjectsForAssign = subjects.filter((s) => !assignFilter.level || (s.education_level_code || 'secondary') === assignFilter.level);
+  const filteredClassesForSheet = classes.filter((c) => (c.education_level_code || 'secondary') === sheetFilter.level);
+  const filteredPeriodsForSheet = academicPeriods.filter((p) => !sheetFilter.academicYearId || p.academic_year_id === sheetFilter.academicYearId);
   const filteredReports = reportCards.filter((r) => !reportLevelFilter || r.educationLevelCode === reportLevelFilter);
 
   const quotaPct = Math.min(100, Math.round(((quota.currentStaff || 0) / Math.max(1, quota.maxStaff || 35)) * 100));
@@ -610,6 +800,7 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
     { id: 'directory', label: 'Teachers & Allocations', icon: Users, show: isManager },
     { id: 'assign_students', label: 'Assign Students to Teachers', icon: UserCheck, show: isManager },
     { id: 'curriculum', label: 'Nursery & Primary Subjects', icon: BookOpen, show: isManager },
+    { id: 'marks_entry', label: 'Enter All Marks', icon: Table2, show: true },
     { id: 'marks_review', label: 'Marks Progress & Approval', icon: ClipboardCheck, show: true },
     { id: 'report_cards', label: 'Digital Report Cards', icon: Award, show: true },
     { id: 'my_students', label: 'My Assigned Students', icon: GraduationCap, show: true },
@@ -1322,6 +1513,334 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
         </div>
       )}
 
+      {/* ==================== TAB 3B: MULTI-SUBJECT MARKS MATRIX ==================== */}
+      {tab === 'marks_entry' && (
+        <div className="space-y-4">
+          {/* Selector Bar */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Multi-Subject Marks Entry Matrix</h2>
+                <p className="text-xs text-slate-600">
+                  Fill <span className="font-semibold text-slate-900">every offered subject</span> for <span className="font-semibold text-slate-900">every student</span> before submitting to the Vice Principal, School Secretary, Principal &amp; Exam Officer for report card generation.
+                </p>
+              </div>
+              {sheetSubmission && (
+                <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase border ${
+                  sheetSubmission.status === 'approved'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : sheetSubmission.status === 'submitted'
+                      ? 'bg-blue-50 text-blue-700 border-blue-200'
+                      : 'bg-amber-50 text-amber-700 border-amber-200'
+                }`}>
+                  Sheet Status: {sheetSubmission.status}
+                  {sheetSubmission.reportCardsCount > 0 ? ` · ${sheetSubmission.reportCardsCount} Cards Issued` : ''}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Education Level</label>
+                <select
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  value={sheetFilter.level}
+                  onChange={(e) => setSheetFilter((p) => ({ ...p, level: e.target.value, classLevelId: '' }))}
+                >
+                  <option value="nursery">Nursery (Qualitative Indicators)</option>
+                  <option value="primary">Primary (Weighted /20)</option>
+                  <option value="secondary">Secondary (MINESEC CA + Exam /100)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Class Level</label>
+                <select
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  value={sheetFilter.classLevelId}
+                  onChange={(e) => setSheetFilter((p) => ({ ...p, classLevelId: e.target.value }))}
+                >
+                  <option value="">Select class...</option>
+                  {filteredClassesForSheet.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Academic Year</label>
+                <select
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  value={sheetFilter.academicYearId}
+                  onChange={(e) => {
+                    const nextYear = e.target.value;
+                    const firstP = academicPeriods.find((ap) => ap.academic_year_id === nextYear);
+                    setSheetFilter((p) => ({ ...p, academicYearId: nextYear, periodId: firstP?.id || '' }));
+                  }}
+                >
+                  <option value="">Select year...</option>
+                  {academicYears.map((y) => (
+                    <option key={y.id} value={y.id}>{y.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Term / Sequence</label>
+                <select
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  value={sheetFilter.periodId}
+                  onChange={(e) => setSheetFilter((p) => ({ ...p, periodId: e.target.value }))}
+                >
+                  <option value="">Select term...</option>
+                  {filteredPeriodsForSheet.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {!sheetFilter.classLevelId || !sheetFilter.academicYearId || !sheetFilter.periodId ? (
+            <div className="bg-white border border-dashed border-slate-300 rounded-xl p-10 text-center text-xs text-slate-500">
+              Select an education level, class, academic year, and term/sequence above to load every student and all offered subjects.
+            </div>
+          ) : sheetLoading ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500">
+              Loading multi-subject marks matrix...
+            </div>
+          ) : (
+            <>
+              {/* Completeness Gate Bar */}
+              <div className={`border rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 ${
+                liveCompleteness.isComplete ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'
+              }`}>
+                <div className="space-y-1 flex-1 min-w-60">
+                  <div className="flex items-center justify-between text-xs font-bold">
+                    <span className={liveCompleteness.isComplete ? 'text-emerald-800' : 'text-amber-900'}>
+                      {liveCompleteness.isComplete
+                        ? '100% Complete — Ready to Submit to VP & Secretary'
+                        : `Incomplete: ${liveCompleteness.missingCount} subject mark(s) remaining`}
+                    </span>
+                    <span className="font-mono text-slate-800">
+                      {liveCompleteness.filledCells} / {liveCompleteness.totalCells} ({liveCompleteness.completionPct}%)
+                    </span>
+                  </div>
+                  <div className="h-2 bg-white/80 rounded-full overflow-hidden border border-slate-200">
+                    <div
+                      className={`h-full transition-all ${liveCompleteness.isComplete ? 'bg-emerald-600' : 'bg-amber-500'}`}
+                      style={{ width: `${liveCompleteness.completionPct}%` }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-700 pt-0.5">
+                    <span>{sheetStudents.length} student(s) × {sheetColumns.length} {sheetFilter.level === 'nursery' ? 'learning area(s)' : 'subject(s)'}</span>
+                    {dirtyCount > 0 && <span className="font-semibold text-blue-700">· {dirtyCount} unsaved change(s)</span>}
+                    {liveCompleteness.missingCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowMissingDetails((v) => !v)}
+                        className="underline font-semibold text-amber-900"
+                      >
+                        {showMissingDetails ? 'Hide missing list' : 'View missing cells'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={saving || dirtyCount === 0}
+                    onClick={() => void handleSaveMarksSheet()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold text-slate-800"
+                  >
+                    <Save className="w-3.5 h-3.5" /> Save Draft{dirtyCount > 0 ? ` (${dirtyCount})` : ''}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving || dirtyCount > 0 || !liveCompleteness.isComplete}
+                    onClick={() => void handleSubmitMarksSheet()}
+                    title={!liveCompleteness.isComplete ? 'Fill all subjects for every student before submitting' : dirtyCount > 0 ? 'Save Draft first' : 'Submit to VP, Secretary, Principal & Exam Officer'}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-45 text-white text-xs font-semibold"
+                  >
+                    <Send className="w-3.5 h-3.5" /> Submit All Marks to VP &amp; Secretary
+                  </button>
+                </div>
+              </div>
+
+              {showMissingDetails && liveCompleteness.missingByStudent.length > 0 && (
+                <div className="bg-white border border-amber-200 rounded-xl p-4 text-xs space-y-2">
+                  <p className="font-bold text-amber-900 flex items-center gap-1.5">
+                    <AlertCircle className="w-4 h-4" /> Students with missing subject marks:
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-48 overflow-y-auto">
+                    {liveCompleteness.missingByStudent.map((m) => (
+                      <div key={m.studentId} className="bg-amber-50/70 border border-amber-100 rounded-lg px-3 py-2">
+                        <p className="font-semibold text-slate-900">{m.studentName}</p>
+                        <p className="text-[11px] text-amber-800">Missing ({m.missingColumns.length}): {m.missingColumns.join(', ')}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Teacher Notes */}
+              <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center gap-3 text-xs">
+                <label className="font-semibold text-slate-700 whitespace-nowrap">Note for VP / Secretary:</label>
+                <input
+                  className="flex-1 min-w-56 px-3 py-1.5 border border-slate-300 rounded-lg"
+                  placeholder="Optional remark accompanying the complete class marks sheet..."
+                  value={sheetNotes}
+                  onChange={(e) => setSheetNotes(e.target.value)}
+                />
+              </div>
+
+              {/* Spreadsheet Grid */}
+              <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-x-auto">
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead className="bg-slate-50 text-[10px] uppercase text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="sticky left-0 z-10 bg-slate-50 px-4 py-3 border-r border-slate-200 min-w-52">
+                        Student / Progress
+                      </th>
+                      {sheetColumns.map((col) => (
+                        <th key={col.id} className="px-3 py-3 border-r border-slate-100 min-w-36 align-bottom">
+                          <p className="font-bold text-slate-900 leading-tight">{col.name}</p>
+                          <p className="text-[9px] text-slate-500 font-normal mt-0.5">
+                            {sheetFilter.level === 'nursery'
+                              ? 'Qualitative'
+                              : sheetFilter.level === 'primary'
+                                ? `CA / Exam (Max 20)`
+                                : `CA + Exam (/100) · Coef ${col.coefficient}`}
+                          </p>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {sheetStudents.length === 0 || sheetColumns.length === 0 ? (
+                      <tr>
+                        <td colSpan={Math.max(2, sheetColumns.length + 1)} className="px-4 py-8 text-center text-slate-500">
+                          {sheetStudents.length === 0
+                            ? 'No active students found in this class yet.'
+                            : 'No subjects or learning areas configured for this class yet. Configure them in the Nursery & Primary Subjects tab.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      sheetStudents.map((stu) => {
+                        const rowFilled = sheetColumns.filter((c) => isSheetCellFilled(stu.id, c.id)).length;
+                        const rowComplete = rowFilled === sheetColumns.length;
+                        return (
+                          <tr key={stu.id} className="hover:bg-slate-50/60">
+                            <td className="sticky left-0 z-10 bg-white px-4 py-2.5 border-r border-slate-200">
+                              <div className="flex items-center justify-between gap-2">
+                                <div>
+                                  <p className="font-semibold text-slate-900">{stu.fullName}</p>
+                                  <p className="text-[10px] font-mono text-slate-500">{stu.admissionNumber}</p>
+                                </div>
+                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
+                                  rowComplete ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                                }`}>
+                                  {rowFilled}/{sheetColumns.length}
+                                </span>
+                              </div>
+                            </td>
+                            {sheetColumns.map((col) => {
+                              const key = `${stu.id}::${col.id}`;
+                              const cell = sheetDraft[key] || {};
+                              const filled = isSheetCellFilled(stu.id, col.id);
+                              const dirty = Boolean(sheetDirtyKeys[key]);
+                              const cellCls = `px-2 py-2 border-r border-slate-100 align-top ${dirty ? 'bg-blue-50/60' : !filled ? 'bg-amber-50/30' : ''}`;
+
+                              if (sheetFilter.level === 'nursery') {
+                                return (
+                                  <td key={col.id} className={cellCls}>
+                                    <select
+                                      className="w-full px-2 py-1 border border-slate-300 rounded text-[11px] bg-white"
+                                      value={cell.scaleCode || ''}
+                                      onChange={(e) => updateSheetCell(stu.id, col.id, { scaleCode: e.target.value })}
+                                    >
+                                      <option value="">Select indicator...</option>
+                                      {sheetScales.map((sc) => (
+                                        <option key={sc.code} value={sc.code}>{sc.label}</option>
+                                      ))}
+                                    </select>
+                                  </td>
+                                );
+                              }
+
+                              if (sheetFilter.level === 'primary') {
+                                return (
+                                  <td key={col.id} className={cellCls}>
+                                    <div className="flex items-center gap-1">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={20}
+                                        step="0.5"
+                                        placeholder="CA"
+                                        className="w-14 px-1.5 py-1 border border-slate-300 rounded text-[11px] text-center"
+                                        value={cell.caScore ?? ''}
+                                        onChange={(e) => updateSheetCell(stu.id, col.id, { caScore: e.target.value })}
+                                      />
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={20}
+                                        step="0.5"
+                                        placeholder="Exam"
+                                        className="w-14 px-1.5 py-1 border border-slate-300 rounded text-[11px] text-center font-semibold"
+                                        value={cell.examScore ?? ''}
+                                        onChange={(e) => updateSheetCell(stu.id, col.id, { examScore: e.target.value })}
+                                      />
+                                    </div>
+                                  </td>
+                                );
+                              }
+
+                              const secTotal =
+                                cell.caScore !== '' && cell.caScore !== undefined || cell.examScore !== '' && cell.examScore !== undefined
+                                  ? Math.min(100, (Number(cell.caScore) || 0) + (Number(cell.examScore) || 0))
+                                  : '';
+                              return (
+                                <td key={col.id} className={cellCls}>
+                                  <div className="flex items-center gap-1">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={40}
+                                      step="0.5"
+                                      placeholder="CA"
+                                      className="w-12 px-1 py-1 border border-slate-300 rounded text-[11px] text-center"
+                                      value={cell.caScore ?? ''}
+                                      onChange={(e) => updateSheetCell(stu.id, col.id, { caScore: e.target.value })}
+                                    />
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={100}
+                                      step="0.5"
+                                      placeholder="Ex"
+                                      className="w-12 px-1 py-1 border border-slate-300 rounded text-[11px] text-center font-semibold"
+                                      value={cell.examScore ?? ''}
+                                      onChange={(e) => updateSheetCell(stu.id, col.id, { examScore: e.target.value })}
+                                    />
+                                    <span className="text-[10px] font-mono text-slate-500 w-7 text-right">
+                                      {secTotal !== '' ? secTotal : '—'}
+                                    </span>
+                                  </div>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       {/* ==================== TAB 4: MARKS PROGRESS & APPROVAL ==================== */}
       {tab === 'marks_review' && (
         <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-x-auto">
@@ -1330,18 +1849,19 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
               <tr>
                 <th className="px-4 py-3">Teacher</th>
                 <th className="px-4 py-3">Level &amp; Class</th>
-                <th className="px-4 py-3">Subject / Area</th>
-                <th className="px-4 py-3">Progress</th>
+                <th className="px-4 py-3">Subject / Scope</th>
+                <th className="px-4 py-3">Completeness</th>
+                <th className="px-4 py-3">Routed To</th>
                 <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {reviewItems.length === 0 && (
-                <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No active teacher allocations to audit yet.</td></tr>
+                <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-500">No marks submissions or active teacher allocations to audit yet.</td></tr>
               )}
-              {reviewItems.map((it) => (
-                <tr key={it.allocationId} className="align-top">
+              {reviewItems.map((it, idx) => (
+                <tr key={it.submissionId || it.allocationId || `rev_${idx}`} className="align-top">
                   <td className="px-4 py-3">
                     <p className="font-semibold text-slate-900">{it.teacherName}</p>
                     <p className="text-[11px] font-mono text-slate-500">{it.teacherCode}</p>
@@ -1351,19 +1871,54 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
                       {it.educationLevelCode}
                     </span>
                     <p className="font-medium text-slate-800">{it.classLevelName} {it.sectionName ? `· ${it.sectionName}` : ''}</p>
+                    <p className="text-[10px] text-slate-500">{it.periodName}</p>
                   </td>
                   <td className="px-4 py-3">{it.subjectName}</td>
                   <td className="px-4 py-3 min-w-36">
-                    <p className="font-mono text-[11px] mb-1">{it.gradedStudents} / {it.expectedStudents} ({it.progressPct}%)</p>
+                    {it.totalCells > 0 ? (
+                      <p className="font-mono text-[11px] mb-1">{it.filledCells} / {it.totalCells} cells ({it.progressPct}%)</p>
+                    ) : (
+                      <p className="font-mono text-[11px] mb-1">{it.gradedStudents} / {it.expectedStudents} ({it.progressPct}%)</p>
+                    )}
                     <div className="h-1.5 bg-slate-200 rounded-full overflow-hidden">
-                      <div className="h-full bg-emerald-500" style={{ width: `${it.progressPct}%` }} />
+                      <div className={`h-full ${it.progressPct === 100 ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${it.progressPct}%` }} />
                     </div>
                   </td>
-                  <td className="px-4 py-3 uppercase text-[10px] font-bold">{it.submissionStatus}</td>
+                  <td className="px-4 py-3">
+                    <div className="flex flex-wrap gap-1 max-w-44">
+                      {(Array.isArray(it.forwardedToRoles) ? it.forwardedToRoles : ['vice_principal', 'school_secretary', 'principal']).slice(0, 4).map((r: string) => (
+                        <span key={r} className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[9px] font-semibold uppercase">
+                          {r === 'vice_principal' ? 'VP' : r === 'school_secretary' ? 'Secretary' : r === 'exam_officer' ? 'Exam Off.' : r.replace(/_/g, ' ')}
+                        </span>
+                      ))}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className={`uppercase text-[10px] font-bold ${
+                      it.submissionStatus === 'approved' ? 'text-emerald-700' : it.submissionStatus === 'submitted' ? 'text-blue-700' : 'text-amber-700'
+                    }`}>
+                      {it.submissionStatus}
+                    </span>
+                    {it.reportCardsCount > 0 && (
+                      <p className="text-[10px] text-emerald-700 font-semibold mt-0.5">{it.reportCardsCount} cards issued</p>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-right space-y-1.5">
                     {!it.submissionId || it.submissionStatus === 'returned' ? (
-                      <button type="button" disabled={saving} onClick={() => void handleSubmitMarks(it)} className="px-2.5 py-1 bg-blue-600 text-white rounded text-[11px] font-semibold">
-                        Submit for Review
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSheetFilter({
+                            level: it.educationLevelCode || 'secondary',
+                            classLevelId: it.classLevelId || '',
+                            academicYearId: it.academicYearId || '',
+                            periodId: it.periodId && it.periodId !== 'ALL' ? it.periodId : '',
+                          });
+                          setTab('marks_entry');
+                        }}
+                        className="px-2.5 py-1 bg-blue-600 text-white rounded text-[11px] font-semibold"
+                      >
+                        Open Marks Matrix
                       </button>
                     ) : isManager && it.submissionStatus === 'submitted' ? (
                       <div className="space-y-1">
@@ -1377,6 +1932,18 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
                           <button type="button" onClick={() => void handleDecideMarks(it.submissionId, 'approved')} className="px-2 py-1 bg-emerald-600 text-white rounded text-[11px] font-semibold">Approve</button>
                           <button type="button" onClick={() => void handleDecideMarks(it.submissionId, 'returned')} className="px-2 py-1 bg-amber-600 text-white rounded text-[11px] font-semibold">Return</button>
                         </div>
+                      </div>
+                    ) : isManager && it.submissionStatus === 'approved' ? (
+                      <div className="flex flex-col items-end gap-1">
+                        <button
+                          type="button"
+                          disabled={generatingSubId === it.submissionId}
+                          onClick={() => void handleGenerateBatchReports(it.submissionId)}
+                          className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded text-[11px] font-semibold"
+                        >
+                          {generatingSubId === it.submissionId ? 'Generating...' : 'Generate Report Cards'}
+                        </button>
+                        <span className="text-[10px] text-slate-500">Approved by {it.reviewedBy || 'Leadership'}</span>
                       </div>
                     ) : (
                       <span className="text-[11px] text-slate-500">{it.reviewedBy || '—'}</span>

@@ -1,33 +1,59 @@
 import { v2 as cloudinary } from 'cloudinary';
 
+let dbOverrideCloudinary: { cloudName: string; apiKey: string; apiSecret: string } | null = null;
+
+export function setRuntimeCloudinaryCredentialsOverride(
+  creds: { cloudName?: string; apiKey?: string; apiSecret?: string } | null
+): void {
+  const cloudName = String(creds?.cloudName || '').trim();
+  const apiKey = String(creds?.apiKey || '').trim();
+  const apiSecret = String(creds?.apiSecret || '').trim();
+  dbOverrideCloudinary = cloudName || apiKey || apiSecret ? { cloudName, apiKey, apiSecret } : null;
+}
+
 export function getCloudinaryCredentials(): {
   cloudName: string;
   apiKey: string;
   apiSecret: string;
   configured: boolean;
+  source: 'database' | 'environment' | 'mixed' | 'none';
 } {
-  let cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
-  let apiKey = (process.env.CLOUDINARY_API_KEY || '').trim();
-  let apiSecret = (process.env.CLOUDINARY_API_SECRET || '').trim();
+  let envCloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
+  let envApiKey = (process.env.CLOUDINARY_API_KEY || '').trim();
+  let envApiSecret = (process.env.CLOUDINARY_API_SECRET || '').trim();
 
-  if ((!cloudName || !apiKey || !apiSecret) && process.env.CLOUDINARY_URL) {
+  if ((!envCloudName || !envApiKey || !envApiSecret) && process.env.CLOUDINARY_URL) {
     try {
       const parsed = new URL(process.env.CLOUDINARY_URL.trim());
       if (parsed.protocol === 'cloudinary:') {
-        cloudName = cloudName || decodeURIComponent(parsed.hostname || '');
-        apiKey = apiKey || decodeURIComponent(parsed.username || '');
-        apiSecret = apiSecret || decodeURIComponent(parsed.password || '');
+        envCloudName = envCloudName || decodeURIComponent(parsed.hostname || '');
+        envApiKey = envApiKey || decodeURIComponent(parsed.username || '');
+        envApiSecret = envApiSecret || decodeURIComponent(parsed.password || '');
       }
     } catch {
       // Ignore malformed CLOUDINARY_URL
     }
   }
 
+  const dbName = String(dbOverrideCloudinary?.cloudName || '').trim();
+  const dbKey = String(dbOverrideCloudinary?.apiKey || '').trim();
+  const dbSecret = String(dbOverrideCloudinary?.apiSecret || '').trim();
+
+  const cloudName = dbName || envCloudName;
+  const apiKey = dbKey || envApiKey;
+  const apiSecret = dbSecret || envApiSecret;
+
+  const hasDb = Boolean(dbName || dbKey || dbSecret);
+  const hasEnv = Boolean(envCloudName || envApiKey || envApiSecret);
+  const source: 'database' | 'environment' | 'mixed' | 'none' =
+    hasDb && !hasEnv ? 'database' : hasEnv && !hasDb ? 'environment' : hasDb && hasEnv ? 'mixed' : 'none';
+
   return {
     cloudName,
     apiKey,
     apiSecret,
     configured: Boolean(cloudName && apiKey && apiSecret),
+    source,
   };
 }
 

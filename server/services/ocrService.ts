@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { getRuntimeGeminiApiKey, isRuntimeAiFeatureEnabled } from './platformConfigService.ts';
 
 export interface ExtractedSubjectScore {
   subject: string;
@@ -91,14 +92,23 @@ export async function extractReportBookletWithGemini(params: {
   mimeType: string;
   fileName: string;
 }): Promise<BookletOcrResult> {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!isRuntimeAiFeatureEnabled('ocr')) {
+    return {
+      aiAvailable: false,
+      extracted: emptyExtracted(),
+      confidence: 0,
+      flags: ['Automated document OCR is paused by Super Admin AI policy. Queued for manual academic officer inspection.'],
+      modelUsed: null,
+    };
+  }
+  const apiKey = getRuntimeGeminiApiKey();
   if (!apiKey) {
     return {
       aiAvailable: false,
       extracted: emptyExtracted(),
       confidence: 0,
       flags: [
-        'Automated document OCR engine (GEMINI_API_KEY) is not configured on the server. Queued for manual academic officer inspection.',
+        'Automated document OCR engine (GEMINI_API_KEY) is not configured on the server or in Super Admin AI settings. Queued for manual academic officer inspection.',
       ],
       modelUsed: null,
     };

@@ -1869,7 +1869,7 @@ export function buildEducationRouter(): Router {
               ? dbQueryAll<any>(`SELECT * FROM primary_report_cards WHERE school_id = ? AND student_id = ? ORDER BY issued_at DESC LIMIT 6`, [schoolId, st.id]).catch(() => [])
               : Promise.resolve([]),
             levelCode === 'secondary'
-              ? dbQueryAll<any>(`SELECT id, report_number, verification_code, issued_at, status FROM issued_report_cards WHERE school_id = ? AND student_id = ? ORDER BY issued_at DESC LIMIT 6`, [schoolId, st.id]).catch(() => [])
+              ? dbQueryAll<any>(`SELECT id, verification_code, weighted_average, created_at as issued_at, workflow_status as status FROM issued_report_cards WHERE school_id = ? AND student_id = ? ORDER BY created_at DESC LIMIT 6`, [schoolId, st.id]).catch(() => [])
               : Promise.resolve([]),
           ]);
           return {

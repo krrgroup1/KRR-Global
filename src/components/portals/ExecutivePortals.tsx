@@ -31,8 +31,10 @@ export const PrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }> = 
   const [announcementForm, setAnnouncementForm] = useState({ title: '', content: '', audience: 'all' });
   const [meetingForm, setMeetingForm] = useState({ title: '', meetingDate: new Date().toISOString().slice(0, 10), location: 'Boardroom A', agenda: '' });
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const load = async () => {
+    setErrorMsg(null);
     try {
       const [m, apr, res, cm, disc] = await Promise.all([
         apiClient.get('/analytics/executive'),
@@ -46,41 +48,65 @@ export const PrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }> = 
       setResults(res.results || []);
       setComms(cm);
       setDiscipline(disc.cases || []);
-    } catch (e) {
-      console.error(e);
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Unable to load executive oversight data.');
     }
   };
 
   useEffect(() => {
     load();
-  }, []);
+  }, [currentSchool.id]);
 
   const handleDecision = async (id: string, status: 'approved' | 'rejected') => {
-    await apiClient.patch(`/approvals/${id}`, { status, decisionNotes: `Decided by ${currentUser.displayName}` });
-    setStatusMsg(`Approval item ${status}.`);
-    await load();
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await apiClient.patch(`/approvals/${id}`, { status, decisionNotes: `Decided by ${currentUser.displayName}` });
+      setStatusMsg(`Approval item ${status}.`);
+      await load();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to update approval decision.');
+    }
   };
 
   const handlePublishResult = async (resId: string) => {
-    await apiClient.patch(`/results/${resId}/approve`, { status: 'published' });
-    setStatusMsg('Result approved and published to student & parent portals.');
-    await load();
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await apiClient.patch(`/results/${resId}/approve`, { status: 'published' });
+      setStatusMsg('Result approved and published to student & parent portals.');
+      await load();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to publish result.');
+    }
   };
 
   const handlePostAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiClient.post('/comms/announcements', announcementForm);
-    setAnnouncementForm({ title: '', content: '', audience: 'all' });
-    setStatusMsg('Official announcement published.');
-    await load();
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await apiClient.post('/comms/announcements', announcementForm);
+      setAnnouncementForm({ title: '', content: '', audience: 'all' });
+      setStatusMsg('Official announcement published.');
+      await load();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to publish announcement.');
+    }
   };
 
   const handleScheduleMeeting = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiClient.post('/comms/meetings', meetingForm);
-    setMeetingForm({ title: '', meetingDate: new Date().toISOString().slice(0, 10), location: 'Boardroom A', agenda: '' });
-    setStatusMsg('Management meeting scheduled.');
-    await load();
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await apiClient.post('/comms/meetings', meetingForm);
+      setMeetingForm({ title: '', meetingDate: new Date().toISOString().slice(0, 10), location: 'Boardroom A', agenda: '' });
+      setStatusMsg('Management meeting scheduled.');
+      await load();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to schedule management meeting.');
+    }
   };
 
   const pendingApprovals = approvals.filter((a) => a.status === 'pending');
@@ -100,17 +126,25 @@ export const PrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }> = 
               key={t}
               type="button"
               onClick={() => setActiveTab(t)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border capitalize ${
-                activeTab === t ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'
+              className={`min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg border capitalize cursor-pointer ${
+                activeTab === t ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
             >
               {t === 'approvals' ? `Approvals (${pendingApprovals.length})` : t}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => onNavigate('super_report_cards')}
+            className="min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-700 text-white hover:bg-blue-800 cursor-pointer"
+          >
+            Report Card Studio
+          </button>
         </div>
       </div>
 
       {statusMsg && <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800">{statusMsg}</div>}
+      {errorMsg && <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">{errorMsg}</div>}
 
       {activeTab === 'overview' && (
         <div className="space-y-6">
@@ -331,14 +365,17 @@ export const PrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }> = 
 // ============================================================================
 export const VicePrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }> = ({ onNavigate }) => {
   const { currentUser } = useAuth();
+  const { currentSchool } = useTenant();
   const [lessonPlans, setLessonPlans] = useState<any[]>([]);
   const [staffAttendance, setStaffAttendance] = useState<any[]>([]);
   const [studentAttendance, setStudentAttendance] = useState<any[]>([]);
   const [leaves, setLeaves] = useState<any[]>([]);
   const [staffList, setStaffList] = useState<any[]>([]);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const load = async () => {
+    setErrorMsg(null);
     try {
       const [lp, sa, sta, lv, stf] = await Promise.all([
         apiClient.get('/lesson-plans'),
@@ -352,48 +389,61 @@ export const VicePrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }
       setStudentAttendance(sta.attendance || []);
       setLeaves(lv.leaves || []);
       setStaffList(stf.staff || []);
-    } catch (e) {
-      console.error(e);
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Unable to load daily operations data.');
     }
   };
 
   useEffect(() => {
     load();
-  }, []);
+  }, [currentSchool.id]);
 
   const handleReviewLesson = async (id: string, status: 'approved' | 'rejected') => {
-    await apiClient.patch(`/lesson-plans/${id}`, { status });
-    setStatusMsg(`Lesson plan ${status}.`);
-    await load();
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await apiClient.patch(`/lesson-plans/${id}`, { status });
+      setStatusMsg(`Lesson plan ${status}.`);
+      await load();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to update lesson plan status.');
+    }
   };
 
   const handleAssignSubstitute = async (leaveId: string, substituteStaffId: string) => {
-    await apiClient.patch(`/hr/leaves/${leaveId}`, { status: 'approved', substituteStaffId, reviewNotes: 'Substitute coordinated by Vice Principal' });
-    setStatusMsg('Substitute teacher assigned and leave coordinated.');
-    await load();
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await apiClient.patch(`/hr/leaves/${leaveId}`, { status: 'approved', substituteStaffId, reviewNotes: 'Substitute coordinated by Vice Principal' });
+      setStatusMsg('Substitute teacher assigned and leave coordinated.');
+      await load();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to assign substitute teacher.');
+    }
   };
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
         <div>
-          <div className="text-xs text-slate-500 font-medium">Vice Principal Portal · {currentUser.displayName}</div>
+          <div className="text-xs text-slate-500 font-medium">Vice Principal Portal · {currentSchool.name} · {currentUser.displayName}</div>
           <h1 className="text-2xl font-bold text-slate-900">Daily Operations & Academic Supervision</h1>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => onNavigate('super_report_cards')} className="px-3 py-1.5 text-xs font-semibold bg-blue-700 text-white rounded-lg hover:bg-blue-800">
+          <button type="button" onClick={() => onNavigate('super_report_cards')} className="min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-blue-700 text-white rounded-lg hover:bg-blue-800 cursor-pointer">
             Report Card Studio
           </button>
-          <button type="button" onClick={() => onNavigate('ops_timetable')} className="px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg">
+          <button type="button" onClick={() => onNavigate('ops_timetable')} className="min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
             Timetable Supervision
           </button>
-          <button type="button" onClick={() => onNavigate('ops_examinations')} className="px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg">
+          <button type="button" onClick={() => onNavigate('ops_examinations')} className="min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
             Exam Coordination
           </button>
         </div>
       </div>
 
       {statusMsg && <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800">{statusMsg}</div>}
+      {errorMsg && <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">{errorMsg}</div>}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -503,27 +553,40 @@ export const VicePrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }
 // ============================================================================
 export const AdministrationPortal: React.FC<{ onNavigate: (tab: string) => void }> = ({ onNavigate }) => {
   const { currentUser, portalResolution } = useAuth();
+  const { currentSchool } = useTenant();
   const [comms, setComms] = useState<any>({ announcements: [], meetings: [], tasks: [], notifications: [] });
   const [approvals, setApprovals] = useState<any[]>([]);
   const [msgForm, setMsgForm] = useState({ recipientRoleOrId: 'principal', subject: '', body: '' });
   const [sentNotice, setSentNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const load = async () => {
+    setErrorMsg(null);
+    try {
+      const [c, a] = await Promise.all([apiClient.get('/comms/overview'), apiClient.get('/approvals')]);
+      setComms(c);
+      setApprovals(a.approvals || []);
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Unable to load departmental workspace data.');
+    }
+  };
 
   useEffect(() => {
-    Promise.all([apiClient.get('/comms/overview'), apiClient.get('/approvals')])
-      .then(([c, a]) => {
-        setComms(c);
-        setApprovals(a.approvals || []);
-      })
-      .catch(() => {});
-  }, []);
+    load();
+  }, [currentSchool.id]);
 
   const handleSendCorrespondence = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiClient.post('/comms/messages', msgForm);
-    setMsgForm({ recipientRoleOrId: 'principal', subject: '', body: '' });
-    setSentNotice('Internal correspondence dispatched.');
-    const c = await apiClient.get('/comms/overview');
-    setComms(c);
+    setErrorMsg(null);
+    setSentNotice(null);
+    try {
+      await apiClient.post('/comms/messages', msgForm);
+      setMsgForm({ recipientRoleOrId: 'principal', subject: '', body: '' });
+      setSentNotice('Internal correspondence dispatched.');
+      await load();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to send internal memo.');
+    }
   };
 
   return (
@@ -538,21 +601,23 @@ export const AdministrationPortal: React.FC<{ onNavigate: (tab: string) => void 
         </div>
       )}
 
+      {errorMsg && <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">{errorMsg}</div>}
+
       <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="text-xs text-slate-500 font-medium">
-            Administration Portal · Duty Post: {portalResolution?.dutyPostName || currentUser.dutyPostCode}
+            Administration Portal · {currentSchool.name} · Duty Post: {portalResolution?.dutyPostName || currentUser.dutyPostCode}
           </div>
           <h1 className="text-2xl font-bold text-slate-900">Departmental & Administrative Workspace</h1>
         </div>
-        <div className="flex gap-2">
-          <button type="button" onClick={() => onNavigate('ops_staff_hr')} className="px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg">
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => onNavigate('ops_staff_hr')} className="min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
             Staff Directory
           </button>
-          <button type="button" onClick={() => onNavigate('mod_students')} className="px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg">
+          <button type="button" onClick={() => onNavigate('mod_students')} className="min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
             Student Directory
           </button>
-          <button type="button" onClick={() => onNavigate('ops_documents')} className="px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg">
+          <button type="button" onClick={() => onNavigate('ops_documents')} className="min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
             Official Documents
           </button>
         </div>

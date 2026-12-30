@@ -12,8 +12,10 @@ import {
   computeAttendanceSummary,
   computeMarksProgressPct,
   computePrimarySubjectWeightedScore,
+  computeSecondaryLetterAndGpa,
   deduplicateStudentTeacherIds,
   evaluateGradeFromBands,
+  evaluateMultiSubjectMarksCompleteness,
   evaluatePromotionEligibility,
   generateVerificationCode,
   maskStudentMedicalFields,
@@ -151,6 +153,68 @@ for (const sub of RECOMMENDED_PRIMARY_SUBJECTS) {
   assert.ok(sub.code && sub.name && sub.nameFr && sub.defaultCoefficient > 0, `Invalid primary subject preset: ${sub.code}`);
 }
 
+// 9b. Multi-subject marks completeness gate & secondary grading boundaries
+const emptyRoster = evaluateMultiSubjectMarksCompleteness({
+  students: [],
+  columns: [{ id: 'sub_1', name: 'Maths' }],
+  isCellFilled: () => true,
+});
+assert.equal(emptyRoster.isComplete, false);
+assert.equal(emptyRoster.totalCells, 0);
+
+const emptyCols = evaluateMultiSubjectMarksCompleteness({
+  students: [{ id: 'stu_1', fullName: 'Alice Ngong' }],
+  columns: [],
+  isCellFilled: () => true,
+});
+assert.equal(emptyCols.isComplete, false);
+
+const filledMap = new Set(['stu_1::math', 'stu_1::eng', 'stu_2::math']);
+const partial = evaluateMultiSubjectMarksCompleteness({
+  students: [
+    { id: 'stu_1', fullName: 'Alice Ngong' },
+    { id: 'stu_2', fullName: 'Brian Mbeng' },
+  ],
+  columns: [
+    { id: 'math', name: 'Mathematics' },
+    { id: 'eng', name: 'English' },
+  ],
+  isCellFilled: (s, c) => filledMap.has(`${s}::${c}`),
+});
+assert.equal(partial.isComplete, false);
+assert.equal(partial.totalCells, 4);
+assert.equal(partial.filledCells, 3);
+assert.equal(partial.missingCount, 1);
+assert.equal(partial.completionPct, 75);
+assert.deepEqual(partial.missingByStudent, [
+  { studentId: 'stu_2', studentName: 'Brian Mbeng', missingColumns: ['English'] },
+]);
+
+filledMap.add('stu_2::eng');
+const full = evaluateMultiSubjectMarksCompleteness({
+  students: [
+    { id: 'stu_1', fullName: 'Alice Ngong' },
+    { id: 'stu_2', fullName: 'Brian Mbeng' },
+  ],
+  columns: [
+    { id: 'math', name: 'Mathematics' },
+    { id: 'eng', name: 'English' },
+  ],
+  isCellFilled: (s, c) => filledMap.has(`${s}::${c}`),
+});
+assert.equal(full.isComplete, true);
+assert.equal(full.missingCount, 0);
+assert.equal(full.completionPct, 100);
+assert.equal(full.missingByStudent.length, 0);
+
+assert.equal(computeSecondaryLetterAndGpa(95).gradeLetter, 'A+');
+assert.equal(computeSecondaryLetterAndGpa(82).gradeLetter, 'A');
+assert.equal(computeSecondaryLetterAndGpa(72).gradeLetter, 'B+');
+assert.equal(computeSecondaryLetterAndGpa(62).gradeLetter, 'B');
+assert.equal(computeSecondaryLetterAndGpa(52).gradeLetter, 'C');
+assert.equal(computeSecondaryLetterAndGpa(42).gradeLetter, 'D');
+assert.equal(computeSecondaryLetterAndGpa(20).gradeLetter, 'F');
+
 // 10. Compiled server bundle checks (if built)
 if (fs.existsSync('api/_server.mjs')) {
   const bundle = fs.readFileSync('api/_server.mjs', 'utf8');
@@ -165,12 +229,17 @@ if (fs.existsSync('api/_server.mjs')) {
     'marks_review_submissions',
     '/teachers/overview',
     '/teachers/student-assignments/assign',
+    '/teachers/marks-sheet',
+    '/teachers/marks-sheet/save',
+    '/teachers/marks-sheet/submit',
+    '/teachers/report-cards/generate-batch',
     '/education/curriculum/seed-presets',
     '/webhooks/whatsapp',
   ]) {
     assert.ok(bundle.includes(needle), `Missing expected bundle symbol: ${needle}`);
   }
-  console.log('Bundle check passed: api/_server.mjs contains all Education Levels, Teacher Assignment, Curriculum Preset & WhatsApp routes/tables.');
+  assert.ok(!bundle.includes('FROM results '), 'Bundle still contains stale FROM results query instead of student_results');
+  console.log('Bundle check passed: api/_server.mjs contains all Education Levels, Multi-Subject Marks Matrix, Batch Report Cards, Curriculum Preset & WhatsApp routes/tables.');
 }
 
-console.log('ALL EDUCATION LEVELS & TEACHER ASSIGNMENT CHECKS PASSED');
+console.log('ALL EDUCATION LEVELS & MULTI-SUBJECT MARKS CHECKS PASSED');

@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
 import { dbExecute, dbQueryAll, dbQueryOne } from '../db.ts';
+import { getRuntimeGeminiApiKey, isRuntimeAiFeatureEnabled } from './platformConfigService.ts';
 import { sendMetaCloudMessage, type EffectiveWhatsappConfig } from './whatsappService.ts';
 
 export const ALLOWED_GEMINI_MODELS = [
@@ -92,11 +93,14 @@ function sanitizeThinkingLevel(raw?: string): AllowedThinkingLevel {
 }
 
 export function isGeminiConfigured(): boolean {
-  return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 10);
+  if (!isRuntimeAiFeatureEnabled('whatsapp')) return false;
+  const key = getRuntimeGeminiApiKey();
+  return Boolean(key && key.length > 10);
 }
 
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!isRuntimeAiFeatureEnabled('whatsapp')) return null;
+  const apiKey = getRuntimeGeminiApiKey();
   if (!apiKey) return null;
   return new GoogleGenAI({
     apiKey,

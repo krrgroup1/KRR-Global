@@ -17,13 +17,15 @@ import {
   ShieldCheck,
   Receipt,
   Calendar,
+  Video,
 } from 'lucide-react';
 import { apiClient, downloadProtectedFile } from '../../services/api/apiClient.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useTenant } from '../../context/TenantContext.tsx';
 import { OfficialReceiptModal, OfficialReportCardModal } from '../common/OfficialPrintModals.tsx';
+import { VirtualClassroomHub } from '../virtual-classroom/VirtualClassroomHub.tsx';
 
-type ParentTab = 'overview' | 'finance' | 'reports' | 'ocr' | 'services' | 'messages';
+type ParentTab = 'overview' | 'online_classes' | 'finance' | 'reports' | 'ocr' | 'services' | 'messages';
 
 export const ParentSelfServicePortal: React.FC = () => {
   const { currentUser } = useAuth();
@@ -344,6 +346,7 @@ export const ParentSelfServicePortal: React.FC = () => {
         {(
           [
             { id: 'overview', label: 'Children & Linking', icon: Users },
+            { id: 'online_classes', label: 'Online Classes', icon: Video },
             { id: 'finance', label: 'Pay Fees & Installments', icon: CreditCard },
             { id: 'reports', label: 'Report Cards', icon: Award },
             { id: 'ocr', label: 'Booklet OCR Scanner', icon: ScanText },
@@ -1496,6 +1499,10 @@ export const ParentSelfServicePortal: React.FC = () => {
             </div>
           )}
         </>
+      )}
+
+      {tab === 'online_classes' && (
+        <VirtualClassroomHub mode="parent" />
       )}
 
       {receiptModal && (

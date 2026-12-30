@@ -44,6 +44,19 @@ function getEncryptionKey(): Buffer {
   return RUNTIME_ENC_KEY;
 }
 
+export function isEncryptionKeyPersistent(): boolean {
+  const envKey = process.env.MASTER_SECRET_KEY || process.env.SESSION_SECRET || '';
+  return envKey.trim().length >= 16;
+}
+
+export function maskSecretValue(val: string | null | undefined): string {
+  const trimmed = String(val || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 6) return '••••••';
+  if (trimmed.length <= 10) return `•••${trimmed.slice(-3)}`;
+  return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
+}
+
 export function encryptSecret(plaintext: string): string {
   if (!plaintext) return '';
   const iv = crypto.randomBytes(12);
@@ -53,20 +66,32 @@ export function encryptSecret(plaintext: string): string {
   return `${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
 }
 
-export function decryptSecret(encryptedPayload: string): string {
-  if (!encryptedPayload) return '';
-  const parts = encryptedPayload.split(':');
-  if (parts.length !== 3) return '';
+export function decryptSecretWithStatus(encryptedPayload: string | null | undefined): {
+  value: string;
+  status: 'ok' | 'empty' | 'invalid';
+} {
+  if (!encryptedPayload || !String(encryptedPayload).trim()) {
+    return { value: '', status: 'empty' };
+  }
+  const parts = String(encryptedPayload).split(':');
+  if (parts.length !== 3) {
+    return { value: '', status: 'invalid' };
+  }
   try {
     const iv = Buffer.from(parts[0], 'hex');
     const tag = Buffer.from(parts[1], 'hex');
     const enc = Buffer.from(parts[2], 'hex');
     const decipher = crypto.createDecipheriv('aes-256-gcm', getEncryptionKey(), iv);
     decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
+    const value = Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
+    return { value, status: value ? 'ok' : 'empty' };
   } catch {
-    return '';
+    return { value: '', status: 'invalid' };
   }
+}
+
+export function decryptSecret(encryptedPayload: string): string {
+  return decryptSecretWithStatus(encryptedPayload).value;
 }
 
 export function generateTemporaryPassword(): string {
@@ -162,6 +187,13 @@ export const ALLOWED_MIME_EXTENSIONS: Record<string, string> = {
   'image/jpg': '.jpg',
   'image/png': '.png',
   'image/webp': '.webp',
+  'video/webm': '.webm',
+  'video/mp4': '.mp4',
+  'audio/webm': '.webm',
+  'audio/mp4': '.m4a',
+  'audio/ogg': '.ogg',
+  'audio/mpeg': '.mp3',
+  'audio/wav': '.wav',
 };
 
 export function validateUploadPayload(
@@ -170,10 +202,11 @@ export function validateUploadPayload(
   base64Content: string,
   maxBytes = 15 * 1024 * 1024
 ): { buffer: Buffer; safeFileName: string; expectedExt: string; sha256: string } {
-  const expectedExt = ALLOWED_MIME_EXTENSIONS[mimeType];
+  const cleanMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  const expectedExt = ALLOWED_MIME_EXTENSIONS[cleanMime];
   if (!expectedExt) {
     throw new Error(
-      'Unsupported file MIME type. Allowed: PDF, DOC, DOCX, XLS, XLSX, CSV, PPT, PPTX, TXT, RTF, ZIP, JPG, JPEG, PNG, WEBP.'
+      'Unsupported file MIME type. Allowed: PDF, DOC, DOCX, XLS, XLSX, CSV, PPT, PPTX, TXT, RTF, ZIP, JPG, JPEG, PNG, WEBP, WEBM, MP4, OGG, M4A, MP3, WAV.'
     );
   }
 
@@ -191,12 +224,18 @@ export function validateUploadPayload(
   if (rawBuffer.length >= 4 && rawBuffer[0] === 0x7f && rawBuffer.subarray(1, 4).toString('ascii') === 'ELF') {
     throw new Error('Executable binary content is strictly forbidden.');
   }
-  // Magic-byte sanity check for PDF, PNG, JPEG
-  if (mimeType === 'application/pdf' && rawBuffer.subarray(0, 4).toString('ascii') !== '%PDF') {
+  // Magic-byte sanity check for PDF, PNG, WebM
+  if (cleanMime === 'application/pdf' && rawBuffer.subarray(0, 4).toString('ascii') !== '%PDF') {
     throw new Error('File content does not match PDF signature.');
   }
-  if (mimeType === 'image/png' && (rawBuffer[0] !== 0x89 || rawBuffer.subarray(1, 4).toString('ascii') !== 'PNG')) {
+  if (cleanMime === 'image/png' && (rawBuffer[0] !== 0x89 || rawBuffer.subarray(1, 4).toString('ascii') !== 'PNG')) {
     throw new Error('File content does not match PNG signature.');
+  }
+  if (
+    (cleanMime === 'video/webm' || cleanMime === 'audio/webm') &&
+    (rawBuffer.length < 4 || rawBuffer[0] !== 0x1a || rawBuffer[1] !== 0x45 || rawBuffer[2] !== 0xdf || rawBuffer[3] !== 0xa3)
+  ) {
+    throw new Error('File content does not match WebM signature.');
   }
 
   const baseName =

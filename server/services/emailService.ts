@@ -1,6 +1,6 @@
 import nodemailer from 'nodemailer';
 import { dbQueryOne } from '../db.ts';
-import { decryptSecret } from '../security.ts';
+import { decryptSecretWithStatus } from '../security.ts';
 
 export interface SmtpRuntimeConfig {
   host: string;
@@ -18,6 +18,7 @@ export interface SmtpRuntimeConfig {
   autoReplySubject: string;
   contactFormEnabled: boolean;
   configured: boolean;
+  passwordStatus: 'ok' | 'empty' | 'invalid';
   source: 'dashboard' | 'environment' | 'mixed' | 'none';
 }
 
@@ -59,7 +60,10 @@ export async function resolveSmtpConfig(override?: SmtpOverrideInput): Promise<S
 
   const storedHost = String(stored.host || '').trim();
   const storedUser = String(stored.user || '').trim();
-  const storedPass = stored.encryptedPass ? decryptSecret(stored.encryptedPass).trim() : '';
+  const passResult = stored.encryptedPass
+    ? decryptSecretWithStatus(stored.encryptedPass)
+    : { value: '', status: 'empty' as const };
+  const storedPass = passResult.value.trim();
 
   const envHost = String(process.env.SMTP_HOST || '').trim();
   const envUser = String(process.env.SMTP_USER || '').trim();
@@ -161,6 +165,7 @@ export async function resolveSmtpConfig(override?: SmtpOverrideInput): Promise<S
     autoReplySubject,
     contactFormEnabled,
     configured: Boolean(host && user && pass && fromEmail),
+    passwordStatus: storedPass ? 'ok' : envPass ? 'ok' : passResult.status,
     source,
   };
 }

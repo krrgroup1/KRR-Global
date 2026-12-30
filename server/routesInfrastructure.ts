@@ -59,13 +59,40 @@ import {
   getInstitutionalGovernance,
 } from './routes.ts';
 
+import {
+  getUnifiedConfigStatusSummary,
+  hydratePlatformRuntimeConfigs,
+  prepareAiSettingSave,
+  prepareNotificationsSettingSave,
+  preparePaymentsSettingSave,
+  prepareStorageSettingSave,
+  runAllConfigDiagnostics,
+  sanitizeAiSetting,
+  sanitizeNotificationsSetting,
+  sanitizePaymentsSetting,
+  sanitizeStorageSetting,
+  testAiConfig,
+  testPaymentGatewayConfig,
+} from './services/platformConfigService.ts';
+import { testWhatsappConnection } from './services/whatsappService.ts';
+import { decryptSecretWithStatus } from './security.ts';
+
 function sanitizeInfraValue(key: string, val: any) {
-  if (key !== 'smtp' || !val || typeof val !== 'object') return val;
-  const { encryptedPass, pass, ...rest } = val;
-  return {
-    ...rest,
-    hasPassword: Boolean(encryptedPass || process.env.SMTP_PASS),
-  };
+  if (!val || typeof val !== 'object') return val;
+  if (key === 'smtp') {
+    const { encryptedPass, pass, ...rest } = val;
+    const passCheck = encryptedPass ? decryptSecretWithStatus(encryptedPass) : { value: '', status: 'empty' as const };
+    return {
+      ...rest,
+      hasPassword: Boolean(passCheck.value || process.env.SMTP_PASS),
+      passwordStatus: passCheck.value ? 'ok' : process.env.SMTP_PASS ? 'ok' : passCheck.status,
+    };
+  }
+  if (key === 'storage') return sanitizeStorageSetting(val);
+  if (key === 'payments') return sanitizePaymentsSetting(val);
+  if (key === 'ai') return sanitizeAiSetting(val);
+  if (key === 'notifications') return sanitizeNotificationsSetting(val);
+  return val;
 }
 
 function safeParseJsonObj<T = Record<string, any>>(raw: unknown, fallback: T = {} as T): T {
@@ -811,15 +838,87 @@ export function buildInfrastructureRouter(): Router {
     }
   });
 
+  router.get('/infrastructure/configs/summary', async (_req, res, next) => {
+    try {
+      res.json(await getUnifiedConfigStatusSummary());
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/infrastructure/configs/validate-all', async (_req, res, next) => {
+    try {
+      res.json(await runAllConfigDiagnostics());
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/infrastructure/payments/test', async (_req, res, next) => {
+    try {
+      res.json(await testPaymentGatewayConfig());
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/infrastructure/ai/test', async (_req, res, next) => {
+    try {
+      res.json(await testAiConfig());
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/infrastructure/whatsapp/test', async (_req, res, next) => {
+    try {
+      res.json(await testWhatsappConnection());
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.put('/infrastructure/settings/:key', async (req, res, next) => {
     try {
       const { key } = req.params;
-      if (!['database', 'storage', 'auth_policy', 'smtp', 'api', 'subscription_reminders', 'institutional_governance'].includes(key)) {
+      if (
+        ![
+          'database',
+          'storage',
+          'auth_policy',
+          'smtp',
+          'api',
+          'payments',
+          'ai',
+          'notifications',
+          'subscription_reminders',
+          'institutional_governance',
+        ].includes(key)
+      ) {
         return res.status(400).json({ error: 'Unknown infrastructure settings key.' });
       }
       const existingRow = await dbQueryOne<any>(`SELECT value_json FROM infrastructure_settings WHERE key = ?`, [key]);
       const existingVal = existingRow ? safeParseJsonObj<Record<string, any>>(existingRow.value_json, {}) : {};
-      const payload = { ...(req.body || {}) };
+      let payload: Record<string, any> = { ...(req.body || {}) };
+      let preparedMerged: Record<string, any> | null = null;
+
+      if (key === 'storage') {
+        const resSave = prepareStorageSettingSave(payload, existingVal);
+        if (resSave.error) return res.status(400).json({ error: resSave.error });
+        preparedMerged = resSave.merged;
+      } else if (key === 'payments') {
+        const resSave = preparePaymentsSettingSave(payload, existingVal);
+        if (resSave.error) return res.status(400).json({ error: resSave.error });
+        preparedMerged = resSave.merged;
+      } else if (key === 'ai') {
+        const resSave = prepareAiSettingSave(payload, existingVal);
+        if (resSave.error) return res.status(400).json({ error: resSave.error });
+        preparedMerged = resSave.merged;
+      } else if (key === 'notifications') {
+        const resSave = prepareNotificationsSettingSave(payload, existingVal);
+        if (resSave.error) return res.status(400).json({ error: resSave.error });
+        preparedMerged = resSave.merged;
+      }
 
       if (key === 'smtp') {
         const emailFields: Array<[string, string]> = [
@@ -897,7 +996,7 @@ export function buildInfrastructureRouter(): Router {
         if (payload.allowGithubPages !== undefined) payload.allowGithubPages = Boolean(payload.allowGithubPages);
       }
 
-      const merged = { ...existingVal, ...payload };
+      const merged = preparedMerged || { ...existingVal, ...payload };
       const now = new Date().toISOString();
       await dbExecute(
         `INSERT INTO infrastructure_settings (key, value_json, updated_by, updated_at)
@@ -906,6 +1005,9 @@ export function buildInfrastructureRouter(): Router {
         [key, JSON.stringify(merged), req.auth!.user.email, now]
       );
 
+      if (key === 'storage' || key === 'ai') {
+        await hydratePlatformRuntimeConfigs();
+      }
       if (key === 'api') {
         if (merged.publicDomain) {
           await syncPrimaryDomainAcrossSettings(merged.publicDomain, req.auth!.user.email);

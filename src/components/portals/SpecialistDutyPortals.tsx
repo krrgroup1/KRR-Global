@@ -38,16 +38,22 @@ export const HodPortal: React.FC<{ onNavigate: NavigateFn }> = ({ onNavigate }) 
   const [results, setResults] = useState<any[]>([]);
   const [staff, setStaff] = useState<any[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const load = async () => {
-    const [lpRes, resRes, stfRes] = await Promise.all([
-      apiClient.get('/lesson-plans').catch(() => ({ lessonPlans: [] })),
-      apiClient.get('/results').catch(() => ({ results: [] })),
-      apiClient.get('/staff').catch(() => ({ staff: [] })),
-    ]);
-    setLessonPlans(lpRes.lessonPlans || []);
-    setResults(resRes.results || []);
-    setStaff(stfRes.staff || []);
+    setErrorMsg(null);
+    try {
+      const [lpRes, resRes, stfRes] = await Promise.all([
+        apiClient.get('/lesson-plans').catch(() => ({ lessonPlans: [] })),
+        apiClient.get('/results').catch(() => ({ results: [] })),
+        apiClient.get('/staff').catch(() => ({ staff: [] })),
+      ]);
+      setLessonPlans(lpRes.lessonPlans || []);
+      setResults(resRes.results || []);
+      setStaff(stfRes.staff || []);
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Unable to load departmental records.');
+    }
   };
 
   useEffect(() => {
@@ -55,15 +61,27 @@ export const HodPortal: React.FC<{ onNavigate: NavigateFn }> = ({ onNavigate }) 
   }, [currentSchool.id]);
 
   const handleReviewPlan = async (id: string, status: 'approved' | 'rejected') => {
-    await apiClient.patch(`/lesson-plans/${id}`, { status });
-    setMsg(`Lesson plan ${status}.`);
-    await load();
+    setErrorMsg(null);
+    setMsg(null);
+    try {
+      await apiClient.patch(`/lesson-plans/${id}`, { status });
+      setMsg(`Lesson plan ${status}.`);
+      await load();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to update lesson plan status.');
+    }
   };
 
   const handleVerifyResult = async (id: string) => {
-    await apiClient.patch(`/results/${id}/approve`, { status: 'verified' });
-    setMsg('Assessment mark verified for departmental submission.');
-    await load();
+    setErrorMsg(null);
+    setMsg(null);
+    try {
+      await apiClient.patch(`/results/${id}/approve`, { status: 'verified' });
+      setMsg('Assessment mark verified for departmental submission.');
+      await load();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to verify assessment mark.');
+    }
   };
 
   return (
@@ -84,17 +102,25 @@ export const HodPortal: React.FC<{ onNavigate: NavigateFn }> = ({ onNavigate }) 
               key={key}
               type="button"
               onClick={() => setTab(key)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border ${
+              className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
                 tab === key ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
             >
               {label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={load}
+            className="min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            Refresh
+          </button>
         </div>
       </div>
 
       {msg && <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800">{msg}</div>}
+      {errorMsg && <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">{errorMsg}</div>}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -244,10 +270,16 @@ export const ExamOfficerPortal: React.FC<{ onNavigate: NavigateFn }> = ({ onNavi
   const [tab, setTab] = useState<'exports' | 'marks' | 'exams'>('exports');
   const [results, setResults] = useState<any[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const load = async () => {
-    const resRes = await apiClient.get('/results').catch(() => ({ results: [] }));
-    setResults(resRes.results || []);
+    setErrorMsg(null);
+    try {
+      const resRes = await apiClient.get('/results');
+      setResults(resRes.results || []);
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Unable to load submitted examination mark sheets.');
+    }
   };
 
   useEffect(() => {
@@ -255,9 +287,27 @@ export const ExamOfficerPortal: React.FC<{ onNavigate: NavigateFn }> = ({ onNavi
   }, [currentSchool.id]);
 
   const handleVerify = async (id: string) => {
-    await apiClient.patch(`/results/${id}/approve`, { status: 'verified' });
-    setMsg('Result verified and ready for report card generation.');
-    await load();
+    setErrorMsg(null);
+    setMsg(null);
+    try {
+      await apiClient.patch(`/results/${id}/approve`, { status: 'verified' });
+      setMsg('Result verified and ready for report card generation.');
+      await load();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to verify result.');
+    }
+  };
+
+  const handleReturnMark = async (id: string) => {
+    setErrorMsg(null);
+    setMsg(null);
+    try {
+      await apiClient.patch(`/results/${id}/approve`, { status: 'draft' });
+      setMsg('Result returned to teacher as draft for correction.');
+      await load();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to return result for correction.');
+    }
   };
 
   return (
@@ -268,22 +318,26 @@ export const ExamOfficerPortal: React.FC<{ onNavigate: NavigateFn }> = ({ onNavi
           <h1 className="text-2xl font-bold text-slate-900">Exams, Mark Verification &amp; Report Card Broadsheets</h1>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => setTab('exports')} className={`px-3 py-1.5 text-xs font-semibold rounded-lg border ${tab === 'exports' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'}`}>
+          <button type="button" onClick={() => setTab('exports')} className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${tab === 'exports' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}>
             Report Card Exports
           </button>
-          <button type="button" onClick={() => setTab('marks')} className={`px-3 py-1.5 text-xs font-semibold rounded-lg border ${tab === 'marks' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'}`}>
+          <button type="button" onClick={() => setTab('marks')} className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${tab === 'marks' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}>
             Mark Sheets ({results.length})
           </button>
-          <button type="button" onClick={() => setTab('exams')} className={`px-3 py-1.5 text-xs font-semibold rounded-lg border ${tab === 'exams' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'}`}>
+          <button type="button" onClick={() => setTab('exams')} className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${tab === 'exams' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}`}>
             Exam Schedules &amp; Halls
           </button>
-          <button type="button" onClick={() => onNavigate('super_report_cards')} className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-700 text-white hover:bg-blue-800">
+          <button type="button" onClick={load} className="min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer">
+            Refresh
+          </button>
+          <button type="button" onClick={() => onNavigate('super_report_cards')} className="min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-700 text-white hover:bg-blue-800 cursor-pointer">
             Open Report Card Studio
           </button>
         </div>
       </div>
 
       {msg && <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800">{msg}</div>}
+      {errorMsg && <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">{errorMsg}</div>}
 
       {tab === 'exports' && (
         <ReportCardExportPanel
@@ -321,9 +375,12 @@ export const ExamOfficerPortal: React.FC<{ onNavigate: NavigateFn }> = ({ onNavi
                   <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold">{r.total_score}/{r.max_score || 100}</td>
                   <td className="py-2.5 px-4 font-bold text-blue-700">{r.grade_letter}</td>
                   <td className="py-2.5 px-4 capitalize">{r.status}</td>
-                  <td className="py-2.5 px-4 text-right">
+                  <td className="py-2.5 px-4 text-right space-x-2">
                     {r.status === 'submitted' ? (
-                      <button type="button" onClick={() => handleVerify(r.id)} className="text-emerald-700 font-semibold hover:underline">Mark Verified</button>
+                      <>
+                        <button type="button" onClick={() => handleVerify(r.id)} className="text-emerald-700 font-semibold hover:underline cursor-pointer">Mark Verified</button>
+                        <button type="button" onClick={() => handleReturnMark(r.id)} className="text-rose-600 font-semibold hover:underline cursor-pointer">Return for Correction</button>
+                      </>
                     ) : (
                       <span className="text-slate-400 capitalize">{r.status}</span>
                     )}
@@ -349,16 +406,38 @@ export const AcademicCoordinatorPortal: React.FC<{ onNavigate: NavigateFn }> = (
   const [tab, setTab] = useState<'timetable' | 'lessons' | 'attendance' | 'exports'>('timetable');
   const [lessonPlans, setLessonPlans] = useState<any[]>([]);
   const [attendance, setAttendance] = useState<any[]>([]);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    Promise.all([
-      apiClient.get('/lesson-plans').catch(() => ({ lessonPlans: [] })),
-      apiClient.get('/attendance/students').catch(() => ({ attendance: [] })),
-    ]).then(([lp, att]) => {
+  const load = async () => {
+    setErrorMsg(null);
+    try {
+      const [lp, att] = await Promise.all([
+        apiClient.get('/lesson-plans').catch(() => ({ lessonPlans: [] })),
+        apiClient.get('/attendance/students').catch(() => ({ attendance: [] })),
+      ]);
       setLessonPlans(lp.lessonPlans || []);
       setAttendance(att.attendance || []);
-    });
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Unable to load academic coordination data.');
+    }
+  };
+
+  useEffect(() => {
+    load();
   }, [currentSchool.id]);
+
+  const handleReviewLesson = async (id: string, status: 'approved' | 'rejected') => {
+    setErrorMsg(null);
+    setMsg(null);
+    try {
+      await apiClient.patch(`/lesson-plans/${id}`, { status });
+      setMsg(`Lesson plan ${status === 'approved' ? 'approved' : 'returned for revision'}.`);
+      await load();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to update lesson plan status.');
+    }
+  };
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6">
@@ -378,15 +457,25 @@ export const AcademicCoordinatorPortal: React.FC<{ onNavigate: NavigateFn }> = (
               key={key}
               type="button"
               onClick={() => setTab(key)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border ${
+              className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
                 tab === key ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
             >
               {label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={load}
+            className="min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            Refresh
+          </button>
         </div>
       </div>
+
+      {msg && <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800">{msg}</div>}
+      {errorMsg && <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">{errorMsg}</div>}
 
       {tab === 'timetable' && <OperationsModulesSuite viewKey="ops_timetable" />}
 
@@ -404,7 +493,19 @@ export const AcademicCoordinatorPortal: React.FC<{ onNavigate: NavigateFn }> = (
                 <div className="font-bold text-slate-900">{lp.title} · {lp.subject_name} ({lp.section_name})</div>
                 <div className="text-slate-500">{lp.teacher_name} · {lp.week_label} · {lp.objectives}</div>
               </div>
-              <span className="font-semibold capitalize text-blue-700">{lp.status}</span>
+              <div className="flex items-center gap-3 shrink-0">
+                <span className="font-semibold capitalize text-blue-700">{lp.status}</span>
+                {lp.status === 'submitted' && (
+                  <>
+                    <button type="button" onClick={() => handleReviewLesson(lp.id, 'approved')} className="text-emerald-700 font-semibold hover:underline cursor-pointer">
+                      Approve
+                    </button>
+                    <button type="button" onClick={() => handleReviewLesson(lp.id, 'rejected')} className="text-rose-600 font-semibold hover:underline cursor-pointer">
+                      Return
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           ))}
         </div>
@@ -457,6 +558,7 @@ export const StudentSupportDutyPortal: React.FC<{
   const [msgForm, setMsgForm] = useState({ recipientRoleOrId: 'principal', subject: '', body: '' });
   const [meetingForm, setMeetingForm] = useState({ title: '', meetingDate: new Date().toISOString().slice(0, 10), location: mode === 'clinic' ? 'Campus Clinic' : 'Counseling Office', agenda: '' });
   const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const meta = {
     welfare: {
@@ -479,17 +581,22 @@ export const StudentSupportDutyPortal: React.FC<{
   const Icon = meta.icon;
 
   const load = async () => {
-    const [stuRes, discRes, attRes, cmRes] = await Promise.all([
-      apiClient.get('/students').catch(() => ({ students: [] })),
-      apiClient.get('/discipline').catch(() => ({ cases: [] })),
-      apiClient.get('/attendance/students').catch(() => ({ attendance: [] })),
-      apiClient.get('/comms/overview').catch(() => ({ meetings: [], messages: [] })),
-    ]);
-    setStudents(stuRes.students || []);
-    setCases(discRes.cases || []);
-    setAttendance(attRes.attendance || []);
-    setMeetings(cmRes.meetings || []);
-    setMessages(cmRes.messages || []);
+    setErrorMsg(null);
+    try {
+      const [stuRes, discRes, attRes, cmRes] = await Promise.all([
+        apiClient.get('/students').catch(() => ({ students: [] })),
+        apiClient.get('/discipline').catch(() => ({ cases: [] })),
+        apiClient.get('/attendance/students').catch(() => ({ attendance: [] })),
+        apiClient.get('/comms/overview').catch(() => ({ meetings: [], messages: [] })),
+      ]);
+      setStudents(stuRes.students || []);
+      setCases(discRes.cases || []);
+      setAttendance(attRes.attendance || []);
+      setMeetings(cmRes.meetings || []);
+      setMessages(cmRes.messages || []);
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Unable to load student support records.');
+    }
   };
 
   useEffect(() => {
@@ -498,18 +605,30 @@ export const StudentSupportDutyPortal: React.FC<{
 
   const handleSendMsg = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiClient.post('/comms/messages', msgForm);
-    setMsgForm({ recipientRoleOrId: 'principal', subject: '', body: '' });
-    setNotice('Advisory memo dispatched securely.');
-    await load();
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      await apiClient.post('/comms/messages', msgForm);
+      setMsgForm({ recipientRoleOrId: 'principal', subject: '', body: '' });
+      setNotice('Advisory memo dispatched securely.');
+      await load();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to dispatch advisory memo.');
+    }
   };
 
   const handleScheduleMeeting = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiClient.post('/comms/meetings', meetingForm);
-    setMeetingForm({ ...meetingForm, title: '', agenda: '' });
-    setNotice('Support appointment scheduled.');
-    await load();
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      await apiClient.post('/comms/meetings', meetingForm);
+      setMeetingForm({ ...meetingForm, title: '', agenda: '' });
+      setNotice('Support appointment scheduled.');
+      await load();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to schedule support appointment.');
+    }
   };
 
   const filteredStudents = students.filter((s) =>
@@ -530,6 +649,7 @@ export const StudentSupportDutyPortal: React.FC<{
       </div>
 
       {notice && <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800">{notice}</div>}
+      {errorMsg && <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">{errorMsg}</div>}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -682,6 +802,7 @@ export const CampusOperationsDutyPortal: React.FC<{
   const [messages, setMessages] = useState<any[]>([]);
   const [memo, setMemo] = useState({ recipientRoleOrId: 'principal', subject: '', body: '' });
   const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showExports, setShowExports] = useState(false);
 
   const canExportReports = hasPerm('results', 'export') || hasPerm('results', 'approve');
@@ -758,14 +879,19 @@ export const CampusOperationsDutyPortal: React.FC<{
   const Icon = cfg.icon;
 
   const loadSummary = async () => {
-    const [stu, att, cm] = await Promise.all([
-      apiClient.get('/students').catch(() => ({ students: [] })),
-      apiClient.get('/attendance/students').catch(() => ({ attendance: [] })),
-      apiClient.get('/comms/overview').catch(() => ({ messages: [] })),
-    ]);
-    setStudentsCount((stu.students || []).length);
-    setAttendanceCount((att.attendance || []).length);
-    setMessages(cm.messages || []);
+    setErrorMsg(null);
+    try {
+      const [stu, att, cm] = await Promise.all([
+        apiClient.get('/students').catch(() => ({ students: [] })),
+        apiClient.get('/attendance/students').catch(() => ({ attendance: [] })),
+        apiClient.get('/comms/overview').catch(() => ({ messages: [] })),
+      ]);
+      setStudentsCount((stu.students || []).length);
+      setAttendanceCount((att.attendance || []).length);
+      setMessages(cm.messages || []);
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Unable to load duty portal summary.');
+    }
   };
 
   useEffect(() => {
@@ -774,10 +900,16 @@ export const CampusOperationsDutyPortal: React.FC<{
 
   const handleDispatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiClient.post('/comms/messages', memo);
-    setMemo({ recipientRoleOrId: 'principal', subject: '', body: '' });
-    setNotice('Department advisory sent successfully.');
-    await loadSummary();
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      await apiClient.post('/comms/messages', memo);
+      setMemo({ recipientRoleOrId: 'principal', subject: '', body: '' });
+      setNotice('Department advisory sent successfully.');
+      await loadSummary();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to dispatch department advisory.');
+    }
   };
 
   return (
@@ -825,6 +957,11 @@ export const CampusOperationsDutyPortal: React.FC<{
         {notice && (
           <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800">
             {notice}
+          </div>
+        )}
+        {errorMsg && (
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+            {errorMsg}
           </div>
         )}
 

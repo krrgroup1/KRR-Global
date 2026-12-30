@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import http from 'http';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -30,6 +31,9 @@ import { buildDeveloperMarketplaceRouter } from './server/routesDeveloperMarketp
 import { buildWhatsappRouter } from './server/routesWhatsapp.ts';
 import { buildEducationRouter } from './server/routesEducation.ts';
 import { buildTeachersRouter } from './server/routesTeachers.ts';
+import { buildVirtualClassroomRouter } from './server/routesVirtualClassroom.ts';
+import { attachVcWebSocketServer } from './server/services/vcRealtimeHub.ts';
+import { hydratePlatformRuntimeConfigs } from './server/services/platformConfigService.ts';
 import {
   getPrimaryDomain,
   getResolvedDomainConfig,
@@ -50,6 +54,7 @@ async function ensureNeonReady(): Promise<void> {
     throw err;
   }
   await initializeDatabase();
+  await hydratePlatformRuntimeConfigs();
   if (!seedDone) {
     if (!seedPromise) {
       seedPromise = seedDatabaseIfEmpty()
@@ -96,7 +101,7 @@ export async function createApp(): Promise<express.Express> {
   app.use(async (req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), display-capture=(self), geolocation=()');
     const origin = req.headers.origin;
     if (origin) {
       const domainCfg = await getResolvedDomainConfig().catch(() => null);
@@ -350,6 +355,7 @@ export async function createApp(): Promise<express.Express> {
   apiRouter.use(buildWhatsappRouter());
   apiRouter.use(buildEducationRouter());
   apiRouter.use(buildTeachersRouter());
+  apiRouter.use(buildVirtualClassroomRouter());
 
   app.use('/api/v1', apiRouter);
   app.use('/api', apiRouter);
@@ -453,8 +459,10 @@ if (isMainModule) {
   const HOST = cliHost || process.env.HOST || '0.0.0.0';
   getInitializedApp()
     .then((app) => {
-      app.listen(PORT, HOST, () => {
-        console.log(`KRR Global SMIS server listening on http://${HOST}:${PORT} (engine=${getActiveEngine()})`);
+      const server = http.createServer(app);
+      attachVcWebSocketServer(server);
+      server.listen(PORT, HOST, () => {
+        console.log(`KRR Global SMIS server listening on http://${HOST}:${PORT} (engine=${getActiveEngine()}, ws=/api/vc-ws)`);
       });
     })
     .catch((err) => {
