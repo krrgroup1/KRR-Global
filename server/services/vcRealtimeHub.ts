@@ -249,16 +249,27 @@ async function handleSocketMessage(client: ConnectedClient, rawData: string) {
     return;
   }
 
-  // Lightweight live pointer/cursor preview on whiteboard (ephemeral, only if authorized to draw)
+  // Lightweight live pointer/cursor preview on whiteboard (ephemeral, strictly respects board_mode)
   if (event === 'wb:cursor') {
     const isHost = client.roleInRoom === 'host' || client.roleInRoom === 'co_teacher';
     let allowed = isHost;
     if (!allowed) {
-      const pRow = await dbQueryOne<any>(
-        `SELECT can_draw FROM vc_participants WHERE session_id = ? AND user_id = ?`,
-        [client.sessionId, client.userId]
+      const sessRow = await dbQueryOne<any>(
+        `SELECT board_mode FROM vc_sessions WHERE id = ?`,
+        [client.sessionId]
       ).catch(() => null);
-      allowed = Boolean(pRow?.can_draw);
+      const boardMode = String(sessRow?.board_mode || 'teacher_only');
+      if (boardMode === 'read_only') {
+        allowed = false;
+      } else if (boardMode === 'collaborative') {
+        allowed = true;
+      } else {
+        const pRow = await dbQueryOne<any>(
+          `SELECT can_draw FROM vc_participants WHERE session_id = ? AND user_id = ?`,
+          [client.sessionId, client.userId]
+        ).catch(() => null);
+        allowed = Boolean(pRow?.can_draw);
+      }
     }
     if (!allowed) return;
     broadcastToSession(

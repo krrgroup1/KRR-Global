@@ -36,6 +36,18 @@ import {
   PenTool,
   X,
   AlertTriangle,
+  Clock,
+  Coffee,
+  Columns2,
+  Eye,
+  Grid2x2,
+  Pin,
+  RefreshCw,
+  Timer,
+  UserCheck,
+  Accessibility,
+  Volume2,
+  HandMetal,
 } from 'lucide-react';
 import {
   Room,
@@ -88,6 +100,7 @@ interface RemoteMediaStreamItem {
 }
 
 type SideTab = 'people' | 'chat' | 'polls' | 'breakouts' | 'materials' | 'recordings';
+type LayoutMode = 'full' | 'whiteboard_fullscreen' | 'presentation' | 'speaker' | 'grid' | 'split';
 
 const EMOJIS = ['👍', '👏', '🎉', '❓', '❤️', '✋'];
 
@@ -234,6 +247,23 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
   const [abuseReason, setAbuseReason] = useState('');
   const [isRecordingActive, setIsRecordingActive] = useState(false);
 
+  // Layouts, timer, stopwatch, break banner, request unmute, accessibility
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>('full');
+  const [hideVideoStrip, setHideVideoStrip] = useState(false);
+  const [timerModalOpen, setTimerModalOpen] = useState(false);
+  const [timerMinutes, setTimerMinutes] = useState(5);
+  const [timerLabelInput, setTimerLabelInput] = useState('Class Exercise');
+  const [timerIsBreak, setTimerIsBreak] = useState(false);
+  const [timerRemainingSec, setTimerRemainingSec] = useState<number | null>(null);
+  const [timerBannerLabel, setTimerBannerLabel] = useState('');
+  const [stopwatchOn, setStopwatchOn] = useState(false);
+  const [stopwatchSec, setStopwatchSec] = useState(0);
+  const [unmutePromptFrom, setUnmutePromptFrom] = useState<string | null>(null);
+  const [a11yOpen, setA11yOpen] = useState(false);
+  const [fontScale, setFontScale] = useState<'normal' | 'large' | 'xlarge'>('normal');
+  const [highContrast, setHighContrast] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(false);
+
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lkRoomRef = useRef<Room | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -252,7 +282,11 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
     [participants, currentUserId]
   );
 
-  const canDraw = isHost || Boolean(meParticipant?.canDraw) || Boolean(session?.whiteboardEditors?.includes(currentUserId));
+  const canDraw =
+    isHost ||
+    session?.boardMode === 'collaborative' ||
+    (session?.boardMode !== 'read_only' &&
+      (Boolean(meParticipant?.canDraw) || Boolean(session?.whiteboardEditors?.includes(currentUserId))));
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -265,9 +299,18 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
       setSession(data.session);
       setMyRole(data.myRoleInRoom || 'student');
       setParticipants(data.participants || []);
-      setOnlineUserIds(new Set(data.onlineUsers || []));
+      setOnlineUserIds(
+        new Set(
+          (data.onlineUsers || []).map((u: any) => (typeof u === 'string' ? u : u?.userId)).filter(Boolean)
+        )
+      );
       setPages(data.whiteboardPages || []);
       setActivePageId((cur) => cur || data.session?.activeBoardPageId || data.whiteboardPages?.[0]?.id || '');
+      if (data.session?.timerEndAt) {
+        const diff = Math.max(0, Math.round((new Date(data.session.timerEndAt).getTime() - Date.now()) / 1000));
+        setTimerRemainingSec(diff > 0 ? diff : null);
+        setTimerBannerLabel(data.session.timerLabel || 'Lesson Timer');
+      }
       setChat(data.chat || []);
       setPolls(data.polls || []);
       setBreakouts(data.breakoutRooms || []);
@@ -368,9 +411,11 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
       pc.onicecandidate = (ev) => {
         if (ev.candidate) {
           sendWs({
-            type: 'webrtc:signal',
-            targetUserId: peerUserId,
-            signal: { type: 'candidate', candidate: ev.candidate },
+            event: 'webrtc:signal',
+            payload: {
+              targetUserId: peerUserId,
+              signal: { type: 'candidate', candidate: ev.candidate },
+            },
           });
         }
       };
@@ -401,9 +446,11 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
           .then((offer) => pc.setLocalDescription(offer).then(() => offer))
           .then((offer) => {
             sendWs({
-              type: 'webrtc:signal',
-              targetUserId: peerUserId,
-              signal: { type: 'offer', sdp: offer.sdp },
+              event: 'webrtc:signal',
+              payload: {
+                targetUserId: peerUserId,
+                signal: { type: 'offer', sdp: offer.sdp },
+              },
             });
           })
           .catch(() => {});
@@ -424,7 +471,8 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
     const handleRealtimeEvent = (evtType: string, payload: any) => {
       if (!evtType) return;
       if (evtType === 'presence:sync') {
-        setOnlineUserIds(new Set(payload?.onlineUsers || []));
+        const ids = (payload?.onlineUsers || []).map((u: any) => (typeof u === 'string' ? u : u?.userId)).filter(Boolean);
+        setOnlineUserIds(new Set(ids));
       } else if (evtType === 'user:joined') {
         if (payload?.userId) {
           setOnlineUserIds((s) => new Set([...Array.from(s), payload.userId]));
@@ -470,6 +518,24 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
         setSession(payload.session);
         if (payload.session.activeStage) setActiveStage(payload.session.activeStage);
         if (payload.session.activeBoardPageId) setActivePageId(payload.session.activeBoardPageId);
+      } else if (evtType === 'control:request_unmute') {
+        setUnmutePromptFrom(payload?.fromName || 'Teacher');
+      } else if (evtType === 'timer:updated') {
+        if (payload?.timerEndAt) {
+          const diff = Math.max(0, Math.round((new Date(payload.timerEndAt).getTime() - Date.now()) / 1000));
+          setTimerRemainingSec(diff > 0 ? diff : null);
+          setTimerBannerLabel(payload.timerLabel || 'Lesson Timer');
+          setTimerIsBreak(Boolean(payload.isBreak));
+          showToast(
+            payload.isBreak
+              ? `☕ ${payload.timerLabel || 'Short Break'}`
+              : `⏱ ${payload.timerLabel || 'Timer started'}`
+          );
+        } else {
+          setTimerRemainingSec(null);
+          setTimerBannerLabel('');
+          setTimerIsBreak(false);
+        }
       } else if (evtType === 'control:mute_all' && !isHost) {
         setMicOn(false);
         localStreamRef.current?.getAudioTracks().forEach((tr) => (tr.enabled = false));
@@ -483,6 +549,12 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
               if (pg.objects.some((o) => o.id === payload.object.id)) return pg;
               return { ...pg, objects: [...pg.objects, payload.object] };
             }
+            if (payload.op === 'update' && payload.object?.id) {
+              return {
+                ...pg,
+                objects: pg.objects.map((o) => (o.id === payload.object.id ? { ...o, ...payload.object } : o)),
+              };
+            }
             if (payload.op === 'delete' && payload.objectId) {
               return { ...pg, objects: pg.objects.filter((o) => o.id !== payload.objectId) };
             }
@@ -493,13 +565,40 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
               return { ...pg, objects: payload.objects };
             }
             if (payload.op === 'background' && payload.backgroundType) {
-              return { ...pg, backgroundType: payload.backgroundType };
+              return {
+                ...pg,
+                backgroundType: payload.backgroundType,
+                backgroundColor: payload.backgroundColor ?? pg.backgroundColor,
+                gridColor: payload.gridColor ?? pg.gridColor,
+                backgroundImageUrl:
+                  payload.backgroundImageUrl !== undefined ? payload.backgroundImageUrl : pg.backgroundImageUrl,
+              };
             }
             return pg;
           })
         );
       } else if (evtType === 'wb:page_added' && payload?.page) {
         setPages((prev) => (prev.some((p) => p.id === payload.page.id) ? prev : [...prev, payload.page]));
+      } else if (evtType === 'wb:page_updated' && payload?.page) {
+        setPages((prev) => prev.map((p) => (p.id === payload.page.id ? payload.page : p)));
+      } else if (evtType === 'wb:pages_reordered' && Array.isArray(payload?.pages)) {
+        setPages(payload.pages);
+      } else if (evtType === 'wb:page_deleted' && payload?.pageId) {
+        setPages((prev) => prev.filter((p) => p.id !== payload.pageId));
+        if (payload.activeBoardPageId) setActivePageId(payload.activeBoardPageId);
+      } else if (evtType === 'wb:restored' && Array.isArray(payload?.pages)) {
+        setPages(payload.pages);
+        if (payload.activeBoardPageId) setActivePageId(payload.activeBoardPageId);
+        showToast(lang === 'fr' ? 'Tableau restauré par le professeur.' : `Teacher loaded saved board: ${payload.title || ''}`);
+      } else if (evtType === 'wb:permission_bulk') {
+        setParticipants((prev) =>
+          prev.map((p) => (p.role_in_room === 'student' ? { ...p, canDraw: Boolean(payload.canDraw) } : p))
+        );
+        showToast(
+          payload.canDraw
+            ? lang === 'fr' ? 'Tableau ouvert à toute la classe.' : 'Collaborative whiteboard enabled for all students.'
+            : lang === 'fr' ? 'Tableau verrouillé (professeur seul).' : 'Whiteboard locked to teacher only.'
+        );
       } else if (evtType === 'wb:permission' && payload?.userId) {
         setParticipants((prev) =>
           prev.map((p) => (p.user_id === payload.userId ? { ...p, canDraw: Boolean(payload.canDraw) } : p))
@@ -562,9 +661,11 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
             .then((ans) => pc.setLocalDescription(ans).then(() => ans))
             .then((ans) => {
               sendWs({
-                type: 'webrtc:signal',
-                targetUserId: fromId,
-                signal: { type: 'answer', sdp: ans.sdp },
+                event: 'webrtc:signal',
+                payload: {
+                  targetUserId: fromId,
+                  signal: { type: 'answer', sdp: ans.sdp },
+                },
               });
             })
             .catch(() => {});
@@ -581,14 +682,16 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
       setWsState('sse');
       const es = new EventSource(`${getApiBaseUrl()}/vc/sessions/${sessionId}/stream?token=${encodeURIComponent(token)}`);
       sseRef.current = es;
-      es.onmessage = (e) => {
+      const onVcMsg = (e: MessageEvent) => {
         try {
           const parsed = JSON.parse(e.data);
-          handleRealtimeEvent(parsed.event, parsed.payload);
+          handleRealtimeEvent(parsed.event || parsed.type, parsed.payload);
         } catch {
           // ignore
         }
       };
+      es.addEventListener('vc', onVcMsg as any);
+      es.onmessage = onVcMsg;
     };
 
     const connectWs = () => {
@@ -609,7 +712,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
         ws.onmessage = (e) => {
           try {
             const msg = JSON.parse(e.data);
-            handleRealtimeEvent(msg.type, msg.payload);
+            handleRealtimeEvent(msg.event || msg.type, msg.payload);
           } catch {
             // ignore
           }
@@ -808,6 +911,100 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
     }, 30_000);
     return () => window.clearInterval(iv);
   }, [sessionId, connectionMode]);
+
+  // Countdown timer tick (synced from server timerEndAt)
+  useEffect(() => {
+    if (timerRemainingSec === null) return;
+    if (timerRemainingSec <= 0) {
+      showToast(timerIsBreak ? '☕ Break time is over!' : `⏱ ${timerBannerLabel || 'Timer'} finished!`);
+      setTimerRemainingSec(null);
+      return;
+    }
+    const id = window.setTimeout(() => setTimerRemainingSec((s) => (s === null ? null : s - 1)), 1000);
+    return () => window.clearTimeout(id);
+  }, [timerRemainingSec, timerIsBreak, timerBannerLabel, showToast]);
+
+  // Local lesson stopwatch tick
+  useEffect(() => {
+    if (!stopwatchOn) return;
+    const id = window.setInterval(() => setStopwatchSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [stopwatchOn]);
+
+  const formatMmSs = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
+  const handleLayoutChange = (next: LayoutMode) => {
+    setLayoutMode(next);
+    if (next === 'whiteboard_fullscreen') {
+      setActiveStage('whiteboard');
+      setSideOpen(false);
+    } else if (next === 'split') {
+      setActiveStage('whiteboard');
+      setSideOpen(true);
+    } else if (next === 'presentation') {
+      setActiveStage('screen');
+    } else if (next === 'grid' || next === 'speaker') {
+      setActiveStage('video');
+    }
+  };
+
+  const handleStartSharedTimer = async (clear = false) => {
+    try {
+      await apiClient.post(`/vc/sessions/${sessionId}/timer`, {
+        clear,
+        durationSeconds: clear ? 0 : Math.max(10, timerMinutes * 60),
+        label: timerIsBreak ? timerLabelInput || 'Short Break' : timerLabelInput || 'Lesson Timer',
+        isBreak: timerIsBreak,
+      });
+      setTimerModalOpen(false);
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to update classroom timer.');
+    }
+  };
+
+  const handleReconnect = async () => {
+    showToast(lang === 'fr' ? 'Reconnexion en cours...' : 'Reconnecting classroom...');
+    await loadSnapshot();
+    if (wsRef.current) {
+      try {
+        wsRef.current.close();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handleLowerAllHands = async () => {
+    try {
+      await apiClient.post(`/vc/sessions/${sessionId}/lower-all-hands`, {});
+      setParticipants((prev) => prev.map((p) => ({ ...p, handRaised: false })));
+      showToast(lang === 'fr' ? 'Toutes les mains abaissées.' : 'All raised hands lowered.');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not lower hands.');
+    }
+  };
+
+  const handleRequestUnmute = async (userId: string) => {
+    try {
+      await apiClient.post(`/vc/sessions/${sessionId}/participants/${userId}/request-unmute`, {});
+      showToast(lang === 'fr' ? 'Demande envoyée à l\'élève.' : 'Sent polite unmute request to student.');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not request unmute.');
+    }
+  };
+
+  const handleBoardModeChange = async (mode: 'teacher_only' | 'collaborative' | 'read_only') => {
+    await handleToggleSessionControl({ boardMode: mode });
+    if (mode === 'collaborative') {
+      await apiClient.post(`/vc/sessions/${sessionId}/whiteboard/grant-all-draw`, {}).catch(() => {});
+    } else if (mode === 'teacher_only') {
+      await apiClient.post(`/vc/sessions/${sessionId}/whiteboard/revoke-all-draw`, {}).catch(() => {});
+    }
+  };
 
   const handleToggleMic = async () => {
     const next = !micOn;
@@ -1259,10 +1456,17 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
     );
   }
 
+  const fontScaleCls = fontScale === 'xlarge' ? 'text-[17px]' : fontScale === 'large' ? 'text-[15px]' : '';
+
   return (
-    <div ref={rootRef} className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col overflow-hidden">
+    <div
+      ref={rootRef}
+      className={`fixed inset-0 z-50 flex flex-col overflow-hidden ${
+        highContrast ? 'bg-black text-white contrast-125' : 'bg-slate-950 text-white'
+      } ${reducedMotion ? 'motion-reduce' : ''} ${fontScaleCls}`}
+    >
       {/* Top Bar */}
-      <header className="h-14 px-3 sm:px-4 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+      <header className="h-14 px-2.5 sm:px-4 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <span className={`hidden sm:inline-flex text-[10px] font-bold px-2 py-0.5 rounded border shrink-0 ${levelTheme.badge}`}>
             {lang === 'fr' ? levelTheme.labelFr : levelTheme.labelEn}
@@ -1305,7 +1509,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
               key={id}
               type="button"
               onClick={() => handleSwitchStage(id)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
                 activeStage === id ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-slate-700'
               }`}
             >
@@ -1315,8 +1519,63 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
           ))}
         </div>
 
-        {/* Right status */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Right Controls: Layout, Timer, Stopwatch, Reconnect, A11y, Connection */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <select
+            value={layoutMode}
+            onChange={(e) => handleLayoutChange(e.target.value as LayoutMode)}
+            className="hidden xl:block bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-semibold text-white cursor-pointer"
+            title="Classroom Layout Mode"
+          >
+            <option value="full">Full Classroom</option>
+            <option value="whiteboard_fullscreen">Max Whiteboard</option>
+            <option value="presentation">Presentation</option>
+            <option value="speaker">Speaker Focus</option>
+            <option value="grid">Video Grid</option>
+            <option value="split">Split View</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setStopwatchOn((v) => !v)}
+            className={`hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-mono cursor-pointer ${
+              stopwatchOn ? 'bg-blue-900/60 border-blue-500 text-blue-200' : 'bg-slate-800 border-slate-700 text-slate-300'
+            }`}
+            title="Lesson Stopwatch (Click to start/pause)"
+          >
+            <Clock className="w-3 h-3" />
+            {formatMmSs(stopwatchSec)}
+          </button>
+
+          {isHost && (
+            <button
+              type="button"
+              onClick={() => setTimerModalOpen(true)}
+              className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 hover:bg-slate-700 cursor-pointer"
+              title="Shared Countdown Timer / Break Banner"
+            >
+              <Timer className="w-3.5 h-3.5 text-amber-300" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleReconnect}
+            className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 hover:bg-slate-700 cursor-pointer"
+            title="Reconnect audio/sync"
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-slate-300" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setA11yOpen(true)}
+            className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 hover:bg-slate-700 cursor-pointer"
+            title="Accessibility Settings (Font Size, High Contrast)"
+          >
+            <Accessibility className="w-3.5 h-3.5 text-sky-300" />
+          </button>
+
           <span
             title={
               connectionMode === 'livekit'
@@ -1356,6 +1615,53 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
           </button>
         </div>
       </header>
+
+      {/* Synced Shared Timer / Break Banner */}
+      {timerRemainingSec !== null && (
+        <div
+          className={`px-4 py-1.5 text-xs font-bold flex items-center justify-center gap-3 shrink-0 ${
+            timerIsBreak ? 'bg-amber-500 text-slate-950' : 'bg-indigo-700 text-white'
+          }`}
+        >
+          {timerIsBreak ? <Coffee className="w-4 h-4" /> : <Timer className="w-4 h-4" />}
+          <span>{timerBannerLabel || 'Lesson Timer'}</span>
+          <span className="font-mono text-sm px-2 py-0.5 rounded bg-black/20">{formatMmSs(timerRemainingSec)}</span>
+          {isHost && (
+            <button
+              type="button"
+              onClick={() => handleStartSharedTimer(true)}
+              className="text-[10px] underline ml-2 cursor-pointer"
+            >
+              Stop
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Privacy-respecting Teacher Request Unmute Banner */}
+      {unmutePromptFrom && (
+        <div className="bg-emerald-700 text-white px-4 py-2 text-xs font-bold flex items-center justify-center gap-3 shrink-0">
+          <Volume2 className="w-4 h-4" />
+          <span>{unmutePromptFrom} is inviting you to unmute your microphone.</span>
+          <button
+            type="button"
+            onClick={() => {
+              setUnmutePromptFrom(null);
+              if (!micOn) handleToggleMic();
+            }}
+            className="px-3 py-1 rounded bg-white text-emerald-800 font-bold cursor-pointer"
+          >
+            Unmute My Mic
+          </button>
+          <button
+            type="button"
+            onClick={() => setUnmutePromptFrom(null)}
+            className="text-emerald-100 underline cursor-pointer"
+          >
+            Keep Muted
+          </button>
+        </div>
+      )}
 
       {/* Honest direct WebRTC notice if LiveKit SFU not configured */}
       {connectionMode === 'direct_webrtc' && (
@@ -1399,13 +1705,14 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
           </div>
 
           {activeStage === 'whiteboard' ? (
-            <div className="flex-1 min-h-[420px] text-slate-900">
+            <div className="flex-1 min-h-[480px] text-slate-900">
               <InteractiveWhiteboard
                 sessionId={sessionId}
                 pages={pages}
                 activePageId={activePageId}
                 canDraw={canDraw}
                 isHost={isHost}
+                boardMode={session?.boardMode || 'teacher_only'}
                 lang={lang}
                 userId={currentUserId}
                 onPagesChange={setPages}
@@ -1413,13 +1720,21 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                   setActivePageId(pid);
                   if (isHost) handleToggleSessionControl({ activeBoardPageId: pid });
                 }}
+                onBoardModeChange={handleBoardModeChange}
                 remoteCursor={remoteCursor}
-                onSendCursor={(x, y, pageId) => sendWs({ type: 'wb:cursor', x, y, pageId })}
+                onSendCursor={(x, y, pageId) => sendWs({ event: 'wb:cursor', payload: { x, y, pageId } })}
               />
             </div>
           ) : activeStage === 'screen' ? (
             <div className="flex-1 flex flex-col gap-2 min-h-0">
-              <div className="flex-1 bg-black rounded-xl overflow-hidden flex items-center justify-center">
+              <div className="flex-1 bg-black rounded-xl overflow-hidden flex items-center justify-center relative">
+                <button
+                  type="button"
+                  onClick={() => setHideVideoStrip((v) => !v)}
+                  className="absolute top-2 right-2 z-10 px-2.5 py-1 rounded bg-slate-900/80 border border-slate-700 text-[10px] font-semibold cursor-pointer"
+                >
+                  {hideVideoStrip ? 'Show Cameras' : 'Hide Cameras'}
+                </button>
                 {localScreenStream ? (
                   <VideoTile stream={localScreenStream} name="Your Screen" muted isScreen badge="Sharing" />
                 ) : screenStreamItem ? (
@@ -1432,15 +1747,17 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                   </div>
                 )}
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2 shrink-0">
-                <VideoTile stream={localStream} name={`${currentUserName} (You)`} muted mirrored compact badge={isHost ? 'Host' : undefined} />
-                {remoteStreams
-                  .filter((r) => !r.isScreen)
-                  .slice(0, 5)
-                  .map((r) => (
-                    <VideoTile key={r.id} stream={r.stream} name={r.name} compact isSpeaking={r.id.startsWith(activeSpeakerId || '___')} />
-                  ))}
-              </div>
+              {!hideVideoStrip && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2 shrink-0">
+                  <VideoTile stream={localStream} name={`${currentUserName} (You)`} muted mirrored compact badge={isHost ? 'Host' : undefined} />
+                  {remoteStreams
+                    .filter((r) => !r.isScreen)
+                    .slice(0, 5)
+                    .map((r) => (
+                      <VideoTile key={r.id} stream={r.stream} name={r.name} compact isSpeaking={r.id.startsWith(activeSpeakerId || '___')} />
+                    ))}
+                </div>
+              )}
             </div>
           ) : activeStage === 'materials' ? (
             <div className="flex-1 bg-white text-slate-900 rounded-xl p-4 overflow-y-auto space-y-3">
@@ -1482,25 +1799,32 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
               )}
             </div>
           ) : (
-            <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 content-start">
-              <VideoTile
-                stream={localStream}
-                name={`${currentUserName} (You)`}
-                muted
-                mirrored
-                isSpeaking={activeSpeakerId === currentUserId}
-                badge={isHost ? 'Host' : handRaised ? 'Hand' : undefined}
-              />
+            <div className={`flex-1 ${layoutMode === 'speaker' ? 'flex flex-col gap-3' : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 content-start'}`}>
+              <div className={layoutMode === 'speaker' && (!session?.pinnedUserId || session.pinnedUserId === currentUserId) ? 'flex-1 min-h-[280px]' : ''}>
+                <VideoTile
+                  stream={localStream}
+                  name={`${currentUserName} (You)`}
+                  muted
+                  mirrored
+                  isSpeaking={activeSpeakerId === currentUserId}
+                  badge={session?.pinnedUserId === currentUserId ? 'Spotlight' : isHost ? 'Host' : handRaised ? 'Hand' : undefined}
+                />
+              </div>
               {remoteStreams
                 .filter((r) => !r.isScreen)
-                .map((r) => (
-                  <VideoTile
-                    key={r.id}
-                    stream={r.stream}
-                    name={r.name}
-                    isSpeaking={Boolean(activeSpeakerId && r.id.startsWith(activeSpeakerId))}
-                  />
-                ))}
+                .map((r) => {
+                  const isPinned = Boolean(session?.pinnedUserId && r.id.startsWith(session.pinnedUserId));
+                  return (
+                    <div key={r.id} className={layoutMode === 'speaker' && isPinned ? 'order-first min-h-[280px]' : ''}>
+                      <VideoTile
+                        stream={r.stream}
+                        name={r.name}
+                        badge={isPinned ? 'Spotlight' : undefined}
+                        isSpeaking={Boolean(activeSpeakerId && r.id.startsWith(activeSpeakerId))}
+                      />
+                    </div>
+                  );
+                })}
               {remoteStreams.filter((r) => !r.isScreen).length === 0 && (
                 <div className="rounded-xl border border-dashed border-slate-700 bg-slate-900/50 flex flex-col items-center justify-center p-6 text-center min-h-[180px] text-slate-400">
                   <Users className="w-8 h-8 mb-2 text-slate-600" />
@@ -1593,13 +1917,47 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                           {session?.isLocked ? t.unlockRoom : t.lockRoom}
                         </button>
                       </div>
+                      <div className="pt-1.5 border-t border-slate-700 space-y-1.5">
+                        <div className="text-[10px] uppercase tracking-wide text-slate-400 font-bold">Whiteboard Mode</div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {([
+                            ['teacher_only', 'Prof'],
+                            ['collaborative', 'Collab'],
+                            ['read_only', 'View'],
+                          ] as const).map(([m, lbl]) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => handleBoardModeChange(m)}
+                              className={`px-1.5 py-1 rounded text-[10px] font-bold border cursor-pointer ${
+                                (session?.boardMode || 'teacher_only') === m
+                                  ? 'bg-blue-600 border-blue-400 text-white'
+                                  : 'bg-slate-900 border-slate-700 text-slate-300'
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     </div>
                   )}
 
                   {raisedHandParticipants.length > 0 && (
                     <div className="bg-amber-950/50 border border-amber-700/70 rounded-xl p-2.5 space-y-1.5">
-                      <div className="font-bold text-amber-300 flex items-center gap-1.5">
-                        <Hand className="w-3.5 h-3.5" /> Hand Queue ({raisedHandParticipants.length})
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-bold text-amber-300 flex items-center gap-1.5">
+                          <Hand className="w-3.5 h-3.5" /> Hand Queue ({raisedHandParticipants.length})
+                        </div>
+                        {isHost && (
+                          <button
+                            type="button"
+                            onClick={handleLowerAllHands}
+                            className="px-2 py-0.5 rounded bg-slate-800 border border-amber-600 text-amber-200 text-[10px] font-bold cursor-pointer"
+                          >
+                            {t.lowerAllHands}
+                          </button>
+                        )}
                       </div>
                       {raisedHandParticipants.map((p, idx) => (
                         <div key={p.user_id} className="flex items-center justify-between gap-2 bg-slate-900/70 px-2 py-1 rounded">
@@ -1689,6 +2047,29 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                                     Co-Teacher
                                   </button>
                                 )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleRequestUnmute(p.user_id)}
+                                  className="px-1.5 py-0.5 rounded bg-emerald-800/80 hover:bg-emerald-700 text-[10px] cursor-pointer"
+                                  title="Send polite unmute request"
+                                >
+                                  {t.requestUnmute}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleToggleSessionControl({
+                                      pinnedUserId: session?.pinnedUserId === p.user_id ? '' : p.user_id,
+                                    })
+                                  }
+                                  className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
+                                    session?.pinnedUserId === p.user_id
+                                      ? 'bg-amber-500 text-slate-950 font-bold'
+                                      : 'bg-slate-700 hover:bg-slate-600'
+                                  }`}
+                                >
+                                  {session?.pinnedUserId === p.user_id ? 'Unpin' : t.pinSpeaker}
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => handleModerate(p.user_id, 'remove')}
@@ -2381,6 +2762,109 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
               >
                 Submit Report
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shared Countdown Timer / Break Banner Modal */}
+      {timerModalOpen && (
+        <div className="fixed inset-0 z-[70] bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-white text-slate-900 rounded-2xl max-w-sm w-full p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold flex items-center gap-2">
+                <Timer className="w-4 h-4 text-indigo-700" /> Shared Classroom Timer
+              </h3>
+              <button type="button" onClick={() => setTimerModalOpen(false)} className="cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <label className="block text-xs space-y-1">
+              <span className="font-semibold">Label</span>
+              <input
+                type="text"
+                value={timerLabelInput}
+                onChange={(e) => setTimerLabelInput(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-sm"
+              />
+            </label>
+            <label className="block text-xs space-y-1">
+              <span className="font-semibold">Duration (minutes)</span>
+              <input
+                type="number"
+                min={1}
+                max={120}
+                value={timerMinutes}
+                onChange={(e) => setTimerMinutes(Number(e.target.value) || 1)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-sm"
+              />
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={timerIsBreak}
+                onChange={(e) => {
+                  setTimerIsBreak(e.target.checked);
+                  if (e.target.checked) setTimerLabelInput('Short Break — Be Right Back');
+                }}
+              />
+              Show as Break Banner Notification
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => handleStartSharedTimer(true)}
+                className="px-3 py-1.5 rounded border border-slate-300 text-xs cursor-pointer"
+              >
+                Clear Timer
+              </button>
+              <button
+                type="button"
+                onClick={() => handleStartSharedTimer(false)}
+                className="px-4 py-1.5 rounded bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Start for Everyone
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Accessibility Modal */}
+      {a11yOpen && (
+        <div className="fixed inset-0 z-[70] bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-white text-slate-900 rounded-2xl max-w-sm w-full p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold flex items-center gap-2">
+                <Accessibility className="w-4 h-4 text-blue-700" /> Accessibility Display
+              </h3>
+              <button type="button" onClick={() => setA11yOpen(false)} className="cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="space-y-1.5 text-xs">
+              <div className="font-semibold">Text Size</div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(['normal', 'large', 'xlarge'] as const).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => setFontScale(sz)}
+                    className={`py-1.5 rounded-lg border font-bold cursor-pointer ${
+                      fontScale === sz ? 'bg-blue-700 text-white border-blue-700' : 'bg-slate-50 border-slate-300'
+                    }`}
+                  >
+                    {sz === 'normal' ? 'Normal' : sz === 'large' ? 'Large' : 'XL'}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-xs cursor-pointer">
+              <input type="checkbox" checked={highContrast} onChange={(e) => setHighContrast(e.target.checked)} />
+              High Contrast Mode
+            </label>
+            <label className="flex items-center gap-2 text-xs cursor-pointer">
+              <input type="checkbox" checked={reducedMotion} onChange={(e) => setReducedMotion(e.target.checked)} />
+              Reduce Motion Effects
+            </label>
+            <div className="flex justify-end pt-1">
+              <button type="button" onClick={() => setA11yOpen(false)} className="px-4 py-1.5 rounded bg-slate-900 text-white text-xs font-bold cursor-pointer">Done</button>
             </div>
           </div>
         </div>

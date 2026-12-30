@@ -118,9 +118,66 @@ function mapSessionRow(row: any) {
     activeStage: row.active_stage || 'video',
     activeBoardPageId: row.active_board_page_id || '',
     whiteboardEditors: safeJson<string[]>(row.whiteboard_editors_json, []),
+    boardMode: (['teacher_only', 'collaborative', 'read_only'].includes(String(row.board_mode))
+      ? String(row.board_mode)
+      : 'teacher_only') as 'teacher_only' | 'collaborative' | 'read_only',
+    timerEndAt: row.timer_end_at || null,
+    timerLabel: row.timer_label || '',
+    pinnedUserId: row.pinned_user_id || '',
     livekitEgressId: row.livekit_egress_id || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+const ALLOWED_BG_TYPES = [
+  'blank',
+  'black',
+  'grid',
+  'dotted',
+  'lined',
+  'graph',
+  'axis',
+  'isometric',
+  'tracing',
+  'blueprint',
+];
+const ALLOWED_BOARD_MODES = ['teacher_only', 'collaborative', 'read_only'];
+
+function isSafeHexColor(raw: unknown, fallback: string): string {
+  const s = String(raw || '').trim();
+  return /^#[0-9a-f]{3,8}$/i.test(s) ? s : fallback;
+}
+
+function isSafeAssetUrl(raw: unknown): boolean {
+  const s = String(raw || '').trim();
+  if (!s) return true;
+  if (s.startsWith('data:image/png;base64,') || s.startsWith('data:image/jpeg;base64,') || s.startsWith('data:image/webp;base64,')) {
+    return s.length <= 6 * 1024 * 1024;
+  }
+  if (s.startsWith('/api/')) return true;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function mapPageRow(pg: any) {
+  return {
+    id: pg.id,
+    sessionId: pg.session_id,
+    pageIndex: Number(pg.page_index),
+    title: pg.title || `Page ${Number(pg.page_index) + 1}`,
+    backgroundType: ALLOWED_BG_TYPES.includes(String(pg.background_type)) ? String(pg.background_type) : 'blank',
+    backgroundColor: isSafeHexColor(pg.background_color, pg.background_type === 'black' ? '#0f172a' : pg.background_type === 'blueprint' ? '#0f294a' : '#ffffff'),
+    gridColor: isSafeHexColor(pg.grid_color, pg.background_type === 'black' ? '#334155' : pg.background_type === 'blueprint' ? '#1e4b85' : '#cbd5e1'),
+    backgroundImageUrl: pg.background_image_url || '',
+    objects: safeJson<any[]>(pg.objects_json, []),
+    version: Number(pg.version) || 1,
+    updatedBy: pg.updated_by || '',
+    updatedAt: pg.updated_at || '',
   };
 }
 
@@ -809,18 +866,7 @@ export function buildVirtualClassroomRouter(): Router {
         handRaised: Boolean(p.hand_raised),
         lateJoin: Boolean(p.late_join),
       })),
-      whiteboardPages: pages.map((pg) => ({
-        id: pg.id,
-        sessionId: pg.session_id,
-        pageIndex: Number(pg.page_index),
-        title: pg.title,
-        backgroundType: pg.background_type,
-        backgroundImageUrl: pg.background_image_url || '',
-        objects: safeJson<any[]>(pg.objects_json, []),
-        version: Number(pg.version) || 1,
-        updatedBy: pg.updated_by,
-        updatedAt: pg.updated_at,
-      })),
+      whiteboardPages: pages.map(mapPageRow),
       chat: chat.map((m) => ({
         ...m,
         reactions: safeJson<Record<string, string[]>>(m.reactions_json, {}),
@@ -1272,6 +1318,10 @@ export function buildVirtualClassroomRouter(): Router {
            bandwidth_mode = COALESCE(?, bandwidth_mode),
            active_stage = COALESCE(?, active_stage),
            active_board_page_id = COALESCE(?, active_board_page_id),
+           board_mode = COALESCE(?, board_mode),
+           timer_end_at = CASE WHEN ? = 1 THEN ? ELSE timer_end_at END,
+           timer_label = COALESCE(?, timer_label),
+           pinned_user_id = COALESCE(?, pinned_user_id),
            updated_at = ?
        WHERE id = ?`,
       [
@@ -1284,6 +1334,11 @@ export function buildVirtualClassroomRouter(): Router {
         ['standard', 'low', 'audio_only'].includes(String(b.bandwidthMode)) ? String(b.bandwidthMode) : null,
         ['video', 'screen', 'whiteboard', 'materials'].includes(String(b.activeStage)) ? String(b.activeStage) : null,
         b.activeBoardPageId ? String(b.activeBoardPageId) : null,
+        ALLOWED_BOARD_MODES.includes(String(b.boardMode)) ? String(b.boardMode) : null,
+        b.timerEndAt !== undefined ? 1 : 0,
+        b.timerEndAt ? String(b.timerEndAt) : null,
+        b.timerLabel !== undefined ? String(b.timerLabel).slice(0, 120) : null,
+        b.pinnedUserId !== undefined ? String(b.pinnedUserId).slice(0, 100) : null,
         nowIso,
         sess.id,
       ]
@@ -1291,6 +1346,74 @@ export function buildVirtualClassroomRouter(): Router {
     const updated = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [sess.id]);
     broadcastToSession(sess.id, 'control:updated', { session: mapSessionRow(updated) });
     res.json({ session: mapSessionRow(updated) });
+  });
+
+  router.post('/vc/sessions/:id/lower-all-hands', async (req: Request, res: Response) => {
+    const sess = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [req.params.id]);
+    if (!sess) return res.status(404).json({ error: 'Session not found.' });
+    const myRole = await getSessionAuthorizedRole(sess, req.auth!.user, req.auth!.schoolId, Boolean(req.auth?.isPlatformSuperAdmin));
+    if (!isHostRole(myRole)) return res.status(403).json({ error: 'Moderator permissions required.' });
+
+    const nowIso = new Date().toISOString();
+    await dbExecute(
+      `UPDATE vc_participants SET hand_raised = 0, hand_raised_at = NULL, updated_at = ? WHERE session_id = ?`,
+      [nowIso, sess.id]
+    );
+    broadcastToSession(sess.id, 'hand:updated', { loweredAll: true, by: req.auth!.user.display_name || req.auth!.user.email });
+    await logVcAudit({
+      schoolId: sess.school_id,
+      sessionId: sess.id,
+      actorUserId: req.auth!.user.id,
+      actorName: req.auth!.user.display_name || req.auth!.user.email,
+      action: 'vc_lower_all_hands',
+    });
+    res.json({ ok: true });
+  });
+
+  router.post('/vc/sessions/:id/participants/:userId/request-unmute', async (req: Request, res: Response) => {
+    const sess = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [req.params.id]);
+    if (!sess) return res.status(404).json({ error: 'Session not found.' });
+    const myRole = await getSessionAuthorizedRole(sess, req.auth!.user, req.auth!.schoolId, Boolean(req.auth?.isPlatformSuperAdmin));
+    if (!isHostRole(myRole)) return res.status(403).json({ error: 'Moderator permissions required.' });
+
+    const targetId = String(req.params.userId || '').trim();
+    const nowIso = new Date().toISOString();
+    await dbExecute(
+      `UPDATE vc_participants SET is_muted_by_host = 0, updated_at = ? WHERE session_id = ? AND user_id = ?`,
+      [nowIso, sess.id, targetId]
+    );
+    broadcastToSession(
+      sess.id,
+      'control:request_unmute',
+      { fromName: req.auth!.user.display_name || req.auth!.user.email, targetUserId: targetId },
+      { onlyUserId: targetId }
+    );
+    res.json({ ok: true, targetUserId: targetId });
+  });
+
+  router.post('/vc/sessions/:id/timer', async (req: Request, res: Response) => {
+    const sess = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [req.params.id]);
+    if (!sess) return res.status(404).json({ error: 'Session not found.' });
+    const myRole = await getSessionAuthorizedRole(sess, req.auth!.user, req.auth!.schoolId, Boolean(req.auth?.isPlatformSuperAdmin));
+    if (!isHostRole(myRole)) return res.status(403).json({ error: 'Moderator permissions required.' });
+
+    const durationSeconds = Math.max(0, Math.min(3600 * 4, Number(req.body?.durationSeconds) || 0));
+    const label = String(req.body?.label || '').trim().slice(0, 120);
+    const isClear = Boolean(req.body?.clear) || durationSeconds <= 0;
+    const endAt = isClear ? null : new Date(Date.now() + durationSeconds * 1000).toISOString();
+    const nowIso = new Date().toISOString();
+
+    await dbExecute(
+      `UPDATE vc_sessions SET timer_end_at = ?, timer_label = ?, updated_at = ? WHERE id = ?`,
+      [endAt, isClear ? '' : label || 'Lesson Timer', nowIso, sess.id]
+    );
+    broadcastToSession(sess.id, 'timer:updated', {
+      timerEndAt: endAt,
+      timerLabel: isClear ? '' : label || 'Lesson Timer',
+      isBreak: Boolean(req.body?.isBreak),
+      by: req.auth!.user.display_name || req.auth!.user.email,
+    });
+    res.json({ ok: true, timerEndAt: endAt, timerLabel: isClear ? '' : label || 'Lesson Timer' });
   });
 
   router.post('/vc/sessions/:id/mute-all', async (req: Request, res: Response) => {
@@ -1415,16 +1538,8 @@ export function buildVirtualClassroomRouter(): Router {
       [sess.id]
     );
     res.json({
-      pages: pages.map((pg) => ({
-        id: pg.id,
-        sessionId: pg.session_id,
-        pageIndex: Number(pg.page_index),
-        title: pg.title,
-        backgroundType: pg.background_type,
-        backgroundImageUrl: pg.background_image_url || '',
-        objects: safeJson<any[]>(pg.objects_json, []),
-        version: Number(pg.version) || 1,
-      })),
+      pages: pages.map(mapPageRow),
+      boardMode: ALLOWED_BOARD_MODES.includes(String(sess.board_mode)) ? String(sess.board_mode) : 'teacher_only',
     });
   });
 
@@ -1438,36 +1553,231 @@ export function buildVirtualClassroomRouter(): Router {
     const idx = Number(cntRow?.cnt || 0);
     const id = `vcwb_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const nowIso = new Date().toISOString();
-    const bgType = ['blank', 'grid', 'lined', 'axis'].includes(String(req.body?.backgroundType)) ? String(req.body.backgroundType) : 'blank';
+    const bgType = ALLOWED_BG_TYPES.includes(String(req.body?.backgroundType)) ? String(req.body.backgroundType) : 'blank';
+    const bgColor = isSafeHexColor(req.body?.backgroundColor, bgType === 'black' ? '#0f172a' : bgType === 'blueprint' ? '#0f294a' : '#ffffff');
+    const gridColor = isSafeHexColor(req.body?.gridColor, bgType === 'black' ? '#334155' : bgType === 'blueprint' ? '#1e4b85' : '#cbd5e1');
+    const bgImg = String(req.body?.backgroundImageUrl || '');
+    if (bgImg && !isSafeAssetUrl(bgImg)) {
+      return res.status(400).json({ error: 'Invalid or oversized background image URL.' });
+    }
+    const title = String(req.body?.title || `Page ${idx + 1}`).trim().slice(0, 80) || `Page ${idx + 1}`;
+    const initialObjects = Array.isArray(req.body?.objects) ? req.body.objects.slice(0, 500) : [];
 
     await dbExecute(
-      `INSERT INTO vc_whiteboard_pages (id, session_id, school_id, page_index, title, background_type, background_image_url, objects_json, version, updated_by, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 1, ?, ?)`,
-      [
-        id,
-        sess.id,
-        sess.school_id,
-        idx,
-        String(req.body?.title || `Page ${idx + 1}`).slice(0, 80),
-        bgType,
-        String(req.body?.backgroundImageUrl || ''),
-        req.auth!.user.id,
-        nowIso,
-      ]
+      `INSERT INTO vc_whiteboard_pages (id, session_id, school_id, page_index, title, background_type, background_color, grid_color, background_image_url, objects_json, version, updated_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      [id, sess.id, sess.school_id, idx, title, bgType, bgColor, gridColor, bgImg, JSON.stringify(initialObjects), req.auth!.user.id, nowIso]
     );
     await dbExecute(`UPDATE vc_sessions SET active_board_page_id = ?, updated_at = ? WHERE id = ?`, [id, nowIso, sess.id]);
     const page = {
       id,
       sessionId: sess.id,
       pageIndex: idx,
-      title: String(req.body?.title || `Page ${idx + 1}`).slice(0, 80),
+      title,
       backgroundType: bgType,
-      backgroundImageUrl: String(req.body?.backgroundImageUrl || ''),
-      objects: [],
+      backgroundColor: bgColor,
+      gridColor,
+      backgroundImageUrl: bgImg,
+      objects: initialObjects,
       version: 1,
+      updatedBy: req.auth!.user.id,
+      updatedAt: nowIso,
     };
     broadcastToSession(sess.id, 'wb:page_added', { page, activeBoardPageId: id });
     res.status(201).json({ page });
+  });
+
+  router.patch('/vc/sessions/:id/whiteboard/pages/:pageId', async (req: Request, res: Response) => {
+    const sess = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [req.params.id]);
+    if (!sess) return res.status(404).json({ error: 'Session not found.' });
+    const myRole = await getSessionAuthorizedRole(sess, req.auth!.user, req.auth!.schoolId, Boolean(req.auth?.isPlatformSuperAdmin));
+    if (!isHostRole(myRole)) return res.status(403).json({ error: 'Only teachers can update whiteboard pages.' });
+
+    const pg = await dbQueryOne<any>(`SELECT * FROM vc_whiteboard_pages WHERE id = ? AND session_id = ?`, [req.params.pageId, sess.id]);
+    if (!pg) return res.status(404).json({ error: 'Whiteboard page not found.' });
+
+    const title = req.body?.title !== undefined ? String(req.body.title).trim().slice(0, 80) || pg.title : pg.title;
+    const bgType = req.body?.backgroundType && ALLOWED_BG_TYPES.includes(String(req.body.backgroundType))
+      ? String(req.body.backgroundType)
+      : pg.background_type;
+    const bgColor = req.body?.backgroundColor !== undefined ? isSafeHexColor(req.body.backgroundColor, pg.background_color || '#ffffff') : (pg.background_color || '#ffffff');
+    const gridColor = req.body?.gridColor !== undefined ? isSafeHexColor(req.body.gridColor, pg.grid_color || '#cbd5e1') : (pg.grid_color || '#cbd5e1');
+    const bgImg = req.body?.backgroundImageUrl !== undefined ? String(req.body.backgroundImageUrl) : (pg.background_image_url || '');
+    if (bgImg && !isSafeAssetUrl(bgImg)) {
+      return res.status(400).json({ error: 'Invalid or oversized background image URL.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    await dbExecute(
+      `UPDATE vc_whiteboard_pages
+       SET title = ?, background_type = ?, background_color = ?, grid_color = ?, background_image_url = ?, version = version + 1, updated_by = ?, updated_at = ?
+       WHERE id = ?`,
+      [title, bgType, bgColor, gridColor, bgImg, req.auth!.user.id, nowIso, pg.id]
+    );
+    const updated = await dbQueryOne<any>(`SELECT * FROM vc_whiteboard_pages WHERE id = ?`, [pg.id]);
+    const page = mapPageRow(updated);
+    broadcastToSession(sess.id, 'wb:page_updated', { page });
+    res.json({ page });
+  });
+
+  router.post('/vc/sessions/:id/whiteboard/pages/:pageId/duplicate', async (req: Request, res: Response) => {
+    const sess = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [req.params.id]);
+    if (!sess) return res.status(404).json({ error: 'Session not found.' });
+    const myRole = await getSessionAuthorizedRole(sess, req.auth!.user, req.auth!.schoolId, Boolean(req.auth?.isPlatformSuperAdmin));
+    if (!isHostRole(myRole)) return res.status(403).json({ error: 'Only teachers can duplicate whiteboard pages.' });
+
+    const pg = await dbQueryOne<any>(`SELECT * FROM vc_whiteboard_pages WHERE id = ? AND session_id = ?`, [req.params.pageId, sess.id]);
+    if (!pg) return res.status(404).json({ error: 'Whiteboard page not found.' });
+
+    const cntRow = await dbQueryOne<{ cnt: number }>(`SELECT COUNT(*) AS cnt FROM vc_whiteboard_pages WHERE session_id = ?`, [sess.id]).catch(() => ({ cnt: 0 }));
+    const idx = Number(cntRow?.cnt || 0);
+    const id = `vcwb_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const nowIso = new Date().toISOString();
+    const title = `${pg.title} (Copy)`.slice(0, 80);
+
+    await dbExecute(
+      `INSERT INTO vc_whiteboard_pages (id, session_id, school_id, page_index, title, background_type, background_color, grid_color, background_image_url, objects_json, version, updated_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      [id, sess.id, sess.school_id, idx, title, pg.background_type, pg.background_color || '#ffffff', pg.grid_color || '#cbd5e1', pg.background_image_url || '', pg.objects_json || '[]', req.auth!.user.id, nowIso]
+    );
+    await dbExecute(`UPDATE vc_sessions SET active_board_page_id = ?, updated_at = ? WHERE id = ?`, [id, nowIso, sess.id]);
+    const inserted = await dbQueryOne<any>(`SELECT * FROM vc_whiteboard_pages WHERE id = ?`, [id]);
+    const page = mapPageRow(inserted);
+    broadcastToSession(sess.id, 'wb:page_added', { page, activeBoardPageId: id });
+    res.status(201).json({ page });
+  });
+
+  router.post('/vc/sessions/:id/whiteboard/pages/reorder', async (req: Request, res: Response) => {
+    const sess = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [req.params.id]);
+    if (!sess) return res.status(404).json({ error: 'Session not found.' });
+    const myRole = await getSessionAuthorizedRole(sess, req.auth!.user, req.auth!.schoolId, Boolean(req.auth?.isPlatformSuperAdmin));
+    if (!isHostRole(myRole)) return res.status(403).json({ error: 'Only teachers can reorder pages.' });
+
+    const orderedIds = Array.isArray(req.body?.orderedIds) ? req.body.orderedIds.map(String) : [];
+    if (orderedIds.length === 0) return res.status(400).json({ error: 'orderedIds array is required.' });
+
+    const nowIso = new Date().toISOString();
+    for (let i = 0; i < orderedIds.length; i++) {
+      await dbExecute(
+        `UPDATE vc_whiteboard_pages SET page_index = ?, updated_at = ? WHERE id = ? AND session_id = ?`,
+        [i, nowIso, orderedIds[i], sess.id]
+      );
+    }
+    const pages = await dbQueryAll<any>(`SELECT * FROM vc_whiteboard_pages WHERE session_id = ? ORDER BY page_index ASC`, [sess.id]);
+    const mapped = pages.map(mapPageRow);
+    broadcastToSession(sess.id, 'wb:pages_reordered', { pages: mapped });
+    res.json({ pages: mapped });
+  });
+
+  router.delete('/vc/sessions/:id/whiteboard/pages/:pageId', async (req: Request, res: Response) => {
+    const sess = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [req.params.id]);
+    if (!sess) return res.status(404).json({ error: 'Session not found.' });
+    const myRole = await getSessionAuthorizedRole(sess, req.auth!.user, req.auth!.schoolId, Boolean(req.auth?.isPlatformSuperAdmin));
+    if (!isHostRole(myRole)) return res.status(403).json({ error: 'Only teachers can delete whiteboard pages.' });
+
+    const cntRow = await dbQueryOne<{ cnt: number }>(`SELECT COUNT(*) AS cnt FROM vc_whiteboard_pages WHERE session_id = ?`, [sess.id]).catch(() => ({ cnt: 0 }));
+    if (Number(cntRow?.cnt || 0) <= 1) {
+      return res.status(400).json({ error: 'Cannot delete the last remaining whiteboard page.' });
+    }
+    await dbExecute(`DELETE FROM vc_whiteboard_pages WHERE id = ? AND session_id = ?`, [req.params.pageId, sess.id]);
+    const remaining = await dbQueryAll<any>(`SELECT * FROM vc_whiteboard_pages WHERE session_id = ? ORDER BY page_index ASC`, [sess.id]);
+    const nowIso = new Date().toISOString();
+    for (let i = 0; i < remaining.length; i++) {
+      await dbExecute(`UPDATE vc_whiteboard_pages SET page_index = ? WHERE id = ?`, [i, remaining[i].id]);
+      remaining[i].page_index = i;
+    }
+    const nextActiveId = remaining[0]?.id || '';
+    if (sess.active_board_page_id === req.params.pageId && nextActiveId) {
+      await dbExecute(`UPDATE vc_sessions SET active_board_page_id = ?, updated_at = ? WHERE id = ?`, [nextActiveId, nowIso, sess.id]);
+    }
+    broadcastToSession(sess.id, 'wb:page_deleted', { pageId: req.params.pageId, activeBoardPageId: nextActiveId });
+    res.json({ ok: true, pages: remaining.map(mapPageRow), activeBoardPageId: nextActiveId });
+  });
+
+  router.post('/vc/sessions/:id/whiteboard/grant-all-draw', async (req: Request, res: Response) => {
+    const sess = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [req.params.id]);
+    if (!sess) return res.status(404).json({ error: 'Session not found.' });
+    const myRole = await getSessionAuthorizedRole(sess, req.auth!.user, req.auth!.schoolId, Boolean(req.auth?.isPlatformSuperAdmin));
+    if (!isHostRole(myRole)) return res.status(403).json({ error: 'Only teachers can manage board permissions.' });
+
+    const nowIso = new Date().toISOString();
+    await dbExecute(`UPDATE vc_participants SET can_draw = 1, updated_at = ? WHERE session_id = ? AND admission_status = 'admitted'`, [nowIso, sess.id]);
+    await dbExecute(`UPDATE vc_sessions SET board_mode = 'collaborative', updated_at = ? WHERE id = ?`, [nowIso, sess.id]);
+    const updated = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [sess.id]);
+    broadcastToSession(sess.id, 'control:updated', { session: mapSessionRow(updated) });
+    broadcastToSession(sess.id, 'wb:permission_bulk', { canDraw: true, boardMode: 'collaborative' });
+    res.json({ ok: true, session: mapSessionRow(updated) });
+  });
+
+  router.post('/vc/sessions/:id/whiteboard/revoke-all-draw', async (req: Request, res: Response) => {
+    const sess = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [req.params.id]);
+    if (!sess) return res.status(404).json({ error: 'Session not found.' });
+    const myRole = await getSessionAuthorizedRole(sess, req.auth!.user, req.auth!.schoolId, Boolean(req.auth?.isPlatformSuperAdmin));
+    if (!isHostRole(myRole)) return res.status(403).json({ error: 'Only teachers can manage board permissions.' });
+
+    const nowIso = new Date().toISOString();
+    await dbExecute(
+      `UPDATE vc_participants SET can_draw = 0, updated_at = ? WHERE session_id = ? AND role_in_room IN ('student', 'observer')`,
+      [nowIso, sess.id]
+    );
+    await dbExecute(`UPDATE vc_sessions SET board_mode = 'teacher_only', whiteboard_editors_json = '[]', updated_at = ? WHERE id = ?`, [nowIso, sess.id]);
+    const updated = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [sess.id]);
+    broadcastToSession(sess.id, 'control:updated', { session: mapSessionRow(updated) });
+    broadcastToSession(sess.id, 'wb:permission_bulk', { canDraw: false, boardMode: 'teacher_only' });
+    res.json({ ok: true, session: mapSessionRow(updated) });
+  });
+
+  router.post('/vc/sessions/:id/whiteboard/import-asset', async (req: Request, res: Response) => {
+    const sess = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [req.params.id]);
+    if (!sess) return res.status(404).json({ error: 'Session not found.' });
+    const myRole = await getSessionAuthorizedRole(sess, req.auth!.user, req.auth!.schoolId, Boolean(req.auth?.isPlatformSuperAdmin));
+    if (!isHostRole(myRole)) return res.status(403).json({ error: 'Only teachers can import documents onto the whiteboard.' });
+
+    const rawMime = String(req.body?.mimeType || '').split(';')[0].trim().toLowerCase();
+    if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(rawMime)) {
+      return res.status(400).json({ error: 'Only PNG, JPEG, or WebP images are supported for whiteboard background import.' });
+    }
+    const base64 = String(req.body?.base64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+    if (!base64) return res.status(400).json({ error: 'Image content is empty.' });
+
+    const buffer = Buffer.from(base64, 'base64');
+    if (buffer.length > 4 * 1024 * 1024) {
+      return res.status(413).json({ error: 'Image exceeds 4 MB whiteboard import limit.' });
+    }
+    // Check magic bytes (PNG / JPEG / WEBP)
+    const isPng = buffer.length > 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+    const isJpeg = buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    const isWebp = buffer.length > 12 && buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+    if (!isPng && !isJpeg && !isWebp) {
+      return res.status(400).json({ error: 'Uploaded file does not match a valid PNG, JPEG, or WebP image.' });
+    }
+
+    const fileName = String(req.body?.fileName || 'board-asset.png').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+    try {
+      const stored = await storeFileUnified({
+        schoolId: sess.school_id,
+        originalName: fileName,
+        mimeType: rawMime === 'image/jpg' ? 'image/jpeg' : rawMime,
+        base64Content: buffer.toString('base64'),
+        bucket: 'school-media',
+        entityType: 'whiteboard_asset',
+        entityId: sess.id,
+        ownerUserId: req.auth!.user.id,
+        maxBytes: 4 * 1024 * 1024,
+      });
+      const signed = await getSignedOrLocalAccess(stored.id, req.auth!.schoolId, 3600).catch(() => null);
+      if (signed?.url) {
+        return res.status(201).json({ ok: true, fileId: stored.id, url: signed.url, storage: 'cloud' });
+      }
+    } catch {
+      // Fallback to inline validated data URL when cloud bucket is unconfigured
+    }
+    const safeMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+    res.status(201).json({
+      ok: true,
+      url: `data:${safeMime};base64,${buffer.toString('base64')}`,
+      storage: 'inline',
+    });
   });
 
   router.post('/vc/sessions/:id/whiteboard/pages/:pageId/ops', async (req: Request, res: Response) => {
@@ -1476,16 +1786,28 @@ export function buildVirtualClassroomRouter(): Router {
     const myRole = await getSessionAuthorizedRole(sess, req.auth!.user, req.auth!.schoolId, Boolean(req.auth?.isPlatformSuperAdmin));
     if (!myRole) return res.status(403).json({ error: 'Unauthorized.' });
 
+    const boardMode = ALLOWED_BOARD_MODES.includes(String(sess.board_mode)) ? String(sess.board_mode) : 'teacher_only';
     let allowed = isHostRole(myRole);
     if (!allowed) {
-      const part = await dbQueryOne<any>(
-        `SELECT can_draw FROM vc_participants WHERE session_id = ? AND user_id = ?`,
-        [sess.id, req.auth!.user.id]
-      );
-      allowed = Boolean(part?.can_draw);
+      if (boardMode === 'read_only') {
+        allowed = false;
+      } else if (boardMode === 'collaborative') {
+        allowed = true;
+      } else {
+        const part = await dbQueryOne<any>(
+          `SELECT can_draw FROM vc_participants WHERE session_id = ? AND user_id = ?`,
+          [sess.id, req.auth!.user.id]
+        );
+        allowed = Boolean(part?.can_draw);
+      }
     }
     if (!allowed) {
-      return res.status(403).json({ error: 'Whiteboard editing is locked. Ask the teacher for drawing permission.' });
+      return res.status(403).json({
+        error:
+          boardMode === 'read_only'
+            ? 'Whiteboard is in read-only mode.'
+            : 'Whiteboard editing is locked. Ask the teacher for drawing permission.',
+      });
     }
 
     const pg = await dbQueryOne<any>(
@@ -1500,30 +1822,43 @@ export function buildVirtualClassroomRouter(): Router {
     let nextObjects = objects;
 
     if (op === 'create' && obj?.id) {
-      // Idempotent create guard against reconnect/duplicate races
       if (!objects.some((o) => o.id === obj.id)) {
-        nextObjects = [...objects, obj].slice(-500);
+        nextObjects = [...objects, obj].slice(-1200);
       }
     } else if (op === 'update' && obj?.id) {
       nextObjects = objects.map((o) => (o.id === obj.id ? { ...o, ...obj } : o));
     } else if (op === 'delete' && req.body?.objectId) {
       nextObjects = objects.filter((o) => o.id !== req.body.objectId);
     } else if (op === 'clear') {
+      if (!isHostRole(myRole)) {
+        return res.status(403).json({ error: 'Only teachers can clear the entire whiteboard page.' });
+      }
       nextObjects = [];
     } else if (op === 'replace' && Array.isArray(req.body?.objects)) {
-      nextObjects = req.body.objects.slice(-500);
+      nextObjects = req.body.objects.slice(-1200);
     } else if (op === 'background' && req.body?.backgroundType) {
-      const bg = ['blank', 'grid', 'lined', 'axis'].includes(String(req.body.backgroundType))
+      if (!isHostRole(myRole)) {
+        return res.status(403).json({ error: 'Only teachers can change the whiteboard background.' });
+      }
+      const bg = ALLOWED_BG_TYPES.includes(String(req.body.backgroundType))
         ? String(req.body.backgroundType)
         : pg.background_type;
+      const bgColor = req.body?.backgroundColor !== undefined ? isSafeHexColor(req.body.backgroundColor, pg.background_color || '#ffffff') : (pg.background_color || '#ffffff');
+      const gridColor = req.body?.gridColor !== undefined ? isSafeHexColor(req.body.gridColor, pg.grid_color || '#cbd5e1') : (pg.grid_color || '#cbd5e1');
+      const nextImg = req.body?.backgroundImageUrl !== undefined ? String(req.body.backgroundImageUrl) : null;
+      if (nextImg && !isSafeAssetUrl(nextImg)) {
+        return res.status(400).json({ error: 'Invalid background image URL.' });
+      }
       await dbExecute(
-        `UPDATE vc_whiteboard_pages SET background_type = ?, background_image_url = COALESCE(?, background_image_url), version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`,
-        [bg, req.body?.backgroundImageUrl !== undefined ? String(req.body.backgroundImageUrl) : null, req.auth!.user.id, new Date().toISOString(), pg.id]
+        `UPDATE vc_whiteboard_pages SET background_type = ?, background_color = ?, grid_color = ?, background_image_url = COALESCE(?, background_image_url), version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`,
+        [bg, bgColor, gridColor, nextImg, req.auth!.user.id, new Date().toISOString(), pg.id]
       );
       broadcastToSession(sess.id, 'wb:op', {
         pageId: pg.id,
         op: 'background',
         backgroundType: bg,
+        backgroundColor: bgColor,
+        gridColor,
         backgroundImageUrl: req.body?.backgroundImageUrl,
         byUserId: req.auth!.user.id,
       });
@@ -1562,32 +1897,150 @@ export function buildVirtualClassroomRouter(): Router {
     const pages = await dbQueryAll<any>(`SELECT * FROM vc_whiteboard_pages WHERE session_id = ? ORDER BY page_index ASC`, [sess.id]);
     const id = `vcsn_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const nowIso = new Date().toISOString();
-    const title = String(req.body?.title || `${sess.title} — Board`).slice(0, 120);
+    const title = String(req.body?.title || `${sess.title} — Board`).trim().slice(0, 120);
+    const description = String(req.body?.description || '').trim().slice(0, 500);
+    const lessonTerm = String(req.body?.lessonTerm || '').trim().slice(0, 60);
     await dbExecute(
-      `INSERT INTO vc_whiteboard_snapshots (id, school_id, session_id, teacher_user_id, title, subject_name, class_level_name, pages_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, sess.school_id, sess.id, req.auth!.user.id, title, sess.subject_name || '', sess.class_level_name || '', JSON.stringify(pages), nowIso, nowIso]
+      `INSERT INTO vc_whiteboard_snapshots (id, school_id, session_id, teacher_user_id, title, description, lesson_term, subject_name, class_level_name, is_archived, pages_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+      [id, sess.school_id, sess.id, req.auth!.user.id, title, description, lessonTerm, sess.subject_name || '', sess.class_level_name || '', JSON.stringify(pages.map(mapPageRow)), nowIso, nowIso]
     );
-    res.status(201).json({ ok: true, snapshot: { id, title, createdAt: nowIso } });
+    res.status(201).json({ ok: true, snapshot: { id, title, description, lessonTerm, isArchived: false, pageCount: pages.length, createdAt: nowIso } });
   });
 
   router.get('/vc/whiteboard/snapshots', async (req: Request, res: Response) => {
     const schoolId = resolveSchoolId(req);
+    const includeArchived = String(req.query.includeArchived || '1') === '1';
+    const search = String(req.query.search || '').trim().toLowerCase();
     const rows = await dbQueryAll<any>(
-      `SELECT id, title, subject_name, class_level_name, pages_json, created_at FROM vc_whiteboard_snapshots
-       WHERE school_id = ? AND (teacher_user_id = ? OR ? = 1) ORDER BY created_at DESC LIMIT 50`,
+      `SELECT id, session_id, title, description, lesson_term, subject_name, class_level_name, is_archived, pages_json, created_at, updated_at
+       FROM vc_whiteboard_snapshots
+       WHERE school_id = ? AND (teacher_user_id = ? OR ? = 1)
+       ORDER BY created_at DESC LIMIT 100`,
       [schoolId, req.auth!.user.id, isSchoolAdmin(req) ? 1 : 0]
     ).catch(() => []);
-    res.json({
-      snapshots: rows.map((r) => ({
-        id: r.id,
-        title: r.title,
-        subjectName: r.subject_name,
-        classLevelName: r.class_level_name,
-        pages: safeJson<any[]>(r.pages_json, []),
-        createdAt: r.created_at,
-      })),
-    });
+    const filtered = rows
+      .filter((r) => includeArchived || !r.is_archived)
+      .filter((r) => !search || `${r.title} ${r.subject_name} ${r.class_level_name} ${r.description || ''}`.toLowerCase().includes(search))
+      .map((r) => {
+        const parsedPages = safeJson<any[]>(r.pages_json, []);
+        return {
+          id: r.id,
+          sessionId: r.session_id || '',
+          title: r.title,
+          description: r.description || '',
+          lessonTerm: r.lesson_term || '',
+          subjectName: r.subject_name || '',
+          classLevelName: r.class_level_name || '',
+          isArchived: Boolean(r.is_archived),
+          pageCount: parsedPages.length,
+          pages: parsedPages,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at || r.created_at,
+        };
+      });
+    res.json({ snapshots: filtered });
+  });
+
+  router.patch('/vc/whiteboard/snapshots/:snapId', async (req: Request, res: Response) => {
+    const row = await dbQueryOne<any>(`SELECT * FROM vc_whiteboard_snapshots WHERE id = ?`, [req.params.snapId]);
+    if (!row) return res.status(404).json({ error: 'Snapshot not found.' });
+    if (row.school_id !== req.auth!.schoolId && !req.auth?.isPlatformSuperAdmin) {
+      return res.status(403).json({ error: 'Cross-school access denied.' });
+    }
+    if (row.teacher_user_id !== req.auth!.user.id && !isSchoolAdmin(req)) {
+      return res.status(403).json({ error: 'Only the owner or admin can modify this whiteboard snapshot.' });
+    }
+    const nowIso = new Date().toISOString();
+    const title = req.body?.title !== undefined ? String(req.body.title).trim().slice(0, 120) || row.title : row.title;
+    const description = req.body?.description !== undefined ? String(req.body.description).trim().slice(0, 500) : (row.description || '');
+    const isArchived = req.body?.isArchived !== undefined ? (req.body.isArchived ? 1 : 0) : Number(row.is_archived || 0);
+    await dbExecute(
+      `UPDATE vc_whiteboard_snapshots SET title = ?, description = ?, is_archived = ?, updated_at = ? WHERE id = ?`,
+      [title, description, isArchived, nowIso, row.id]
+    );
+    res.json({ ok: true, snapshot: { id: row.id, title, description, isArchived: Boolean(isArchived), updatedAt: nowIso } });
+  });
+
+  router.post('/vc/whiteboard/snapshots/:snapId/duplicate', async (req: Request, res: Response) => {
+    const row = await dbQueryOne<any>(`SELECT * FROM vc_whiteboard_snapshots WHERE id = ?`, [req.params.snapId]);
+    if (!row) return res.status(404).json({ error: 'Snapshot not found.' });
+    if (row.school_id !== req.auth!.schoolId && !req.auth?.isPlatformSuperAdmin) {
+      return res.status(403).json({ error: 'Cross-school access denied.' });
+    }
+    const id = `vcsn_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const nowIso = new Date().toISOString();
+    const title = `${row.title} (Copy)`.slice(0, 120);
+    await dbExecute(
+      `INSERT INTO vc_whiteboard_snapshots (id, school_id, session_id, teacher_user_id, title, description, lesson_term, subject_name, class_level_name, is_archived, pages_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+      [id, row.school_id, row.session_id || '', req.auth!.user.id, title, row.description || '', row.lesson_term || '', row.subject_name || '', row.class_level_name || '', row.pages_json || '[]', nowIso, nowIso]
+    );
+    res.status(201).json({ ok: true, snapshot: { id, title, createdAt: nowIso } });
+  });
+
+  router.delete('/vc/whiteboard/snapshots/:snapId', async (req: Request, res: Response) => {
+    const row = await dbQueryOne<any>(`SELECT * FROM vc_whiteboard_snapshots WHERE id = ?`, [req.params.snapId]);
+    if (!row) return res.status(404).json({ error: 'Snapshot not found.' });
+    if (row.school_id !== req.auth!.schoolId && !req.auth?.isPlatformSuperAdmin) {
+      return res.status(403).json({ error: 'Cross-school access denied.' });
+    }
+    if (row.teacher_user_id !== req.auth!.user.id && !isSchoolAdmin(req)) {
+      return res.status(403).json({ error: 'Only the owner or admin can delete this snapshot.' });
+    }
+    await dbExecute(`DELETE FROM vc_whiteboard_snapshots WHERE id = ?`, [row.id]);
+    res.json({ ok: true });
+  });
+
+  router.post('/vc/sessions/:id/whiteboard/snapshots/:snapId/restore', async (req: Request, res: Response) => {
+    const sess = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [req.params.id]);
+    if (!sess) return res.status(404).json({ error: 'Session not found.' });
+    const myRole = await getSessionAuthorizedRole(sess, req.auth!.user, req.auth!.schoolId, Boolean(req.auth?.isPlatformSuperAdmin));
+    if (!isHostRole(myRole)) return res.status(403).json({ error: 'Only teachers can restore whiteboard snapshots.' });
+
+    const snap = await dbQueryOne<any>(`SELECT * FROM vc_whiteboard_snapshots WHERE id = ? AND school_id = ?`, [req.params.snapId, sess.school_id]);
+    if (!snap) return res.status(404).json({ error: 'Snapshot not found.' });
+
+    const savedPages = safeJson<any[]>(snap.pages_json, []);
+    if (savedPages.length === 0) return res.status(400).json({ error: 'Snapshot has no saved pages.' });
+
+    const nowIso = new Date().toISOString();
+    await dbExecute(`DELETE FROM vc_whiteboard_pages WHERE session_id = ?`, [sess.id]);
+    const restoredPages: any[] = [];
+    for (let i = 0; i < savedPages.length; i++) {
+      const sp = savedPages[i];
+      const pid = `vcwb_${Date.now()}_${i}_${crypto.randomBytes(2).toString('hex')}`;
+      const bgType = ALLOWED_BG_TYPES.includes(String(sp.backgroundType || sp.background_type))
+        ? String(sp.backgroundType || sp.background_type)
+        : 'blank';
+      const bgColor = isSafeHexColor(sp.backgroundColor || sp.background_color, bgType === 'black' ? '#0f172a' : '#ffffff');
+      const gridColor = isSafeHexColor(sp.gridColor || sp.grid_color, bgType === 'black' ? '#334155' : '#cbd5e1');
+      const bgImg = String(sp.backgroundImageUrl || sp.background_image_url || '');
+      const objects = Array.isArray(sp.objects) ? sp.objects : safeJson<any[]>(sp.objects_json, []);
+      const title = String(sp.title || `Page ${i + 1}`).slice(0, 80);
+
+      await dbExecute(
+        `INSERT INTO vc_whiteboard_pages (id, session_id, school_id, page_index, title, background_type, background_color, grid_color, background_image_url, objects_json, version, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        [pid, sess.id, sess.school_id, i, title, bgType, bgColor, gridColor, bgImg, JSON.stringify(objects), req.auth!.user.id, nowIso]
+      );
+      restoredPages.push({
+        id: pid,
+        sessionId: sess.id,
+        pageIndex: i,
+        title,
+        backgroundType: bgType,
+        backgroundColor: bgColor,
+        gridColor,
+        backgroundImageUrl: bgImg,
+        objects,
+        version: 1,
+      });
+    }
+    const firstId = restoredPages[0]?.id || '';
+    await dbExecute(`UPDATE vc_sessions SET active_board_page_id = ?, updated_at = ? WHERE id = ?`, [firstId, nowIso, sess.id]);
+    broadcastToSession(sess.id, 'wb:restored', { pages: restoredPages, activeBoardPageId: firstId, title: snap.title });
+    res.json({ ok: true, pages: restoredPages, activeBoardPageId: firstId });
   });
 
   router.get('/vc/sessions/:id/whiteboard/export-pdf', async (req: Request, res: Response) => {
@@ -1597,7 +2050,7 @@ export function buildVirtualClassroomRouter(): Router {
     if (!myRole) return res.status(403).json({ error: 'Unauthorized.' });
 
     const pages = await dbQueryAll<any>(`SELECT * FROM vc_whiteboard_pages WHERE session_id = ? ORDER BY page_index ASC`, [sess.id]);
-    const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 28 });
+    const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 24 });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="whiteboard_${sess.id.slice(0, 12)}.pdf"`);
     doc.pipe(res);
@@ -1607,38 +2060,143 @@ export function buildVirtualClassroomRouter(): Router {
     } else {
       pages.forEach((pg, idx) => {
         if (idx > 0) doc.addPage();
-        doc.fontSize(14).fillColor('#0f172a').text(`${sess.title} — ${pg.title}`, 28, 20);
-        doc.fontSize(9).fillColor('#64748b').text(`Subject: ${sess.subject_name || 'General'} · Teacher: ${sess.teacher_name}`, 28, 38);
-        doc.rect(28, 56, 786, 510).stroke('#cbd5e1');
+        doc.fontSize(13).fillColor('#0f172a').text(`${sess.title} — ${pg.title}`, 24, 16);
+        doc.fontSize(8.5).fillColor('#64748b').text(`Subject: ${sess.subject_name || 'General'} · Teacher: ${sess.teacher_name} · Page ${idx + 1}/${pages.length}`, 24, 33);
+
+        const ox = 24;
+        const oy = 48;
+        const pw = 794;
+        const ph = 496;
+        const bgColor = isSafeHexColor(pg.background_color, pg.background_type === 'black' ? '#0f172a' : pg.background_type === 'blueprint' ? '#0f294a' : '#ffffff');
+        const gColor = isSafeHexColor(pg.grid_color, pg.background_type === 'black' ? '#334155' : pg.background_type === 'blueprint' ? '#1e4b85' : '#cbd5e1');
+
+        doc.save();
+        doc.rect(ox, oy, pw, ph).fill(bgColor);
+        doc.rect(ox, oy, pw, ph).stroke('#94a3b8');
+
+        // Draw background guides
+        const bgType = String(pg.background_type || 'blank');
+        if (bgType === 'grid' || bgType === 'graph' || bgType === 'blueprint') {
+          const step = bgType === 'graph' ? 14 : 20;
+          doc.strokeColor(gColor).lineWidth(0.35);
+          for (let x = ox + step; x < ox + pw; x += step) {
+            doc.moveTo(x, oy).lineTo(x, oy + ph).stroke();
+          }
+          for (let y = oy + step; y < oy + ph; y += step) {
+            doc.moveTo(ox, y).lineTo(ox + pw, y).stroke();
+          }
+        } else if (bgType === 'lined' || bgType === 'tracing') {
+          doc.strokeColor(gColor).lineWidth(0.5);
+          for (let y = oy + 24; y < oy + ph; y += 22) {
+            doc.moveTo(ox, y).lineTo(ox + pw, y).stroke();
+          }
+        } else if (bgType === 'axis') {
+          doc.strokeColor('#64748b').lineWidth(0.8);
+          doc.moveTo(ox, oy + ph / 2).lineTo(ox + pw, oy + ph / 2).stroke();
+          doc.moveTo(ox + pw / 2, oy).lineTo(ox + pw / 2, oy + ph).stroke();
+        }
 
         const objects = safeJson<any[]>(pg.objects_json, []);
-        const sx = 786 / 1000;
-        const sy = 510 / 600;
-        const ox = 28;
-        const oy = 56;
+        // Heuristic: support both new 2400x1500 logical canvas and legacy 1000x600 objects
+        const isHighRes = objects.some(
+          (o) =>
+            (o.x1 || 0) > 1020 ||
+            (o.x2 || 0) > 1020 ||
+            (o.y1 || 0) > 620 ||
+            (o.y2 || 0) > 620 ||
+            (Array.isArray(o.points) && o.points.some((p: any) => p.x > 1020 || p.y > 620))
+        );
+        const sx = pw / (isHighRes ? 2400 : 1000);
+        const sy = ph / (isHighRes ? 1500 : 600);
 
         for (const o of objects) {
-          const color = /^#[0-9a-f]{3,6}$/i.test(String(o.color || '')) ? String(o.color) : '#0f172a';
-          const lw = Math.max(1, Math.min(12, Number(o.width) || 2));
-          doc.strokeColor(color).fillColor(color).lineWidth(lw);
-          if (o.type === 'pen' && Array.isArray(o.points) && o.points.length > 1) {
+          const color = isSafeHexColor(o.color, '#0f172a');
+          const fill = o.fillColor && /^#[0-9a-f]{3,8}$/i.test(String(o.fillColor)) ? String(o.fillColor) : null;
+          const lw = Math.max(0.6, Math.min(10, (Number(o.width) || 2) * (isHighRes ? 0.5 : 0.85)));
+          const alpha = typeof o.opacity === 'number' ? Math.max(0.15, Math.min(1, o.opacity)) : o.type === 'highlighter' ? 0.35 : 1;
+
+          doc.save();
+          doc.strokeOpacity(alpha).fillOpacity(alpha);
+          doc.strokeColor(color).fillColor(fill || color).lineWidth(o.type === 'highlighter' ? lw * 3 : lw);
+          if (o.dashed) doc.dash(5, { space: 3 });
+
+          const x1 = ox + (Number(o.x1) || 0) * sx;
+          const y1 = oy + (Number(o.y1) || 0) * sy;
+          const x2 = ox + (Number(o.x2) || 0) * sx;
+          const y2 = oy + (Number(o.y2) || 0) * sy;
+
+          if (['pen', 'pencil', 'highlighter', 'marker', 'calligraphy', 'graph_plot'].includes(o.type) && Array.isArray(o.points) && o.points.length > 1) {
             doc.moveTo(ox + o.points[0].x * sx, oy + o.points[0].y * sy);
             for (let i = 1; i < o.points.length; i++) {
               doc.lineTo(ox + o.points[i].x * sx, oy + o.points[i].y * sy);
             }
             doc.stroke();
-          } else if (o.type === 'line' || o.type === 'arrow') {
-            doc.moveTo(ox + o.x1 * sx, oy + o.y1 * sy).lineTo(ox + o.x2 * sx, oy + o.y2 * sy).stroke();
+          } else if (o.type === 'line' || o.type === 'arrow' || o.type === 'dimension') {
+            doc.moveTo(x1, y1).lineTo(x2, y2).stroke();
+            if (o.type === 'dimension' && o.dimLabel) {
+              doc.fillOpacity(1).fillColor(color).fontSize(8).text(String(o.dimLabel), (x1 + x2) / 2 - 18, (y1 + y2) / 2 - 10);
+            }
           } else if (o.type === 'rect') {
-            doc.rect(ox + o.x1 * sx, oy + o.y1 * sy, (o.x2 - o.x1) * sx, (o.y2 - o.y1) * sy).stroke();
+            const rx = Math.min(x1, x2);
+            const ry = Math.min(y1, y2);
+            const rw = Math.abs(x2 - x1);
+            const rh = Math.abs(y2 - y1);
+            if (fill) {
+              doc.rect(rx, ry, rw, rh).fillAndStroke(fill, color);
+            } else {
+              doc.rect(rx, ry, rw, rh).stroke();
+            }
           } else if (o.type === 'circle') {
-            const rx = Math.abs((o.x2 - o.x1) * sx) / 2;
-            const ry = Math.abs((o.y2 - o.y1) * sy) / 2;
-            doc.ellipse(ox + ((o.x1 + o.x2) / 2) * sx, oy + ((o.y1 + o.y2) / 2) * sy, Math.max(2, rx), Math.max(2, ry)).stroke();
+            const rx = Math.max(1.5, Math.abs(x2 - x1) / 2);
+            const ry = Math.max(1.5, Math.abs(y2 - y1) / 2);
+            if (fill) {
+              doc.ellipse((x1 + x2) / 2, (y1 + y2) / 2, rx, ry).fillAndStroke(fill, color);
+            } else {
+              doc.ellipse((x1 + x2) / 2, (y1 + y2) / 2, rx, ry).stroke();
+            }
+          } else if (o.type === 'triangle') {
+            const tx = (x1 + x2) / 2;
+            doc.moveTo(tx, Math.min(y1, y2)).lineTo(Math.max(x1, x2), Math.max(y1, y2)).lineTo(Math.min(x1, x2), Math.max(y1, y2)).closePath();
+            if (fill) doc.fillAndStroke(fill, color);
+            else doc.stroke();
+          } else if (o.type === 'polygon' && Array.isArray(o.points) && o.points.length >= 3) {
+            doc.moveTo(ox + o.points[0].x * sx, oy + o.points[0].y * sy);
+            for (let i = 1; i < o.points.length; i++) {
+              doc.lineTo(ox + o.points[i].x * sx, oy + o.points[i].y * sy);
+            }
+            doc.closePath();
+            if (fill) doc.fillAndStroke(fill, color);
+            else doc.stroke();
+          } else if (o.type === 'angle' && Array.isArray(o.points) && o.points.length >= 3) {
+            const [a, v, b] = o.points;
+            doc.moveTo(ox + a.x * sx, oy + a.y * sy).lineTo(ox + v.x * sx, oy + v.y * sy).lineTo(ox + b.x * sx, oy + b.y * sy).stroke();
+            if (o.angleDeg !== undefined) {
+              doc.fontSize(8).fillColor(color).text(`${Math.round(Number(o.angleDeg))}°`, ox + v.x * sx + 8, oy + v.y * sy - 10);
+            }
+          } else if (o.type === 'sticky') {
+            const rx = Math.min(x1, x2);
+            const ry = Math.min(y1, y2);
+            const rw = Math.max(60, Math.abs(x2 - x1));
+            const rh = Math.max(36, Math.abs(y2 - y1));
+            doc.rect(rx, ry, rw, rh).fillAndStroke(fill || '#fef08a', '#ca8a04');
+            doc.fillColor('#1e293b').fontSize(8.5).text(String(o.text || ''), rx + 5, ry + 5, { width: rw - 10 });
+          } else if (o.type === 'table' && o.rows && o.cols) {
+            const rx = Math.min(x1, x2);
+            const ry = Math.min(y1, y2);
+            const rw = Math.max(60, Math.abs(x2 - x1));
+            const rh = Math.max(40, Math.abs(y2 - y1));
+            const cw = rw / o.cols;
+            const ch = rh / o.rows;
+            doc.rect(rx, ry, rw, rh).stroke();
+            for (let r = 1; r < o.rows; r++) doc.moveTo(rx, ry + r * ch).lineTo(rx + rw, ry + r * ch).stroke();
+            for (let c = 1; c < o.cols; c++) doc.moveTo(rx + c * cw, ry).lineTo(rx + c * cw, ry + rh).stroke();
           } else if (o.type === 'text' || o.type === 'formula') {
-            doc.fontSize(o.type === 'formula' ? 14 : 12).text(String(o.text || ''), ox + (o.x1 || 20) * sx, oy + (o.y1 || 20) * sy);
+            doc.fontSize(o.type === 'formula' ? 12 : 10).fillColor(color).text(String(o.text || ''), x1 || ox + 16, y1 || oy + 16);
           }
+          doc.undash();
+          doc.restore();
         }
+        doc.restore();
       });
     }
     doc.end();

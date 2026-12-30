@@ -41,6 +41,10 @@ export interface VcSession {
   activeStage: 'video' | 'screen' | 'whiteboard' | 'materials';
   activeBoardPageId: string;
   whiteboardEditors: string[];
+  boardMode?: 'teacher_only' | 'collaborative' | 'read_only';
+  timerEndAt?: string | null;
+  timerLabel?: string;
+  pinnedUserId?: string;
   myRoleInRoom?: 'host' | 'co_teacher' | 'student' | 'observer';
   totalParticipants?: number;
   onlineCount?: number;
@@ -75,18 +79,65 @@ export interface VcParticipant {
   notes: string;
 }
 
+export type VcWbBackgroundType =
+  | 'blank'
+  | 'black'
+  | 'grid'
+  | 'dotted'
+  | 'lined'
+  | 'graph'
+  | 'axis'
+  | 'isometric'
+  | 'tracing'
+  | 'blueprint';
+
+export type VcWbObjectType =
+  | 'pen'
+  | 'pencil'
+  | 'highlighter'
+  | 'marker'
+  | 'calligraphy'
+  | 'line'
+  | 'arrow'
+  | 'dimension'
+  | 'rect'
+  | 'circle'
+  | 'triangle'
+  | 'polygon'
+  | 'angle'
+  | 'text'
+  | 'formula'
+  | 'table'
+  | 'sticky'
+  | 'graph_plot'
+  | 'image';
+
 export interface VcWhiteboardObject {
   id: string;
-  type: 'pen' | 'line' | 'arrow' | 'rect' | 'circle' | 'triangle' | 'text' | 'formula' | 'image';
+  type: VcWbObjectType;
   color: string;
+  fillColor?: string;
+  opacity?: number;
+  dashed?: boolean;
+  rotation?: number;
+  locked?: boolean;
+  groupId?: string;
   width: number;
-  points?: Array<{ x: number; y: number }>;
+  points?: Array<{ x: number; y: number; p?: number }>;
   x1?: number;
   y1?: number;
   x2?: number;
   y2?: number;
   text?: string;
   imageUrl?: string;
+  rows?: number;
+  cols?: number;
+  cells?: string[];
+  expr?: string;
+  angleDeg?: number;
+  dimLabel?: string;
+  scaleUnit?: string;
+  fontSize?: number;
   createdBy?: string;
 }
 
@@ -95,10 +146,14 @@ export interface VcWhiteboardPage {
   sessionId: string;
   pageIndex: number;
   title: string;
-  backgroundType: 'blank' | 'grid' | 'lined' | 'axis';
+  backgroundType: VcWbBackgroundType;
+  backgroundColor?: string;
+  gridColor?: string;
   backgroundImageUrl?: string;
   objects: VcWhiteboardObject[];
   version: number;
+  updatedBy?: string;
+  updatedAt?: string;
 }
 
 export const VC_LABELS = {
@@ -125,6 +180,7 @@ export const VC_LABELS = {
     recordings: 'Recordings',
     raiseHand: 'Raise Hand',
     lowerHand: 'Lower Hand',
+    lowerAllHands: 'Lower All',
     muteAll: 'Mute All',
     lockRoom: 'Lock Room',
     unlockRoom: 'Unlock Room',
@@ -140,6 +196,13 @@ export const VC_LABELS = {
     remove: 'Remove',
     allowDraw: 'Allow Board',
     revokeDraw: 'Lock Board',
+    boardTeacherOnly: 'Teacher Only',
+    boardCollaborative: 'Collaborative',
+    boardReadOnly: 'Read Only',
+    requestUnmute: 'Ask Unmute',
+    pinSpeaker: 'Spotlight',
+    timer: 'Timer',
+    stopwatch: 'Stopwatch',
     noClassesYet: 'No online classes scheduled yet.',
     preJoinTitle: 'Check Camera & Microphone',
     joinNowBtn: 'Enter Classroom',
@@ -167,6 +230,7 @@ export const VC_LABELS = {
     recordings: 'Enregistrements',
     raiseHand: 'Lever la main',
     lowerHand: 'Baisser la main',
+    lowerAllHands: 'Tout baisser',
     muteAll: 'Tout couper',
     lockRoom: 'Verrouiller',
     unlockRoom: 'Déverrouiller',
@@ -182,6 +246,13 @@ export const VC_LABELS = {
     remove: 'Retirer',
     allowDraw: 'Autoriser tableau',
     revokeDraw: 'Bloquer tableau',
+    boardTeacherOnly: 'Prof. seul',
+    boardCollaborative: 'Collaboratif',
+    boardReadOnly: 'Lecture seule',
+    requestUnmute: 'Demander micro',
+    pinSpeaker: 'Épingler',
+    timer: 'Minuteur',
+    stopwatch: 'Chrono',
     noClassesYet: 'Aucun cours en ligne planifié pour le moment.',
     preJoinTitle: 'Vérifier caméra et micro',
     joinNowBtn: 'Entrer en classe',

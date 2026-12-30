@@ -498,7 +498,7 @@ export async function getTableCounts(): Promise<Record<string, number>> {
   return counts;
 }
 
-export const CORE_SCHEMA_VERSION = '2026-12-30-v11';
+export const CORE_SCHEMA_VERSION = '2026-12-30-v12';
 
 export async function initializeSchemaOnExecutor(
   exec: DbExecutor
@@ -3563,6 +3563,10 @@ async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
       active_stage TEXT NOT NULL DEFAULT 'video',
       active_board_page_id TEXT DEFAULT '',
       whiteboard_editors_json TEXT NOT NULL DEFAULT '[]',
+      board_mode TEXT NOT NULL DEFAULT 'teacher_only',
+      timer_end_at TEXT,
+      timer_label TEXT DEFAULT '',
+      pinned_user_id TEXT DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -3631,6 +3635,8 @@ async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
       page_index INTEGER NOT NULL DEFAULT 0,
       title TEXT NOT NULL DEFAULT 'Page 1',
       background_type TEXT NOT NULL DEFAULT 'blank',
+      background_color TEXT NOT NULL DEFAULT '#ffffff',
+      grid_color TEXT NOT NULL DEFAULT '#cbd5e1',
       background_image_url TEXT DEFAULT '',
       objects_json TEXT NOT NULL DEFAULT '[]',
       version INTEGER NOT NULL DEFAULT 1,
@@ -3645,8 +3651,11 @@ async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
       session_id TEXT DEFAULT '',
       teacher_user_id TEXT NOT NULL,
       title TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      lesson_term TEXT DEFAULT '',
       subject_name TEXT DEFAULT '',
       class_level_name TEXT DEFAULT '',
+      is_archived INTEGER NOT NULL DEFAULT 0,
       pages_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -3771,6 +3780,22 @@ async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS idx_vc_audit_school ON vc_audit_logs (school_id, created_at);
   `);
+
+  // Safe idempotent column additions for existing deployments upgrading to v12
+  const vcAlterStatements = [
+    `ALTER TABLE vc_sessions ADD COLUMN IF NOT EXISTS board_mode TEXT NOT NULL DEFAULT 'teacher_only'`,
+    `ALTER TABLE vc_sessions ADD COLUMN IF NOT EXISTS timer_end_at TEXT`,
+    `ALTER TABLE vc_sessions ADD COLUMN IF NOT EXISTS timer_label TEXT DEFAULT ''`,
+    `ALTER TABLE vc_sessions ADD COLUMN IF NOT EXISTS pinned_user_id TEXT DEFAULT ''`,
+    `ALTER TABLE vc_whiteboard_pages ADD COLUMN IF NOT EXISTS background_color TEXT NOT NULL DEFAULT '#ffffff'`,
+    `ALTER TABLE vc_whiteboard_pages ADD COLUMN IF NOT EXISTS grid_color TEXT NOT NULL DEFAULT '#cbd5e1'`,
+    `ALTER TABLE vc_whiteboard_snapshots ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''`,
+    `ALTER TABLE vc_whiteboard_snapshots ADD COLUMN IF NOT EXISTS lesson_term TEXT DEFAULT ''`,
+    `ALTER TABLE vc_whiteboard_snapshots ADD COLUMN IF NOT EXISTS is_archived INTEGER NOT NULL DEFAULT 0`,
+  ];
+  for (const stmt of vcAlterStatements) {
+    await exec.execute(stmt).catch(() => {});
+  }
 
   // Stamp schema version so subsequent serverless cold starts complete in 1 single query
   const now = new Date().toISOString();
