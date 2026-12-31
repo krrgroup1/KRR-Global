@@ -4,7 +4,7 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.mjs": {
-      "includeFiles": "{api/_server.mjs,node_modules/pdfkit/js/data/**}"
+      "includeFiles": "{api/_server.mjs,dist/index.html,node_modules/pdfkit/js/data/**}"
     }
   },
   "rewrites": [
@@ -12,6 +12,19 @@
     { "source": "/robots.txt", "destination": "/api/index.mjs" },
     { "source": "/sitemap.xml", "destination": "/api/index.mjs" },
     { "source": "/ads.txt", "destination": "/api/index.mjs" },
+    { "source": "/", "destination": "/api/index.mjs" },
+    { "source": "/features", "destination": "/api/index.mjs" },
+    { "source": "/pricing", "destination": "/api/index.mjs" },
+    { "source": "/resources", "destination": "/api/index.mjs" },
+    { "source": "/resources/(.*)", "destination": "/api/index.mjs" },
+    { "source": "/about", "destination": "/api/index.mjs" },
+    { "source": "/contact", "destination": "/api/index.mjs" },
+    { "source": "/verify", "destination": "/api/index.mjs" },
+    { "source": "/privacy-policy", "destination": "/api/index.mjs" },
+    { "source": "/terms-of-service", "destination": "/api/index.mjs" },
+    { "source": "/cookie-policy", "destination": "/api/index.mjs" },
+    { "source": "/disclaimer", "destination": "/api/index.mjs" },
+    { "source": "/editorial-policy", "destination": "/api/index.mjs" },
     {
       "source": "/((?!assets/|api/|sw\\.js$|workbox-[^/]+\\.js$|manifest\\.webmanifest$|registerSW\\.js$|version\\.json$|pwa-[^/]+\\.png$|apple-touch-icon\\.png$|icon\\.svg$|robots\\.txt$|sitemap\\.xml$|ads\\.txt$|_headers$|_redirects$).*)",
       "destination": "/index.html"

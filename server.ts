@@ -40,6 +40,8 @@ import {
   getResolvedDomainConfig,
   isOriginAllowedByConfig,
 } from './server/services/domainConfigService.ts';
+import { renderPublicRouteHtml } from './server/services/publicHtmlRenderer.ts';
+import { BUILT_IN_GUIDES } from './src/components/public/publicSeoContent.ts';
 
 let appPromise: Promise<express.Express> | null = null;
 let seedDone = false;
@@ -182,25 +184,35 @@ export async function createApp(): Promise<express.Express> {
       const escapeXml = (s: string) =>
         s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
       const today = new Date().toISOString().slice(0, 10);
-      const urls = [
-        { loc: `${base}/`, lastmod: today, priority: '1.0' },
-        { loc: `${base}/features`, lastmod: today, priority: '0.9' },
-        { loc: `${base}/pricing`, lastmod: today, priority: '0.9' },
-        { loc: `${base}/resources`, lastmod: today, priority: '0.9' },
-        { loc: `${base}/verify`, lastmod: today, priority: '0.8' },
-        ...pages
-          .filter((p) => p.slug !== 'features')
-          .map((p) => ({
-            loc: `${base}/${p.slug}`,
-            lastmod: String(p.updated_at || today).slice(0, 10),
-            priority: '0.8',
-          })),
-        ...articles.map((a) => ({
-          loc: `${base}/resources/${a.slug}`,
-          lastmod: String(a.updated_at || today).slice(0, 10),
-          priority: '0.7',
-        })),
-      ];
+      const urlMap = new Map<string, { loc: string; lastmod: string; priority: string }>();
+      const addUrl = (pathSuffix: string, lastmod: string, priority: string) => {
+        const loc = `${base}${pathSuffix}`;
+        if (!urlMap.has(loc)) {
+          urlMap.set(loc, { loc, lastmod: String(lastmod || today).slice(0, 10), priority });
+        }
+      };
+      addUrl('/', today, '1.0');
+      addUrl('/features', today, '0.9');
+      addUrl('/pricing', today, '0.9');
+      addUrl('/resources', today, '0.9');
+      addUrl('/verify', today, '0.8');
+      addUrl('/about', today, '0.8');
+      addUrl('/contact', today, '0.8');
+      addUrl('/editorial-policy', today, '0.6');
+      addUrl('/privacy-policy', today, '0.6');
+      addUrl('/terms-of-service', today, '0.6');
+      addUrl('/cookie-policy', today, '0.5');
+      addUrl('/disclaimer', today, '0.5');
+      for (const p of pages) {
+        if (p.slug) addUrl(`/${p.slug}`, p.updated_at || today, '0.7');
+      }
+      for (const a of articles) {
+        if (a.slug) addUrl(`/resources/${a.slug}`, a.updated_at || today, '0.7');
+      }
+      for (const g of BUILT_IN_GUIDES) {
+        if (g.slug) addUrl(`/resources/${g.slug}`, g.publishedAt || today, '0.8');
+      }
+      const urls = Array.from(urlMap.values());
       const xml =
         `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
         urls
@@ -383,6 +395,22 @@ export async function createApp(): Promise<express.Express> {
   const isVercel = process.env.VERCEL === '1';
   const distDir = path.resolve(process.cwd(), 'dist');
 
+  const publicHtmlPaths = [
+    '/',
+    '/features',
+    '/pricing',
+    '/resources',
+    '/resources/:slug',
+    '/about',
+    '/contact',
+    '/verify',
+    '/privacy-policy',
+    '/terms-of-service',
+    '/cookie-policy',
+    '/disclaimer',
+    '/editorial-policy',
+  ];
+
   if (!isProd && !isVercel) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -393,7 +421,37 @@ export async function createApp(): Promise<express.Express> {
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else if (!isVercel && fs.existsSync(distDir)) {
+  } else if (isVercel) {
+    // On Vercel, static assets are served by CDN while public routes rewrite to /api/index.mjs
+    app.get(publicHtmlPaths, async (req, res, next) => {
+      try {
+        const rendered = await renderPublicRouteHtml(req.path);
+        if (rendered) {
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          res.setHeader('Pragma', 'no-cache');
+          return res.send(rendered);
+        }
+        return next();
+      } catch {
+        return next();
+      }
+    });
+  } else if (fs.existsSync(distDir)) {
+    app.get(publicHtmlPaths, async (req, res, next) => {
+      try {
+        const rendered = await renderPublicRouteHtml(req.path);
+        if (rendered) {
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          res.setHeader('Pragma', 'no-cache');
+          return res.send(rendered);
+        }
+        return next();
+      } catch {
+        return next();
+      }
+    });
     app.use(
       express.static(distDir, {
         setHeaders: (res, filePath) => {
@@ -419,10 +477,19 @@ export async function createApp(): Promise<express.Express> {
         },
       })
     );
-    app.get('*', (_req, res) => {
+    app.get('*', async (req, res) => {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.setHeader('Pragma', 'no-cache');
-      res.sendFile(path.join(distDir, 'index.html'));
+      try {
+        const rendered = await renderPublicRouteHtml(req.path);
+        if (rendered) {
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          return res.send(rendered);
+        }
+      } catch {
+        // fall through to static SPA shell
+      }
+      return res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 

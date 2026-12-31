@@ -34,6 +34,7 @@ import { QrCodeSvg } from '../common/QrCodeSvg.tsx';
 import { TextSizeControl } from '../common/TextSizeControl.tsx';
 import {
   BUILT_IN_GUIDES,
+  HOME_EDITORIAL_PILLARS,
   FEATURES_SEO_SECTIONS,
   FEATURES_FAQS,
   PRICING_SEO_STEPS,
@@ -419,17 +420,23 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
     return m ? `ca-pub-${m[1]}` : '';
   })();
 
-  // Inject Google AdSense script dynamically if Super Admin changes publisher ID away from head tag
+  // Load Google AdSense script ONLY on content-rich public editorial routes
+  // (never on /pricing checkout, /verify tool, legal policies, /login, or authenticated portals).
   useEffect(() => {
     const scriptId = 'krr-google-adsense-script';
     const existing = document.getElementById(scriptId);
+    const adEligibleView =
+      activeView === 'home' ||
+      activeView === 'features' ||
+      activeView === 'resources' ||
+      activeView === 'article' ||
+      activeView === 'about' ||
+      activeView === 'contact';
     const shouldLoad = Boolean(
-      siteConfig.adsenseEnabled &&
-        normalizedCaPubId &&
-        activeView !== 'pricing' &&
-        activeView !== 'legal'
+      siteConfig.adsenseEnabled && normalizedCaPubId && adEligibleView
     );
     if (!shouldLoad) {
+      if (existing) existing.remove();
       return;
     }
     const targetSrc = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(normalizedCaPubId)}`;
@@ -445,7 +452,6 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
       document.head.appendChild(s);
     }
     return () => {
-      // Remove only dynamically injected script when leaving public site into authenticated portals
       const el = document.getElementById(scriptId);
       if (el) el.remove();
     };
@@ -826,13 +832,20 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
   }, [availableArticles, resourceCategory, resourceSearch]);
 
   const renderInlineStrong = (line: string) => {
-    const parts = line.split(/(\*\*[^*]+\*\*)/g);
+    const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
     return parts.map((part, i) => {
       if (part.startsWith('**') && part.endsWith('**')) {
         return (
           <strong key={i} className="font-semibold text-slate-900">
             {part.slice(2, -2)}
           </strong>
+        );
+      }
+      if (part.startsWith('`') && part.endsWith('`')) {
+        return (
+          <code key={i} className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-900 text-[0.92em] font-mono">
+            {part.slice(1, -1)}
+          </code>
         );
       }
       return <React.Fragment key={i}>{part}</React.Fragment>;
@@ -851,7 +864,70 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
             </h2>
           );
         }
+        if (trimmed.startsWith('### ')) {
+          return (
+            <h3 key={idx} className="text-lg font-bold text-slate-900 tracking-tight pt-2">
+              {trimmed.slice(4)}
+            </h3>
+          );
+        }
+        if (trimmed.startsWith('> ')) {
+          const quoteLines = trimmed
+            .split('\n')
+            .map((l) => l.replace(/^>\s?/, '').trim())
+            .filter(Boolean);
+          return (
+            <blockquote
+              key={idx}
+              className="border-l-4 border-blue-200 bg-slate-50 rounded-r-xl pl-4 pr-4 py-3 text-slate-800 space-y-1.5"
+            >
+              {quoteLines.map((l, qi) => (
+                <p key={qi} className="text-[15px] leading-relaxed">
+                  {renderInlineStrong(l)}
+                </p>
+              ))}
+            </blockquote>
+          );
+        }
         const lines = trimmed.split('\n').map((l) => l.trim()).filter(Boolean);
+        if (lines.length >= 2 && lines.every((l) => l.startsWith('|') && l.endsWith('|'))) {
+          const rows = lines
+            .filter((l) => !/^\|[\s\-:|]+\|$/.test(l))
+            .map((line) =>
+              line
+                .slice(1, -1)
+                .split('|')
+                .map((cell) => cell.trim())
+            );
+          if (rows.length > 0) {
+            return (
+              <div key={idx} className="overflow-x-auto rounded-xl border border-slate-200 my-2">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead className="bg-slate-50 text-slate-900 font-semibold">
+                    <tr>
+                      {rows[0].map((cell, ci) => (
+                        <th key={ci} className="px-3.5 py-2.5 border-b border-slate-200 whitespace-nowrap">
+                          {cell}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 bg-white">
+                    {rows.slice(1).map((row, ri) => (
+                      <tr key={ri} className="align-top">
+                        {row.map((cell, ci) => (
+                          <td key={ci} className="px-3.5 py-2.5 text-slate-700">
+                            {renderInlineStrong(cell)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          }
+        }
         if (lines.length > 0 && lines.every((l) => l.startsWith('- '))) {
           return (
             <ul key={idx} className="list-disc pl-6 space-y-1.5 text-slate-700">
@@ -1216,10 +1292,10 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                 <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-12">
                   <div>
                     <p className="text-xs font-semibold uppercase tracking-widest text-blue-700 mb-2">
-                      SaaS School Subscriptions
+                      School Plans &amp; Pricing
                     </p>
                     <h2 className="text-2xl sm:text-3xl font-bold text-slate-950 tracking-tight">
-                      Transparent Plans with Direct MoMo & Orange Money Onboarding
+                      Simple Plans Paid by MTN MoMo or Orange Money
                     </h2>
                   </div>
 
@@ -1345,27 +1421,42 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
             </section>
 
             {/* Resources Editorial Section */}
-            <section className="max-w-7xl mx-auto px-4 sm:px-6 py-20">
-              <div className="flex items-end justify-between gap-4 mb-10">
+            <section className="max-w-7xl mx-auto px-4 sm:px-6 py-20 space-y-12">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-widest text-blue-700 mb-2">
-                    Education Governance Guides
+                    Free Practical Guides
                   </p>
                   <h2 className="text-2xl sm:text-3xl font-bold text-slate-950 tracking-tight">
-                    Insights from the KRR Global Resource Center
+                    Practical Guides for School Offices, Teachers &amp; Parents
                   </h2>
+                  <p className="text-[15px] text-slate-600 mt-2 max-w-2xl">
+                    Honest checklists, worked examples, and plain-language notes you can put to use right away—whether your school uses our platform or still runs on paper registers.
+                  </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => navigatePublic('resources')}
-                  className="text-sm font-semibold text-blue-700 hover:text-blue-800 whitespace-nowrap cursor-pointer"
+                  className="text-sm font-semibold text-blue-700 hover:text-blue-800 whitespace-nowrap cursor-pointer self-start sm:self-end"
                 >
-                  View all guides →
+                  View all {availableArticles.length} guides →
                 </button>
               </div>
 
+              <div className="grid md:grid-cols-3 gap-5">
+                {HOME_EDITORIAL_PILLARS.map((pillar) => (
+                  <div
+                    key={pillar.title}
+                    className="rounded-2xl border border-slate-200 bg-slate-50 p-6 space-y-2"
+                  >
+                    <h3 className="text-base font-bold text-slate-950">{pillar.title}</h3>
+                    <p className="text-[14.5px] text-slate-700 leading-relaxed">{pillar.body}</p>
+                  </div>
+                ))}
+              </div>
+
               <div className="grid md:grid-cols-2 gap-6">
-                {availableArticles.slice(0, 4).map((art) => (
+                {availableArticles.slice(0, 6).map((art) => (
                   <article
                     key={art.id}
                     className="border border-slate-200 rounded-xl overflow-hidden bg-white flex flex-col sm:flex-row hover:border-slate-300 transition-colors"
@@ -1385,7 +1476,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                         <h3 className="text-base font-bold text-slate-950 mb-2 leading-snug">
                           {art.title}
                         </h3>
-                        <p className="text-sm text-slate-600 line-clamp-2 mb-3">{art.summary}</p>
+                        <p className="text-sm text-slate-600 line-clamp-3 mb-3">{art.summary}</p>
                       </div>
                       <div className="flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
                         <span className="flex items-center gap-1">
@@ -1402,6 +1493,23 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                     </div>
                   </article>
                 ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-5 pt-2 text-sm font-semibold">
+                <button
+                  type="button"
+                  onClick={() => navigatePublic('about')}
+                  className="text-slate-700 hover:text-blue-700 hover:underline cursor-pointer"
+                >
+                  Who writes these guides →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigatePublic('legal', 'editorial-policy')}
+                  className="text-slate-700 hover:text-blue-700 hover:underline cursor-pointer"
+                >
+                  Read our Editorial Policy →
+                </button>
               </div>
             </section>
 
