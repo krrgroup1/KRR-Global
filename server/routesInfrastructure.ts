@@ -15,6 +15,7 @@ import {
   hashToken,
   hashPassword,
   verifyPassword,
+  validatePasswordStrength,
   writeAuditLog,
   checkRateLimit,
 } from './security.ts';
@@ -1734,7 +1735,20 @@ export function buildInfrastructureRouter(): Router {
   router.get('/admin/saas/subscriptions', async (_req, res, next) => {
     try {
       await expireOverdueSubscriptions();
-      const rows = await dbQueryAll(`SELECT * FROM saas_subscriptions ORDER BY created_at DESC`);
+      const rows = await dbQueryAll(
+        `SELECT ss.*,
+                sch.is_initialized AS school_is_initialized,
+                u.id AS principal_user_id,
+                u.email AS principal_email,
+                u.role AS principal_role,
+                u.must_change_password AS principal_must_change_password,
+                u.email_verified AS principal_email_verified,
+                u.last_login_at AS principal_last_login_at
+         FROM saas_subscriptions ss
+         LEFT JOIN schools sch ON sch.id = ss.school_id
+         LEFT JOIN users u ON LOWER(u.email) = LOWER(ss.contact_email)
+         ORDER BY ss.created_at DESC`
+      );
       res.json({ subscriptions: rows });
     } catch (err) {
       next(err);
@@ -1809,12 +1823,25 @@ export function buildInfrastructureRouter(): Router {
 
   router.patch('/admin/saas/subscriptions/:id/verify', async (req, res, next) => {
     try {
-      const { decision, notes, customDurationDays } = req.body || {};
+      const { decision, notes, customDurationDays, tempPassword, sendEmail } = req.body || {};
       if (!['approve', 'reject', 'suspend', 'expire'].includes(decision)) {
         return res.status(400).json({ error: 'Decision must be approve, reject, suspend, or expire.' });
       }
       const sub = await dbQueryOne<any>(`SELECT * FROM saas_subscriptions WHERE id = ?`, [req.params.id]);
       if (!sub) return res.status(404).json({ error: 'Subscription request not found.' });
+
+      const cleanTempPassword = decision === 'approve' ? String(tempPassword || '') : '';
+      if (cleanTempPassword) {
+        const policy = await getAuthPolicy();
+        const strengthErr = validatePasswordStrength(cleanTempPassword, {
+          minLength: policy.minPasswordLength,
+          requireMixedCaseAndDigit: policy.requireMixedCaseAndDigit,
+          requireSpecialChar: policy.requireSpecialChar,
+        });
+        if (strengthErr) {
+          return res.status(400).json({ error: strengthErr });
+        }
+      }
 
       const plan = await dbQueryOne<any>(`SELECT trial_days, annual_duration_days FROM saas_plans WHERE id = ?`, [sub.plan_id]);
       const now = new Date().toISOString();
@@ -1885,8 +1912,8 @@ export function buildInfrastructureRouter(): Router {
             updatedAt: now,
           };
           await tx.execute(
-            `INSERT INTO schools (id, tenant_code, name, short_name, motto, email, phone, website, country, default_language, allowed_languages_json, report_card_language_mode, default_currency, currency_display_format, allowed_currencies_json, multi_currency_enabled, decimal_precision, locale, status, payload_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'https://krrglobal.online', 'CM', 'en', '["en","fr"]', 'bilingual', 'XAF', 'FCFA', '["XAF","USD","EUR"]', 0, 0, 'fr-CM', 'active', ?, ?, ?)`,
+            `INSERT INTO schools (id, tenant_code, name, short_name, motto, email, phone, website, country, default_language, allowed_languages_json, report_card_language_mode, default_currency, currency_display_format, allowed_currencies_json, multi_currency_enabled, decimal_precision, locale, is_initialized, status, payload_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'https://krrglobal.online', 'CM', 'en', '["en","fr"]', 'bilingual', 'XAF', 'FCFA', '["XAF","USD","EUR"]', 0, 0, 'fr-CM', 1, 'active', ?, ?, ?)`,
             [
               provisionedSchoolId, tenantCode, schoolObj.name, schoolObj.shortName, schoolObj.motto,
               sub.contact_email, sub.contact_phone, JSON.stringify(schoolObj), now, now,
@@ -1903,32 +1930,64 @@ export function buildInfrastructureRouter(): Router {
             ]
           );
 
-          const existingContactUser = await tx.queryOne(`SELECT id FROM users WHERE LOWER(email) = ?`, [
+          const existingContactUser = await tx.queryOne<any>(`SELECT id, role, school_id FROM users WHERE LOWER(email) = ?`, [
             sub.contact_email.toLowerCase(),
           ]);
           if (!existingContactUser) {
             const adminUserId = `usr_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-            const unguessableSecret = crypto.randomBytes(24).toString('base64url');
-            rawActivationToken = generateOpaqueToken(24);
+            const initialSecret = cleanTempPassword || crypto.randomBytes(24).toString('base64url');
+            if (!cleanTempPassword) {
+              rawActivationToken = generateOpaqueToken(24);
+            }
             await tx.execute(
               `INSERT INTO users (id, school_id, email, username, display_name, password_hash, role, duty_post_code, status, must_change_password, email_verified, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, 'principal', 'principal', 'active', 1, 0, ?, ?)`,
+               VALUES (?, ?, ?, ?, ?, ?, 'principal', 'principal', 'active', 1, ?, ?, ?)`,
               [
                 adminUserId,
                 provisionedSchoolId,
                 sub.contact_email.toLowerCase(),
                 sub.contact_email.split('@')[0],
                 `${sub.payer_name || sub.school_name} Admin`,
-                hashPassword(unguessableSecret),
+                hashPassword(initialSecret),
+                cleanTempPassword ? 1 : 0,
                 now,
                 now,
               ]
             );
-            await tx.execute(
-              `INSERT INTO password_reset_tokens (id, user_id, school_id, token_hash, expires_at, requested_by, purpose, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, 'account_activation', ?)`,
-              [`act_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`, adminUserId, provisionedSchoolId, hashToken(rawActivationToken), expiresActivationAt, req.auth!.user.email, now]
+            if (rawActivationToken) {
+              await tx.execute(
+                `INSERT INTO password_reset_tokens (id, user_id, school_id, token_hash, expires_at, requested_by, purpose, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 'account_activation', ?)`,
+                [`act_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`, adminUserId, provisionedSchoolId, hashToken(rawActivationToken), expiresActivationAt, req.auth!.user.email, now]
+              );
+            }
+          }
+        }
+
+        if (decision === 'approve' && cleanTempPassword && !newlyCreatedSchool && provisionedSchoolId) {
+          const existingContact = await tx.queryOne<any>(
+            `SELECT id, email, role, school_id FROM users WHERE LOWER(email) = ?`,
+            [sub.contact_email.toLowerCase()]
+          );
+          if (existingContact) {
+            const isAllowlistedSA = await tx.queryOne(
+              `SELECT id FROM platform_super_admins WHERE LOWER(email) = LOWER(?) AND status = 'active'`,
+              [existingContact.email]
             );
+            if (existingContact.role !== 'super_admin' && !isAllowlistedSA && existingContact.school_id === provisionedSchoolId) {
+              await tx.execute(
+                `UPDATE users SET password_hash = ?, must_change_password = 1, email_verified = 1, status = 'active', failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = ?`,
+                [hashPassword(cleanTempPassword), now, existingContact.id]
+              );
+              await tx.execute(
+                `UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
+                [now, existingContact.id]
+              );
+              await tx.execute(
+                `UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL`,
+                [now, existingContact.id]
+              );
+            }
           }
         }
 
@@ -1952,7 +2011,7 @@ export function buildInfrastructureRouter(): Router {
 
         if (provisionedSchoolId) {
           if (decision === 'approve') {
-            await tx.execute(`UPDATE schools SET status = 'active', updated_at = ? WHERE id = ?`, [now, provisionedSchoolId]);
+            await tx.execute(`UPDATE schools SET status = 'active', is_initialized = 1, updated_at = ? WHERE id = ?`, [now, provisionedSchoolId]);
           } else if (decision === 'suspend') {
             await tx.execute(`UPDATE schools SET status = 'suspended', updated_at = ? WHERE id = ?`, [now, provisionedSchoolId]);
           }
@@ -1973,6 +2032,14 @@ export function buildInfrastructureRouter(): Router {
           text: `Congratulations! Your institutional subscription (${sub.plan_name}) for ${sub.school_name} is active.\n\nSet your Principal administrator password using this single-use link (valid 48 hours):\n${activationUrl}`,
         }).catch(() => ({ delivered: false }));
         emailDelivered = Boolean((mailRes as any)?.delivered);
+      } else if (decision === 'approve' && cleanTempPassword && Boolean(sendEmail)) {
+        const baseDomain = await getPrimaryDomain();
+        const mailRes = await sendTransactionalEmail({
+          to: sub.contact_email.toLowerCase(),
+          subject: `Your Temporary Login Password for ${sub.school_name} on KRR Global`,
+          text: `Congratulations! Your subscription (${sub.plan_name}) for ${sub.school_name} is active.\n\nSign in at: ${baseDomain}/login\nEmail: ${sub.contact_email.toLowerCase()}\nTemporary Password: ${cleanTempPassword}\n\nYou will be asked to choose a new personal password immediately after signing in.`,
+        }).catch(() => ({ delivered: false }));
+        emailDelivered = Boolean((mailRes as any)?.delivered);
       }
 
       await writeAuditLog({
@@ -1984,14 +2051,165 @@ export function buildInfrastructureRouter(): Router {
         actorEmail: req.auth!.user.email,
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
-        details: `${targetStatus.toUpperCase()} SaaS subscription ${sub.id} for '${sub.school_name}' (${sub.plan_name}, ref=${sub.transaction_ref}).`,
+        details: `${targetStatus.toUpperCase()} SaaS subscription ${sub.id} for '${sub.school_name}' (${sub.plan_name}, ref=${sub.transaction_ref}${cleanTempPassword ? ', tempPasswordSet=true' : ''}).`,
       }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
 
       res.json({
         subscription: await dbQueryOne(`SELECT * FROM saas_subscriptions WHERE id = ?`, [sub.id]),
         provisionedSchoolId,
         activationSent: Boolean(rawActivationToken),
+        tempPasswordSet: Boolean(cleanTempPassword),
         emailDelivered,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Set or reset a temporary login password for a school subscription's Principal/Admin account.
+  // The user is forced to replace it with their own password immediately upon next login.
+  router.post('/admin/saas/subscriptions/:id/set-temp-password', async (req, res, next) => {
+    try {
+      const { tempPassword, sendEmail } = req.body || {};
+      const cleanTempPassword = String(tempPassword || '');
+      const policy = await getAuthPolicy();
+      const strengthErr = validatePasswordStrength(cleanTempPassword, {
+        minLength: policy.minPasswordLength,
+        requireMixedCaseAndDigit: policy.requireMixedCaseAndDigit,
+        requireSpecialChar: policy.requireSpecialChar,
+      });
+      if (strengthErr) {
+        return res.status(400).json({ error: strengthErr });
+      }
+
+      const sub = await dbQueryOne<any>(`SELECT * FROM saas_subscriptions WHERE id = ?`, [req.params.id]);
+      if (!sub) return res.status(404).json({ error: 'Subscription not found.' });
+      if (sub.status === 'rejected') {
+        return res.status(400).json({ error: 'Cannot issue a login password for a rejected subscription.' });
+      }
+
+      const contactEmail = String(sub.contact_email || '').trim().toLowerCase();
+      if (!contactEmail || !contactEmail.includes('@')) {
+        return res.status(400).json({ error: 'Subscription does not have a valid contact email.' });
+      }
+
+      // Guard: never allow modifying a Platform Super Admin password via a tenant subscription route
+      const allowlistedSA = await dbQueryOne(
+        `SELECT id FROM platform_super_admins WHERE LOWER(email) = LOWER(?) AND status = 'active'`,
+        [contactEmail]
+      );
+      if (allowlistedSA) {
+        return res.status(403).json({
+          error: 'This email belongs to a Platform Super Admin and cannot be reset from the subscriptions table.',
+        });
+      }
+
+      const existingUser = await dbQueryOne<any>(`SELECT * FROM users WHERE LOWER(email) = ?`, [contactEmail]);
+      if (existingUser) {
+        if (existingUser.role === 'super_admin' || existingUser.duty_post_code === 'super_admin') {
+          return res.status(403).json({
+            error: 'Cannot reset a Super Admin account password from the subscriptions table.',
+          });
+        }
+        if (sub.school_id && existingUser.school_id && existingUser.school_id !== sub.school_id) {
+          return res.status(409).json({
+            error: 'This email is already linked to a different school tenant.',
+          });
+        }
+      }
+
+      const now = new Date().toISOString();
+      const targetSchoolId = sub.school_id || existingUser?.school_id || null;
+      if (!targetSchoolId) {
+        return res.status(400).json({
+          error: 'No school tenant is linked to this subscription yet. Please approve & provision it first.',
+        });
+      }
+
+      const newPasswordHash = hashPassword(cleanTempPassword);
+      let targetUserId = existingUser?.id || '';
+
+      await runInTransaction(async (tx) => {
+        if (existingUser) {
+          await tx.execute(
+            `UPDATE users
+             SET password_hash = ?, must_change_password = 1, email_verified = 1, status = 'active',
+                 failed_attempts = 0, locked_until = NULL, updated_at = ?
+             WHERE id = ?`,
+            [newPasswordHash, now, existingUser.id]
+          );
+          await tx.execute(
+            `UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
+            [now, existingUser.id]
+          );
+          await tx.execute(
+            `UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL`,
+            [now, existingUser.id]
+          );
+        } else {
+          targetUserId = `usr_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+          await tx.execute(
+            `INSERT INTO users (id, school_id, email, username, display_name, password_hash, role, duty_post_code, status, must_change_password, email_verified, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'principal', 'principal', 'active', 1, 1, ?, ?)`,
+            [
+              targetUserId,
+              targetSchoolId,
+              contactEmail,
+              contactEmail.split('@')[0],
+              `${sub.payer_name || sub.school_name} Admin`,
+              newPasswordHash,
+              now,
+              now,
+            ]
+          );
+        }
+        // Ensure active school tenant is marked initialized so login works immediately
+        if (sub.status === 'active') {
+          await tx.execute(
+            `UPDATE schools SET status = 'active', is_initialized = 1, updated_at = ? WHERE id = ?`,
+            [now, targetSchoolId]
+          );
+        } else {
+          await tx.execute(
+            `UPDATE schools SET is_initialized = 1, updated_at = ? WHERE id = ?`,
+            [now, targetSchoolId]
+          );
+        }
+      });
+
+      let emailDelivered = false;
+      let emailReason = '';
+      if (Boolean(sendEmail)) {
+        const baseDomain = await getPrimaryDomain();
+        const mailRes = await sendTransactionalEmail({
+          to: contactEmail,
+          subject: `Temporary Login Password for ${sub.school_name} on KRR Global`,
+          text: `Hello ${sub.payer_name || sub.school_name},\n\nA Super Administrator has set a temporary login password for your school portal account.\n\nSign in at: ${baseDomain}/login\nEmail: ${contactEmail}\nTemporary Password: ${cleanTempPassword}\n\nYou will be required to enter your own new password right after signing in. Previous sessions have been signed out.`,
+        }).catch((e: any) => ({ delivered: false, reason: e?.message || 'email_dispatch_error' }));
+        emailDelivered = Boolean((mailRes as any)?.delivered);
+        emailReason = String((mailRes as any)?.reason || '');
+      }
+
+      await writeAuditLog({
+        schoolId: targetSchoolId,
+        action: 'SAAS_TENANT_TEMP_PASSWORD_SET',
+        entityType: 'user',
+        entityId: targetUserId,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Issued temporary Principal login password for '${sub.school_name}' (${contactEmail}, subscription=${sub.id}). must_change_password=1 enforced; prior sessions revoked. emailDelivered=${emailDelivered}.`,
+      }).catch((e: any) => console.warn('[AUDIT WARN]', e?.message || e));
+
+      res.json({
+        ok: true,
+        schoolId: targetSchoolId,
+        schoolName: sub.school_name,
+        userEmail: contactEmail,
+        mustChangePassword: true,
+        emailDelivered,
+        emailReason,
       });
     } catch (err) {
       next(err);

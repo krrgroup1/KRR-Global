@@ -36,6 +36,10 @@ import {
   Terminal,
   Lock,
   Clock,
+  Eye,
+  EyeOff,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { QrCodeSvg } from '../common/QrCodeSvg.tsx';
 import { SystemConfigPanel } from './SystemConfigPanel.tsx';
@@ -235,6 +239,21 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
   });
   const [editingPlan, setEditingPlan] = useState<any>(null);
   const [saasReceiptPreview, setSaasReceiptPreview] = useState<any>(null);
+  const [tempPasswordModal, setTempPasswordModal] = useState<{
+    mode: 'set' | 'approve';
+    sub: any;
+  } | null>(null);
+  const [tempPasswordInput, setTempPasswordInput] = useState('');
+  const [tempPasswordShow, setTempPasswordShow] = useState(true);
+  const [tempPasswordSendEmail, setTempPasswordSendEmail] = useState(false);
+  const [tempPasswordCopied, setTempPasswordCopied] = useState(false);
+  const [tempPasswordError, setTempPasswordError] = useState<string | null>(null);
+  const [tempPasswordSuccess, setTempPasswordSuccess] = useState<{
+    email: string;
+    password: string;
+    emailDelivered: boolean;
+    message: string;
+  } | null>(null);
 
   // Secrets Audit, Subscription Reminders & Developer Marketplace governance state
   const [secretsAudit, setSecretsAudit] = useState<{ secrets: any[]; summary: any }>({ secrets: [], summary: null });
@@ -1009,14 +1028,76 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
     }
   };
 
-  const handleVerifySubscription = async (subId: string, decision: 'approve' | 'reject' | 'suspend' | 'expire') => {
+  const generateStrongTempPassword = () => {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghijkmnopqrstuvwxyz';
+    const digits = '23456789';
+    const symbols = '!@#$%*';
+    const all = upper + lower + digits + symbols;
+    const pick = (pool: string) => {
+      const arr = new Uint32Array(1);
+      window.crypto.getRandomValues(arr);
+      return pool[arr[0] % pool.length];
+    };
+    const chars = [pick(upper), pick(lower), pick(digits), pick(symbols), pick(upper)];
+    while (chars.length < 12) chars.push(pick(all));
+    // Fisher-Yates shuffle using crypto RNG
+    for (let i = chars.length - 1; i > 0; i -= 1) {
+      const arr = new Uint32Array(1);
+      window.crypto.getRandomValues(arr);
+      const j = arr[0] % (i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join('');
+  };
+
+  const closeTempPasswordModal = () => {
+    setTempPasswordModal(null);
+    setTempPasswordInput('');
+    setTempPasswordSuccess(null);
+    setTempPasswordError(null);
+    setTempPasswordSendEmail(false);
+    setTempPasswordCopied(false);
+  };
+
+  const openTempPasswordModal = (sub: any, mode: 'set' | 'approve') => {
+    setTempPasswordModal({ mode, sub });
+    setTempPasswordInput(mode === 'set' ? generateStrongTempPassword() : '');
+    setTempPasswordShow(true);
+    setTempPasswordSendEmail(false);
+    setTempPasswordCopied(false);
+    setTempPasswordError(null);
+    setTempPasswordSuccess(null);
+  };
+
+  const handleCopyTempPassword = async (value: string) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setTempPasswordCopied(true);
+      setTimeout(() => setTempPasswordCopied(false), 2000);
+    } catch {
+      setTempPasswordCopied(false);
+    }
+  };
+
+  const handleVerifySubscription = async (
+    subId: string,
+    decision: 'approve' | 'reject' | 'suspend' | 'expire',
+    options?: { tempPassword?: string; sendEmail?: boolean }
+  ) => {
     setBusyAction(`sub_${subId}`);
     setBanner(null);
     try {
-      const res = await apiClient.patch(`/admin/saas/subscriptions/${subId}/verify`, {
+      const payload: Record<string, any> = {
         decision,
         notes: `${decision.toUpperCase()} verified in Super Admin Control Center.`,
-      });
+      };
+      if (decision === 'approve' && options?.tempPassword) {
+        payload.tempPassword = options.tempPassword;
+        payload.sendEmail = Boolean(options.sendEmail);
+      }
+      const res = await apiClient.patch(`/admin/saas/subscriptions/${subId}/verify`, payload);
       if (res.activationSent) {
         setActivationNotice({
           title: `School Tenant Provisioned (${res.provisionedSchoolId})`,
@@ -1026,11 +1107,72 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
       }
       setBanner({
         type: 'ok',
-        text: `Subscription ${subId} marked ${res.subscription?.status?.toUpperCase()}.`,
+        text: res.tempPasswordSet
+          ? `Subscription ${subId} approved and temporary login password set. The school admin must create a new password on first login.`
+          : `Subscription ${subId} marked ${res.subscription?.status?.toUpperCase()}.`,
       });
       await loadAll();
+      return res;
     } catch (err: any) {
       setBanner({ type: 'err', text: err.message });
+      throw err;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSubmitTempPasswordModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tempPasswordModal) return;
+    setTempPasswordError(null);
+    const { mode, sub } = tempPasswordModal;
+    const trimmed = tempPasswordInput;
+
+    if (mode === 'set' && trimmed.length < 8) {
+      setTempPasswordError('Temporary password must be at least 8 characters with uppercase, lowercase, and numbers.');
+      return;
+    }
+    if (mode === 'approve' && trimmed && trimmed.length < 8) {
+      setTempPasswordError('Leave the temporary password blank to send an email activation link, or enter at least 8 characters.');
+      return;
+    }
+
+    setBusyAction(`temp_pw_${sub.id}`);
+    try {
+      if (mode === 'approve') {
+        const res = await handleVerifySubscription(sub.id, 'approve', {
+          tempPassword: trimmed || undefined,
+          sendEmail: tempPasswordSendEmail,
+        });
+        if (trimmed) {
+          setTempPasswordSuccess({
+            email: sub.contact_email,
+            password: trimmed,
+            emailDelivered: Boolean(res?.emailDelivered),
+            message: `${sub.school_name} is active. Share this temporary password with ${sub.contact_email} — they will be required to enter a new password right after logging in.`,
+          });
+        } else {
+          closeTempPasswordModal();
+        }
+      } else {
+        const res = await apiClient.post(`/admin/saas/subscriptions/${sub.id}/set-temp-password`, {
+          tempPassword: trimmed,
+          sendEmail: tempPasswordSendEmail,
+        });
+        setTempPasswordSuccess({
+          email: res.userEmail || sub.contact_email,
+          password: trimmed,
+          emailDelivered: Boolean(res.emailDelivered),
+          message: `Temporary password saved for ${sub.school_name}. Previous sessions were signed out, and the user must enter a new personal password immediately after logging in.`,
+        });
+        setBanner({
+          type: 'ok',
+          text: `Temporary login password issued for ${sub.school_name} (${res.userEmail || sub.contact_email}).`,
+        });
+        await loadAll();
+      }
+    } catch (err: any) {
+      setTempPasswordError(err.message || 'Unable to update temporary password.');
     } finally {
       setBusyAction(null);
     }
@@ -3414,7 +3556,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
               <div>
                 <h2 className="text-sm font-bold text-slate-900">School SaaS Subscriptions & Manual MoMo/OM Verification</h2>
                 <p className="text-xs text-slate-500">
-                  Approving a pending subscription provisions the school tenant, generates an official KRR Global Platform Subscription Receipt, and emails a single-use Principal activation link if new.
+                  Approving a pending subscription provisions the school tenant, generates an official KRR Global Platform Subscription Receipt, and lets you issue a temporary Principal login password (they must create a new password on first login) or send a single-use activation link.
                 </p>
               </div>
             </div>
@@ -3445,6 +3587,17 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                         <div className="text-[11px] text-slate-500">{sub.contact_email} · {sub.contact_phone}</div>
                         {sub.invoice_number && (
                           <div className="text-[10px] font-mono text-blue-700 mt-0.5">Invoice: {sub.invoice_number}</div>
+                        )}
+                        {sub.school_id && (
+                          <div className="text-[10px] mt-0.5 font-medium">
+                            {sub.principal_last_login_at ? (
+                              <span className="text-emerald-700">Last login: {String(sub.principal_last_login_at).slice(0, 10)}</span>
+                            ) : sub.principal_user_id ? (
+                              <span className="text-amber-700">First login pending (temp password / reset needed)</span>
+                            ) : (
+                              <span className="text-amber-700">No Principal login yet — click Temp Password</span>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="py-2.5 px-3">
@@ -3489,10 +3642,20 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                             KRR Receipt
                           </button>
                         )}
+                        {sub.school_id && sub.status !== 'rejected' && (
+                          <button
+                            type="button"
+                            onClick={() => openTempPasswordModal(sub, 'set')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-semibold rounded"
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            Temp Password
+                          </button>
+                        )}
                         {sub.status !== 'active' && (
                           <button
                             type="button"
-                            onClick={() => handleVerifySubscription(sub.id, 'approve')}
+                            onClick={() => openTempPasswordModal(sub, 'approve')}
                             disabled={busyAction === `sub_${sub.id}`}
                             className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold rounded"
                           >
@@ -5336,6 +5499,187 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
                 Print Official KRR Receipt
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {tempPasswordModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-widest text-blue-700">
+                  {tempPasswordModal.mode === 'approve' ? 'Approve School Subscription' : 'School Admin Access'}
+                </p>
+                <h3 className="text-base font-extrabold text-slate-900 mt-0.5">
+                  {tempPasswordModal.mode === 'approve'
+                    ? `Approve ${tempPasswordModal.sub.school_name}`
+                    : `Set Temporary Password for ${tempPasswordModal.sub.school_name}`}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Login email: <strong className="font-mono text-slate-800">{tempPasswordModal.sub.contact_email}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeTempPasswordModal}
+                className="p-1 text-slate-400 hover:text-slate-700"
+                aria-label="Close"
+              >
+                <XCircle className="w-5 h-5" />
+              </button>
+            </div>
+
+            {tempPasswordSuccess ? (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-900 space-y-1.5">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>Temporary Password Ready</span>
+                  </div>
+                  <p>{tempPasswordSuccess.message}</p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500">Login Email</span>
+                    <span className="font-mono font-bold text-slate-900">{tempPasswordSuccess.email}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500">Temporary Password</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono font-bold text-blue-800">{tempPasswordSuccess.password}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyTempPassword(tempPasswordSuccess.password)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 border border-slate-300 bg-white rounded text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        {tempPasswordCopied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                        {tempPasswordCopied ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-slate-600 pt-1 border-t border-slate-200">
+                    Copy this password now before closing — it is stored securely as a hash and will not be shown again.
+                    {tempPasswordSuccess.emailDelivered && ' A copy was also emailed to the school admin.'}
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={closeTempPasswordModal}
+                    className="px-4 py-2 text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-lg"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitTempPasswordModal} className="space-y-4">
+                <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900">
+                  {tempPasswordModal.mode === 'approve'
+                    ? 'Enter a temporary password below so the school admin can log in right away (they will be required to choose their own password immediately after signing in). Leave it blank to email a single-use activation link instead.'
+                    : 'Set a one-time temporary password for this school Principal account. They must sign in at /login with this password and immediately enter their own new password.'}
+                </div>
+
+                {tempPasswordError && (
+                  <div className="rounded-lg bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-700">
+                    {tempPasswordError}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-slate-700">
+                      Temporary Login Password {tempPasswordModal.mode === 'approve' && '(optional)'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTempPasswordInput(generateStrongTempPassword());
+                        setTempPasswordCopied(false);
+                      }}
+                      className="text-[11px] font-semibold text-blue-700 hover:underline"
+                    >
+                      Generate strong password
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={tempPasswordShow ? 'text' : 'password'}
+                      value={tempPasswordInput}
+                      onChange={(e) => setTempPasswordInput(e.target.value)}
+                      required={tempPasswordModal.mode === 'set'}
+                      minLength={tempPasswordModal.mode === 'set' ? 8 : undefined}
+                      placeholder={
+                        tempPasswordModal.mode === 'approve'
+                          ? 'Leave blank to email activation link'
+                          : 'Min. 8 chars (A-Z, a-z, 0-9)'
+                      }
+                      className="w-full px-3 pr-20 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                    <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                      {tempPasswordInput && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopyTempPassword(tempPasswordInput)}
+                          className="p-1 text-slate-500 hover:text-slate-800"
+                          title="Copy password"
+                        >
+                          {tempPasswordCopied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setTempPasswordShow((s) => !s)}
+                        className="p-1 text-slate-500 hover:text-slate-800"
+                        title={tempPasswordShow ? 'Hide password' : 'Show password'}
+                      >
+                        {tempPasswordShow ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Must include uppercase, lowercase, and numbers.
+                  </p>
+                </div>
+
+                <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={tempPasswordSendEmail}
+                    onChange={(e) => setTempPasswordSendEmail(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    Also email this temporary password to <strong>{tempPasswordModal.sub.contact_email}</strong> (requires configured SMTP)
+                  </span>
+                </label>
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={closeTempPasswordModal}
+                    className="px-3.5 py-2 text-xs font-semibold border border-slate-200 rounded-lg text-slate-700"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busyAction === `temp_pw_${tempPasswordModal.sub.id}`}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white rounded-lg"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    {busyAction === `temp_pw_${tempPasswordModal.sub.id}`
+                      ? 'Saving...'
+                      : tempPasswordModal.mode === 'approve'
+                      ? 'Approve & Provision'
+                      : 'Save Temporary Password'}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}
