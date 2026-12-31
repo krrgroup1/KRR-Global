@@ -12,6 +12,7 @@ import {
   getIceServersConfig,
   getSessionAuthorizedRole,
   getVcSchoolSettings,
+  livekitDeleteRoom,
   livekitMuteParticipant,
   livekitRemoveParticipant,
   livekitStartRecording,
@@ -22,6 +23,7 @@ import {
   resolveUserStudentIds,
   sanitizeVcPlatformConfigForClient,
   saveVcPlatformConfig,
+  syncEnvLivekitToDbIfPresent,
   testVcProviderConnection,
   upsertVcSchoolSettings,
   VC_ADMIN_ROLES,
@@ -125,6 +127,7 @@ function mapSessionRow(row: any) {
     timerLabel: row.timer_label || '',
     pinnedUserId: row.pinned_user_id || '',
     livekitEgressId: row.livekit_egress_id || '',
+    roomType: (row.room_type === 'student_study' ? 'student_study' : 'teacher_class') as 'teacher_class' | 'student_study',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -195,6 +198,9 @@ function isSafeExternalUrl(raw: string): boolean {
 export function buildVirtualClassroomRouter(): Router {
   const router = Router();
 
+  // Persist LiveKit/TURN env credentials into live Neon PostgreSQL once on boot if present
+  void syncEnvLivekitToDbIfPresent().catch(() => {});
+
   // All Virtual Classroom routes require authenticated active account with changed password
   router.use('/vc', requireAuth, requirePasswordChanged);
 
@@ -252,6 +258,32 @@ export function buildVirtualClassroomRouter(): Router {
   router.post('/vc/admin/config/test', requirePlatformSuperAdmin, async (_req: Request, res: Response) => {
     const result = await testVcProviderConnection();
     res.json(result);
+  });
+
+  router.post('/vc/admin/config/sync-env', requirePlatformSuperAdmin, async (req: Request, res: Response) => {
+    try {
+      const syncResult = await syncEnvLivekitToDbIfPresent({
+        force: true,
+        actorEmail: req.auth!.user.email,
+      });
+      const testResult = await testVcProviderConnection();
+      await logVcAudit({
+        schoolId: req.auth!.schoolId,
+        actorUserId: req.auth!.user.id,
+        actorName: req.auth!.user.display_name || req.auth!.user.email,
+        action: 'vc_platform_config_env_synced',
+        details: { synced: syncResult.synced, provider: syncResult.config.provider, testOk: testResult.ok },
+      });
+      res.json({
+        ok: syncResult.synced || testResult.ok,
+        synced: syncResult.synced,
+        message: syncResult.reason,
+        config: sanitizeVcPlatformConfigForClient(syncResult.config),
+        testResult,
+      });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed to sync environment credentials to Neon DB.' });
+    }
   });
 
   router.put('/vc/admin/schools/:schoolId/settings', requirePlatformSuperAdmin, async (req: Request, res: Response) => {
@@ -538,9 +570,21 @@ export function buildVirtualClassroomRouter(): Router {
   });
 
   router.post('/vc/sessions', async (req: Request, res: Response) => {
+    const body = req.body || {};
+    const requestedRoomType: 'teacher_class' | 'student_study' =
+      String(body.roomType || '').trim() === 'student_study' ? 'student_study' : 'teacher_class';
+    const userRole = getUserRole(req);
+    const isStudentUser = userRole === 'student';
+
     if (!isTeacherOrAdmin(req)) {
-      return res.status(403).json({ error: 'Only authorized teachers or school administrators can create virtual classes.' });
+      if (!(isStudentUser && requestedRoomType === 'student_study')) {
+        return res.status(403).json({ error: 'Only authorized teachers or administrators can create official classes. Students may start peer study rooms.' });
+      }
     }
+    const effectiveRoomType: 'teacher_class' | 'student_study' =
+      isStudentUser && !isTeacherOrAdmin(req) ? 'student_study' : requestedRoomType;
+    const isStudentStudyRoom = effectiveRoomType === 'student_study';
+
     const schoolId = resolveSchoolId(req);
     const platform = await loadVcPlatformConfig();
     const settings = await getVcSchoolSettings(schoolId);
@@ -555,9 +599,8 @@ export function buildVirtualClassroomRouter(): Router {
       return res.status(403).json({ error: 'Virtual Classroom is disabled for your school. Contact your school administrator.' });
     }
 
-    const body = req.body || {};
     const title = String(body.title || '').trim();
-    if (!title) return res.status(400).json({ error: 'Lesson title is required.' });
+    if (!title) return res.status(400).json({ error: isStudentStudyRoom ? 'Study room title is required.' : 'Lesson title is required.' });
 
     const levelCode = ['nursery', 'primary', 'secondary'].includes(String(body.educationLevelCode))
       ? String(body.educationLevelCode)
@@ -570,7 +613,7 @@ export function buildVirtualClassroomRouter(): Router {
       return res.status(403).json({ error: `Virtual Classroom is currently disabled for the ${levelCode} education level.` });
     }
 
-    const startNow = Boolean(body.startNow);
+    const startNow = Boolean(body.startNow || body.startImmediately);
     const now = new Date();
     const scheduledStart = startNow
       ? now.toISOString()
@@ -614,11 +657,12 @@ export function buildVirtualClassroomRouter(): Router {
       [schoolId, req.auth!.user.id, req.auth!.user.email || '']
     ).catch(() => null);
 
-    // Auto-invite students in the assigned class/section if not explicitly passed
+    // Auto-invite students in the assigned class/section for official teacher classes
+    // Student peer study rooms stay open to classmates in the school by default
     let invitedStudentIds: string[] = Array.isArray(body.invitedStudentIds)
       ? body.invitedStudentIds.map((id: any) => String(id).trim()).filter(Boolean)
       : [];
-    if (invitedStudentIds.length === 0 && (body.classSectionId || body.classLevelId)) {
+    if (!isStudentStudyRoom && invitedStudentIds.length === 0 && (body.classSectionId || body.classLevelId)) {
       const stuRows = await dbQueryAll<{ id: string; user_id: string }>(
         `SELECT id, user_id FROM students WHERE school_id = ? AND status = 'active'
            AND ((? != '' AND class_section_id = ?) OR (? = '' AND ? != '' AND class_level_id = ?))
@@ -672,9 +716,9 @@ export function buildVirtualClassroomRouter(): Router {
           waiting_room_enabled, chat_enabled, student_mic_allowed, student_cam_allowed,
           student_screen_share_allowed, recording_enabled, is_locked,
           bandwidth_mode, language_mode, min_attendance_minutes, reminder_minutes_before,
-          status, active_stage, created_at, updated_at
+          status, active_stage, board_mode, room_type, created_at, updated_at
         ) VALUES (
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'video', ?, ?
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'video', ?, ?, ?, ?
         )`,
         [
           id,
@@ -706,13 +750,19 @@ export function buildVirtualClassroomRouter(): Router {
           String(body.timezone || 'Africa/Douala'),
           recurrenceRule,
           maxParticipants,
-          body.waitingRoomEnabled !== undefined ? (body.waitingRoomEnabled ? 1 : 0) : (settings.defaultWaitingRoom ? 1 : 0),
+          isStudentStudyRoom
+            ? (body.waitingRoomEnabled === true ? 1 : 0)
+            : (body.waitingRoomEnabled !== undefined ? (body.waitingRoomEnabled ? 1 : 0) : (settings.defaultWaitingRoom ? 1 : 0)),
           body.chatEnabled !== undefined ? (body.chatEnabled ? 1 : 0) : (settings.defaultChatEnabled ? 1 : 0),
-          body.studentMicAllowed !== undefined ? (body.studentMicAllowed ? 1 : 0) : 1,
-          body.studentCamAllowed !== undefined
-            ? (body.studentCamAllowed && settings.allowStudentCameras ? 1 : 0)
-            : (settings.allowStudentCameras ? 1 : 0),
-          body.studentScreenShareAllowed && settings.allowStudentScreenShare ? 1 : 0,
+          isStudentStudyRoom ? 1 : (body.studentMicAllowed !== undefined ? (body.studentMicAllowed ? 1 : 0) : 1),
+          isStudentStudyRoom
+            ? (body.studentCamAllowed !== false ? 1 : 0)
+            : (body.studentCamAllowed !== undefined
+                ? (body.studentCamAllowed && settings.allowStudentCameras ? 1 : 0)
+                : (settings.allowStudentCameras ? 1 : 0)),
+          isStudentStudyRoom
+            ? (body.studentScreenShareAllowed !== false ? 1 : 0)
+            : (body.studentScreenShareAllowed && settings.allowStudentScreenShare ? 1 : 0),
           body.recordingEnabled && settings.recordingEnabled ? 1 : 0,
           ['standard', 'low', 'audio_only'].includes(String(body.bandwidthMode))
             ? String(body.bandwidthMode)
@@ -723,6 +773,8 @@ export function buildVirtualClassroomRouter(): Router {
           Math.max(1, Number(body.minAttendanceMinutes) || settings.minAttendanceMinutes),
           Math.max(0, Number(body.reminderMinutesBefore ?? 15)),
           initialStatus,
+          isStudentStudyRoom ? 'collaborative' : 'teacher_only',
+          effectiveRoomType,
           nowIso,
           nowIso,
         ]
@@ -963,11 +1015,15 @@ export function buildVirtualClassroomRouter(): Router {
             [nowIso, sess.id]
           );
         }
+        // Close the LiveKit SFU room cleanly so no ghost stream remains
+        if (sess.room_name) {
+          await livekitDeleteRoom(sess.room_name).catch(() => {});
+        }
         await dbExecute(
           `UPDATE vc_sessions SET status = 'ended', actual_ended_at = ?, livekit_egress_id = '', updated_at = ? WHERE id = ?`,
           [nowIso, nowIso, sess.id]
         );
-        // Finalize online participants
+        // Finalize online participants and clear online flags for every participant in this ended room
         const onlineParts = await dbQueryAll<any>(
           `SELECT id, total_duration_seconds, late_join, last_joined_at FROM vc_participants WHERE session_id = ? AND is_online = 1`,
           [sess.id]
@@ -983,11 +1039,22 @@ export function buildVirtualClassroomRouter(): Router {
             lateJoin: Boolean(p.late_join),
           });
           await dbExecute(
-            `UPDATE vc_participants SET is_online = 0, last_left_at = ?, total_duration_seconds = ?, attendance_status = ?, updated_at = ? WHERE id = ?`,
+            `UPDATE vc_participants SET is_online = 0, last_left_at = ?, total_duration_seconds = ?, attendance_status = ?, hand_raised = 0, updated_at = ? WHERE id = ?`,
             [nowIso, total, att, nowIso, p.id]
           );
         }
+        await dbExecute(
+          `UPDATE vc_participants SET is_online = 0, hand_raised = 0, updated_at = ? WHERE session_id = ?`,
+          [nowIso, sess.id]
+        ).catch(() => {});
       } else {
+        if (action === 'cancel' && sess.room_name) {
+          await livekitDeleteRoom(sess.room_name).catch(() => {});
+          await dbExecute(
+            `UPDATE vc_participants SET is_online = 0, hand_raised = 0, updated_at = ? WHERE session_id = ?`,
+            [nowIso, sess.id]
+          ).catch(() => {});
+        }
         await dbExecute(`UPDATE vc_sessions SET status = ?, updated_at = ? WHERE id = ?`, [nextStatus, nowIso, sess.id]);
       }
 
@@ -1088,6 +1155,7 @@ export function buildVirtualClassroomRouter(): Router {
       );
     } else {
       const stuIds = await resolveUserStudentIds(sess.school_id, req.auth!.user);
+      const isStudyPeer = sess.room_type === 'student_study';
       await dbExecute(
         `INSERT INTO vc_participants (
           id, session_id, school_id, user_id, student_id, display_name, role_in_room,
@@ -1104,8 +1172,8 @@ export function buildVirtualClassroomRouter(): Router {
           myRole,
           admissionStatus,
           admissionStatus === 'admitted' ? 1 : 0,
-          isHostRole(myRole) ? 1 : 0,
-          isHostRole(myRole) ? 1 : 0,
+          isHostRole(myRole) || isStudyPeer ? 1 : 0,
+          isHostRole(myRole) || isStudyPeer ? 1 : 0,
           nowIso,
           nowIso,
           lateJoin ? 1 : 0,
@@ -1205,6 +1273,7 @@ export function buildVirtualClassroomRouter(): Router {
 
     res.json({
       provider: platform.provider,
+      livekitConfigured: Boolean(platform.livekitUrl && platform.livekitApiKey && platform.livekitApiSecret),
       roomName,
       token: tok?.token || null,
       serverUrl: tok?.serverUrl || null,
@@ -2595,6 +2664,32 @@ export function buildVirtualClassroomRouter(): Router {
     const saved = await dbQueryOne<any>(`SELECT * FROM vc_materials WHERE id = ?`, [id]);
     broadcastToSession(sess.id, 'material:added', { material: saved });
     res.status(201).json({ material: saved });
+  });
+
+  router.get('/vc/sessions/:id/materials/:matId/access', async (req: Request, res: Response) => {
+    const sess = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [req.params.id]);
+    if (!sess) return res.status(404).json({ error: 'Session not found.' });
+    const myRole = await getSessionAuthorizedRole(sess, req.auth!.user, req.auth!.schoolId, Boolean(req.auth?.isPlatformSuperAdmin));
+    if (!myRole) return res.status(403).json({ error: 'Unauthorized.' });
+
+    const mat = await dbQueryOne<any>(
+      `SELECT * FROM vc_materials WHERE id = ? AND session_id = ?`,
+      [req.params.matId, sess.id]
+    );
+    if (!mat) return res.status(404).json({ error: 'Material not found.' });
+
+    if (mat.file_id) {
+      try {
+        const access = await getSignedOrLocalAccess(mat.file_id, sess.school_id, 900);
+        return res.json({ url: access.url, fileName: mat.file_name || 'download', mimeType: mat.mime_type || 'application/octet-stream' });
+      } catch (err: any) {
+        return res.status(404).json({ error: err?.message || 'File unavailable.' });
+      }
+    }
+    if (mat.external_url && isSafeExternalUrl(String(mat.external_url))) {
+      return res.json({ url: mat.external_url, fileName: mat.title || 'link' });
+    }
+    return res.status(404).json({ error: 'No downloadable file attached to this material.' });
   });
 
   router.post('/vc/sessions/:id/materials/:matId/submissions', async (req: Request, res: Response) => {

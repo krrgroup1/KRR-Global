@@ -18,6 +18,7 @@ export const VirtualClassroomAdminPanel: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [testResult, setTestResult] = useState<any>(null);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -81,6 +82,25 @@ export const VirtualClassroomAdminPanel: React.FC = () => {
     }
   };
 
+  const handleSyncEnv = async () => {
+    setSyncing(true);
+    setBanner(null);
+    setTestResult(null);
+    try {
+      const res = await apiClient.post('/vc/admin/config/sync-env', {});
+      if (res.config) setConfig(res.config);
+      if (res.testResult) setTestResult(res.testResult);
+      setBanner({
+        type: res.ok ? 'ok' : 'err',
+        text: res.message || (res.synced ? 'Environment LiveKit credentials saved to Neon DB.' : 'No new environment credentials found to sync.'),
+      });
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'Failed to sync environment variables to Neon DB.' });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const handleUpdateSchool = async (school: any, patch: Record<string, any>) => {
     try {
       const next = { ...school, ...patch };
@@ -108,13 +128,22 @@ export const VirtualClassroomAdminPanel: React.FC = () => {
             Configure LiveKit SFU & TURN media infrastructure, education-level access, recording consent, and per-school subscription entitlements.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={loadAll}
+            title="Refresh"
             className="min-h-[42px] px-3 rounded-xl border border-slate-300 text-xs font-bold cursor-pointer hover:bg-slate-50"
           >
             <RefreshCw className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={handleSyncEnv}
+            className="min-h-[42px] inline-flex items-center gap-1.5 px-4 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-900 text-xs font-bold cursor-pointer disabled:opacity-50"
+          >
+            <ShieldCheck className="w-4 h-4" /> {syncing ? 'Syncing...' : 'Sync Env to Neon DB'}
           </button>
           <button
             type="button"
@@ -168,10 +197,34 @@ export const VirtualClassroomAdminPanel: React.FC = () => {
 
       {/* Media Provider Credentials */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-emerald-700" /> Media Server & Encrypted Credentials
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-emerald-700" /> Media Server & Encrypted Credentials
+            </h2>
+            <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+              config.source === 'database'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : config.source === 'mixed'
+                ? 'bg-blue-50 border-blue-200 text-blue-800'
+                : config.source === 'environment'
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-slate-100 border-slate-200 text-slate-600'
+            }`}>
+              {config.source === 'database'
+                ? 'Saved in Neon DB'
+                : config.source === 'mixed'
+                ? 'Synced: Env + Neon DB'
+                : config.source === 'environment'
+                ? 'Loaded from Env Vars (Click Sync to save to DB)'
+                : 'Not Configured'}
+            </span>
+            {config.envLivekitDetected && (
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 border border-emerald-200 text-emerald-700">
+                Env Credentials Detected
+              </span>
+            )}
+          </div>
           <label className="inline-flex items-center gap-2 text-xs font-bold cursor-pointer">
             <input
               type="checkbox"

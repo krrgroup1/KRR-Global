@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../../services/api/apiClient.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { InterrelatedClassPicker } from '../common/InterrelatedClassPicker.tsx';
+import { ReportCardDocument } from '../reportcards/ReportCardDocument.tsx';
+import { getReportCardDesignPreset } from '../reportcards/reportCardThemeResolver.ts';
 import {
   AlertCircle,
   ArrowRight,
@@ -60,6 +63,7 @@ export const EducationLevelsWorkspace: React.FC<EducationLevelsWorkspaceProps> =
   // Shared classes/students/fees/promotions
   const [nurseryClasses, setNurseryClasses] = useState<any[]>([]);
   const [primaryClasses, setPrimaryClasses] = useState<any[]>([]);
+  const [allClasses, setAllClasses] = useState<any[]>([]);
   const [nurseryStudents, setNurseryStudents] = useState<any[]>([]);
   const [primaryStudents, setPrimaryStudents] = useState<any[]>([]);
   const [canViewMedical, setCanViewMedical] = useState(false);
@@ -210,6 +214,10 @@ export const EducationLevelsWorkspace: React.FC<EducationLevelsWorkspaceProps> =
       setAcademicPeriods(pds);
       if (!yearId && yrs.length > 0) setYearId(yrs[0].id);
       if (!periodId && pds.length > 0) setPeriodId(pds[0].id);
+      const allClsRes = await apiClient.get('/education/classes').catch(() => null);
+      if (Array.isArray(allClsRes?.classes)) {
+        setAllClasses(allClsRes.classes);
+      }
     } catch (err: any) {
       showNotice('err', err?.message || 'Unable to load authorized education levels from server.');
     } finally {
@@ -685,145 +693,133 @@ export const EducationLevelsWorkspace: React.FC<EducationLevelsWorkspaceProps> =
     }
   };
 
-  const levelClassesForFee = feeDraft.educationLevelCode === 'nursery' ? nurseryClasses : primaryClasses;
+  const allSections = useMemo(
+    () => allClasses.flatMap((c: any) => (Array.isArray(c.streams) ? c.streams : [])),
+    [allClasses]
+  );
+  const combinedClasses = useMemo(() => {
+    if (allClasses.length > 0) return allClasses;
+    return [...nurseryClasses, ...primaryClasses];
+  }, [allClasses, nurseryClasses, primaryClasses]);
+  const levelClassesForFee = combinedClasses.filter((c: any) => (c.education_level_code || 'secondary') === feeDraft.educationLevelCode);
 
-  // Printable A4 report modal overlay
+  // Full multi-page ReportCardDocument overlay (exact same infrastructure as Secondary, with distinct Nursery & Primary designs)
   if (printableReport) {
     const r = printableReport.data;
     const isNursery = printableReport.kind === 'nursery';
+    const preset = getReportCardDesignPreset(isNursery ? 'nursery' : 'primary');
+    const langMode = r.language_mode || r.languageMode || 'bilingual';
+    const normalizedResults = isNursery
+      ? (r.items || []).map((it: any) => ({
+          subjectCode: it.area_code || 'DEV',
+          subjectName: it.area_name || it.learning_area_id,
+          subjectNameFr: it.area_name_fr || '',
+          coefficient: 1,
+          isQualitative: true,
+          scaleCode: it.scale_code || 'DV',
+          scaleLabel: it.scale_label || it.scale_code || 'Developing',
+          gradeLetter: it.scale_code || 'DV',
+          competencyRemark: it.scale_label || it.scale_code || 'Developing',
+          remarks: it.teacher_comment || it.observation || '',
+        }))
+      : (r.subjects || []).map((s: any) => ({
+          subjectCode: 'PRI',
+          subjectName: s.subjectName,
+          subjectNameFr: s.subjectNameFr || '',
+          coefficient: Number(s.coeff || 1),
+          caScore: s.caAverage,
+          examScore: s.examAverage,
+          totalScore: s.totalOutOf20,
+          normalizedMark: s.totalOutOf20,
+          maxScore: 20,
+          percentage: Math.round((Number(s.totalOutOf20 || 0) / 20) * 1000) / 10,
+          gradeLetter: s.grade,
+          competencyRemark: s.remark,
+          remarks: s.remark,
+        }));
+
+    const normalizedReportCard = {
+      id: r.issuedReportCardId || r.id,
+      verificationCode: r.verificationCode || r.verification_code || r.reportNumber || r.report_number,
+      studentName: printableReport.studentName,
+      admissionNumber: r.admissionNumber || r.admission_number || r.reportNumber || r.report_number || '',
+      classLevelName: r.classLevelName || r.class_level_name || (isNursery ? 'Nursery' : 'Primary'),
+      sectionName: r.sectionName || r.section_name || '',
+      academicYearName: r.academicYearName || r.academic_year_id || '',
+      periodName: r.periodName || r.period_id || '',
+      language: langMode,
+      weightedAverage: Number(r.averageScore ?? r.average_score ?? 0),
+      classPositionLabel: isNursery ? 'Qualitative' : (r.classPositionLabel || 'Verified'),
+      promotionDecision: r.promotionDecision || r.promotion_decision || (isNursery ? 'Progressing Well' : 'Pending'),
+      classTeacherComment: r.teacher_comment || r.teacherComment || '',
+      principalRemark: r.head_teacher_comment || r.headTeacherComment || '',
+      conductRemark: r.conduct || (isNursery ? 'Positive early childhood growth' : 'Good'),
+      attendanceSnapshot: r.attendanceSummary || { present: 0, absent: 0, late: 0 },
+      workflowStatus: r.status || 'issued',
+      version: 1,
+      templateSnapshot: {
+        designVariant: preset.variant,
+        educationLevelCode: isNursery ? 'nursery' : 'primary',
+        primaryColor: preset.primaryColor,
+        accentColor: preset.accentColor,
+        badgeEn: preset.badgeEn,
+        badgeFr: preset.badgeFr,
+        showLogo: true,
+        showMotto: true,
+        showQrCode: true,
+        showConduct: true,
+        showClassPosition: !isNursery,
+        maxMarkScale: 20,
+        includedPages: ['front_cover', 'academic_evaluation', 'grading_reference', 'conduct_and_signatures', 'back_cover'],
+        pageOrder: ['front_cover', 'academic_evaluation', 'grading_reference', 'conduct_and_signatures', 'back_cover'],
+      },
+      resultsSnapshot: normalizedResults,
+      gradingScaleSnapshot: { maxMark: 20, name: isNursery ? 'Nursery Qualitative Scale' : 'Primary /20 Grading Scale' },
+    };
+
+    const issuedId = r.issuedReportCardId || (String(r.id || '').startsWith('irc_') ? r.id : null);
+
     return (
-      <div className="p-6 max-w-4xl mx-auto">
-        <div className="flex items-center justify-between mb-4 print:hidden">
+      <div className="p-4 sm:p-6 max-w-5xl mx-auto">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4 print:hidden">
           <button
             type="button"
             onClick={() => setPrintableReport(null)}
-            className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700"
+            className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             ← Back to Workspace
           </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold"
-          >
-            <Printer className="w-4 h-4" /> Print / Save as PDF (A4)
-          </button>
-        </div>
-
-        <div className="bg-white border border-slate-300 rounded-xl p-8 space-y-6 shadow-sm print:border-0 print:shadow-none print:rounded-none">
-          <div className="border-b-2 border-slate-900 pb-4 flex items-start justify-between">
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
-                {isNursery ? 'Nursery Education · Éducation Maternelle' : 'Primary Education · Enseignement Primaire'}
-              </p>
-              <h1 className="text-xl font-bold text-slate-900 mt-1">
-                {isNursery ? 'Developmental Progress Report Card' : 'Academic Term Report Card'}
-              </h1>
-              <p className="text-xs text-slate-600 mt-0.5">
-                Student: <strong className="text-slate-900">{printableReport.studentName}</strong>
-              </p>
-            </div>
-            <div className="text-right text-xs font-mono text-slate-700">
-              <p className="font-bold">{r.reportNumber || r.report_number}</p>
-              <p className="text-[11px] text-slate-500">Verify: {r.verificationCode || r.verification_code}</p>
-              <p className="text-[10px] uppercase text-blue-700 font-semibold mt-1">{r.language_mode || 'bilingual'}</p>
-            </div>
-          </div>
-
-          {isNursery ? (
-            <table className="w-full text-xs border border-slate-300">
-              <thead className="bg-slate-100">
-                <tr>
-                  <th className="p-2 text-left border-b border-r border-slate-300">Learning Area / Domaine</th>
-                  <th className="p-2 text-left border-b border-r border-slate-300">Qualitative Indicator</th>
-                  <th className="p-2 text-left border-b border-slate-300">Teacher Observation</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(r.items || []).map((it: any, idx: number) => (
-                  <tr key={idx} className="border-b border-slate-200">
-                    <td className="p-2 border-r border-slate-200 font-semibold">
-                      {it.area_name || it.learning_area_id}
-                      {it.area_name_fr && <span className="block text-[10px] text-slate-500 font-normal">{it.area_name_fr}</span>}
-                    </td>
-                    <td className="p-2 border-r border-slate-200 font-semibold text-emerald-700">{it.scale_label || it.scale_code}</td>
-                    <td className="p-2 text-slate-700">{it.teacher_comment || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <>
-              <table className="w-full text-xs border border-slate-300">
-                <thead className="bg-slate-100">
-                  <tr>
-                    <th className="p-2 text-left border-b border-r border-slate-300">Subject / Matière</th>
-                    <th className="p-2 text-center border-b border-r border-slate-300">Coeff</th>
-                    <th className="p-2 text-center border-b border-r border-slate-300">CA Avg</th>
-                    <th className="p-2 text-center border-b border-r border-slate-300">Exam Avg</th>
-                    <th className="p-2 text-center border-b border-r border-slate-300">Total /20</th>
-                    <th className="p-2 text-left border-b border-slate-300">Grade</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(r.subjects || []).map((s: any, idx: number) => (
-                    <tr key={idx} className="border-b border-slate-200">
-                      <td className="p-2 border-r border-slate-200 font-semibold">
-                        {s.subjectName}
-                        {s.subjectNameFr && <span className="block text-[10px] text-slate-500 font-normal">{s.subjectNameFr}</span>}
-                      </td>
-                      <td className="p-2 text-center border-r border-slate-200 font-mono">{s.coeff}</td>
-                      <td className="p-2 text-center border-r border-slate-200 font-mono">{s.caAverage}</td>
-                      <td className="p-2 text-center border-r border-slate-200 font-mono">{s.examAverage}</td>
-                      <td className="p-2 text-center border-r border-slate-200 font-bold font-mono">{s.totalOutOf20}</td>
-                      <td className="p-2">{s.grade} — {s.remark}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <div className="grid grid-cols-3 gap-4 bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs">
-                <div>
-                  <span className="text-slate-500 block">Overall Average</span>
-                  <strong className="text-base font-mono text-slate-900">{r.averageScore ?? r.average_score}/20</strong>
-                </div>
-                <div>
-                  <span className="text-slate-500 block">Grade Label</span>
-                  <strong className="text-slate-900">{r.gradeLabel || r.grade_label}</strong>
-                </div>
-                <div>
-                  <span className="text-slate-500 block">Promotion Decision</span>
-                  <strong className="uppercase text-blue-700">{r.promotionDecision || r.promotion_decision || 'Pending'}</strong>
-                </div>
-              </div>
-            </>
-          )}
-
-          <div className="grid grid-cols-2 gap-4 text-xs">
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="font-bold text-slate-700 mb-1">Attendance Summary</p>
-              <p>Present: {r.attendanceSummary?.present ?? 0} · Absent: {r.attendanceSummary?.absent ?? 0} · Late: {r.attendanceSummary?.late ?? 0}</p>
-              <p className="text-slate-500">Rate: {r.attendanceSummary?.ratePct !== null && r.attendanceSummary?.ratePct !== undefined ? `${r.attendanceSummary.ratePct}%` : 'No logs yet'}</p>
-            </div>
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="font-bold text-slate-700 mb-1">Verification Code</p>
-              <p className="font-mono font-bold text-slate-900">{r.verificationCode || r.verification_code}</p>
-              <p className="text-[10px] text-slate-500">Verify online at /verify using this report code.</p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-6 pt-4 text-xs">
-            <div>
-              <p className="font-bold text-slate-800">Class Teacher Comment</p>
-              <p className="text-slate-600 mt-1 min-h-8">{r.teacher_comment || r.teacherComment || '—'}</p>
-              <div className="border-t border-slate-400 mt-8 pt-1 text-[10px] text-slate-500">Teacher Signature</div>
-            </div>
-            <div>
-              <p className="font-bold text-slate-800">Head Teacher Comment</p>
-              <p className="text-slate-600 mt-1 min-h-8">{r.head_teacher_comment || r.headTeacherComment || '—'}</p>
-              <div className="border-t border-slate-400 mt-8 pt-1 text-[10px] text-slate-500">Head Teacher Signature &amp; School Stamp</div>
-            </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {issuedId && (
+              <>
+                <a
+                  href={`/api/report-cards/${encodeURIComponent(issuedId)}/export/pdf`}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  <FileText className="w-4 h-4" /> Official PDF
+                </a>
+                <a
+                  href={`/api/report-cards/${encodeURIComponent(issuedId)}/export/docx`}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  <FileText className="w-4 h-4" /> Word (.docx)
+                </a>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+            >
+              <Printer className="w-4 h-4" /> Print / Save as PDF (A4)
+            </button>
           </div>
         </div>
+
+        <ReportCardDocument
+          reportCard={normalizedReportCard}
+          language={langMode === 'fr' || langMode === 'en' ? langMode : 'bilingual'}
+        />
       </div>
     );
   }
@@ -1237,7 +1233,8 @@ export const EducationLevelsWorkspace: React.FC<EducationLevelsWorkspaceProps> =
             <PromotionPanel
               level="nursery"
               students={nurseryStudents}
-              classes={nurseryClasses}
+              classes={combinedClasses}
+              sections={allSections}
               promotions={promotions}
               promoDraft={promoDraft}
               setPromoDraft={setPromoDraft}
@@ -1555,7 +1552,8 @@ export const EducationLevelsWorkspace: React.FC<EducationLevelsWorkspaceProps> =
             <PromotionPanel
               level="primary"
               students={primaryStudents}
-              classes={primaryClasses}
+              classes={combinedClasses}
+              sections={allSections}
               promotions={promotions}
               promoDraft={promoDraft}
               setPromoDraft={setPromoDraft}
@@ -1602,15 +1600,18 @@ export const EducationLevelsWorkspace: React.FC<EducationLevelsWorkspaceProps> =
       {mode === 'fees' && (
         <div className="space-y-5">
           <form onSubmit={handleCreateFee} className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm grid grid-cols-2 md:grid-cols-5 gap-2.5 text-xs">
-            <select className="px-2.5 py-2 border border-slate-300 rounded-lg bg-white" value={feeDraft.educationLevelCode} onChange={(e) => setFeeDraft((p) => ({ ...p, educationLevelCode: e.target.value, classLevelId: '' }))}>
-              <option value="nursery">Nursery</option>
-              <option value="primary">Primary</option>
-              <option value="secondary">Secondary</option>
-            </select>
-            <select className="px-2.5 py-2 border border-slate-300 rounded-lg bg-white" value={feeDraft.classLevelId} onChange={(e) => setFeeDraft((p) => ({ ...p, classLevelId: e.target.value }))}>
-              <option value="">Select Class *</option>
-              {levelClassesForFee.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
+            <div className="col-span-2">
+              <InterrelatedClassPicker
+                classLevels={combinedClasses}
+                sections={allSections}
+                selectedLevel={feeDraft.educationLevelCode}
+                selectedClassId={feeDraft.classLevelId}
+                allowAllClassesOption={false}
+                label=""
+                placeholder="Select Class (Nursery, Primary or Secondary) *"
+                onSelect={(sel) => setFeeDraft((p) => ({ ...p, educationLevelCode: sel.educationLevelCode, classLevelId: sel.classLevelId }))}
+              />
+            </div>
             <input required className="px-2.5 py-2 border border-slate-300 rounded-lg md:col-span-2" placeholder="Schedule Name *" value={feeDraft.name} onChange={(e) => setFeeDraft((p) => ({ ...p, name: e.target.value }))} />
             <input type="number" className="px-2.5 py-2 border border-slate-300 rounded-lg" placeholder="Tuition (XAF)" value={feeDraft.tuitionAmount} onChange={(e) => setFeeDraft((p) => ({ ...p, tuitionAmount: Number(e.target.value) }))} />
             <input type="number" className="px-2.5 py-2 border border-slate-300 rounded-lg" placeholder="Registration" value={feeDraft.registrationFee} onChange={(e) => setFeeDraft((p) => ({ ...p, registrationFee: Number(e.target.value) }))} />
@@ -1723,6 +1724,7 @@ interface PromotionPanelProps {
   level: 'nursery' | 'primary';
   students: any[];
   classes: any[];
+  sections?: any[];
   promotions: any[];
   promoDraft: any;
   setPromoDraft: React.Dispatch<React.SetStateAction<any>>;
@@ -1736,6 +1738,7 @@ const PromotionPanel: React.FC<PromotionPanelProps> = ({
   level,
   students,
   classes,
+  sections = [],
   promotions,
   promoDraft,
   setPromoDraft,
@@ -1750,10 +1753,16 @@ const PromotionPanel: React.FC<PromotionPanelProps> = ({
         <option value="">Select Student *</option>
         {students.map((s) => <option key={s.id} value={s.id}>{s.first_name} {s.last_name}</option>)}
       </select>
-      <select className="px-3 py-2 border border-slate-300 rounded-lg bg-white" value={promoDraft.toClassLevelId} onChange={(e) => setPromoDraft((p: any) => ({ ...p, toClassLevelId: e.target.value }))}>
-        <option value="">Target Class (optional)</option>
-        {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-      </select>
+      <InterrelatedClassPicker
+        classLevels={classes}
+        sections={sections}
+        selectedLevel={level}
+        selectedClassId={promoDraft.toClassLevelId}
+        allowAllClassesOption={false}
+        label=""
+        placeholder="Target Class (incl. Primary / Secondary)..."
+        onSelect={(sel) => setPromoDraft((p: any) => ({ ...p, toClassLevelId: sel.classLevelId }))}
+      />
       <select className="px-3 py-2 border border-slate-300 rounded-lg bg-white" value={promoDraft.decision} onChange={(e) => setPromoDraft((p: any) => ({ ...p, decision: e.target.value }))}>
         <option value="promoted">Promote</option>
         <option value="repeated">Repeat</option>

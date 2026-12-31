@@ -32,6 +32,7 @@ import { buildWhatsappRouter } from './server/routesWhatsapp.ts';
 import { buildEducationRouter } from './server/routesEducation.ts';
 import { buildTeachersRouter } from './server/routesTeachers.ts';
 import { buildVirtualClassroomRouter } from './server/routesVirtualClassroom.ts';
+import { buildStudyAndAiRouter } from './server/routesStudyAndAi.ts';
 import { attachVcWebSocketServer } from './server/services/vcRealtimeHub.ts';
 import { hydratePlatformRuntimeConfigs } from './server/services/platformConfigService.ts';
 import {
@@ -356,6 +357,7 @@ export async function createApp(): Promise<express.Express> {
   apiRouter.use(buildEducationRouter());
   apiRouter.use(buildTeachersRouter());
   apiRouter.use(buildVirtualClassroomRouter());
+  apiRouter.use(buildStudyAndAiRouter());
 
   app.use('/api/v1', apiRouter);
   app.use('/api', apiRouter);

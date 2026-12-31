@@ -20,7 +20,7 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
   const { allSchools, currentSchool } = useTenant();
   const { establishSession } = useAuth();
 
-  const [schoolId, setSchoolId] = useState(initialSchoolId || currentSchool?.id || 'sch_oakridge');
+  const [schoolId, setSchoolId] = useState(initialSchoolId || currentSchool?.id || '');
   const [policy, setPolicy] = useState<any>(null);
   const [policyLoading, setPolicyLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -215,7 +215,7 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
                   onChange={(e) => setSchoolId(e.target.value)}
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-medium"
                 >
-                  {(allSchools.length > 0 ? allSchools : [{ id: 'sch_oakridge', name: 'Oakridge International Academy' }]).map((s) => (
+                  {allSchools.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name}
                     </option>

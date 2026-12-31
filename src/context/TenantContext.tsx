@@ -56,7 +56,7 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const { currentUser } = useAuth();
 
   const [allSchools, setAllSchools] = useState<SchoolProfile[]>(() => dataEngine.getSchools());
-  const [selectedSchoolId, setSelectedSchoolId] = useState<string>('sch_oakridge');
+  const [selectedSchoolId, setSelectedSchoolId] = useState<string>('');
   const [refreshCounter, setRefreshCounter] = useState(0);
 
   const [completeConfig, setCompleteConfig] = useState<CompleteSchoolConfiguration>(() =>
@@ -101,10 +101,10 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     logger.setContext(selectedSchoolId, currentUser?.id);
   }, [selectedSchoolId, currentUser]);
 
-  const defaultFallbackCurrency = selectedSchoolId === 'sch_oakridge' ? 'USD' : (completeConfig?.fees?.currency || 'XAF');
+  const defaultFallbackCurrency = completeConfig?.fees?.currency || 'XAF';
   const defaultCurInfo = getCurrencyDefaults(defaultFallbackCurrency);
   const [governancePolicy, setGovernancePolicy] = useState<TenantGovernancePolicy>({
-    country: selectedSchoolId === 'sch_oakridge' ? 'CM' : 'CM',
+    country: 'CM',
     defaultCurrency: defaultCurInfo.code,
     currencyDisplayFormat: defaultCurInfo.displayFormat,
     allowedCurrencies: ['XAF', 'USD', 'EUR'],

@@ -26,6 +26,7 @@ import {
   type PrimaryWeightConfig,
 } from './services/educationService.ts';
 import { seedEducationLevelDefaults } from './seed.ts';
+import { getReportCardDesignPreset } from './services/reportCardThemeResolver.ts';
 
 function isSchoolLeadership(role: string): boolean {
   return ['super_admin', 'school_admin', 'school_proprietor', 'principal', 'vice_principal', 'head_teacher'].includes(role);
@@ -1146,7 +1147,97 @@ export function buildEducationRouter(): Router {
           now,
         ]
       );
-      res.status(201).json({ id, reportNumber, verificationCode, items: assessments, attendanceSummary: attSummary });
+      const preset = getReportCardDesignPreset('nursery');
+      const [school, tpl, categories, comments, criteria, assets, programmeCards, clsRow, secRow] = await Promise.all([
+        dbQueryOne<any>(`SELECT * FROM schools WHERE id = ?`, [schoolId]).catch(() => null),
+        dbQueryOne<any>(`SELECT * FROM report_card_templates WHERE school_id = ? AND is_active = 1 ORDER BY version DESC LIMIT 1`, [schoolId]).catch(() => null),
+        dbQueryAll<any>(`SELECT * FROM teacher_comment_categories WHERE school_id = ? AND is_active = 1 ORDER BY sort_order ASC`, [schoolId]).catch(() => []),
+        dbQueryAll<any>(`SELECT * FROM teacher_comments WHERE school_id = ? AND is_active = 1 ORDER BY sort_order ASC`, [schoolId]).catch(() => []),
+        dbQueryAll<any>(`SELECT * FROM report_card_conduct_criteria WHERE school_id = ? AND is_active = 1 ORDER BY sort_order ASC`, [schoolId]).catch(() => []),
+        dbQueryAll<any>(`SELECT * FROM school_report_assets WHERE school_id = ? AND is_active = 1 ORDER BY updated_at DESC`, [schoolId]).catch(() => []),
+        dbQueryAll<any>(`SELECT * FROM report_card_programme_cards WHERE school_id = ? AND is_active = 1 ORDER BY sort_order ASC`, [schoolId]).catch(() => []),
+        dbQueryOne<any>(`SELECT name FROM class_levels WHERE id = ?`, [student.current_class_level_id]).catch(() => null),
+        dbQueryOne<any>(`SELECT name FROM class_sections WHERE id = ?`, [student.current_section_id]).catch(() => null),
+      ]);
+      const pickAsset = (type: string) => assets.find((a) => a.asset_type === type)?.asset_url || '';
+      const resolvedLang = ['en', 'fr', 'bilingual'].includes(languageMode) ? languageMode : 'bilingual';
+      const tplSnapshot = {
+        id: tpl?.id || `tpl_nur_${schoolId}`,
+        version: tpl?.version || 1,
+        name: tpl?.name || 'Official Nursery Developmental Report Card',
+        designVariant: 'nursery',
+        educationLevelCode: 'nursery',
+        primaryColor: preset.primaryColor,
+        accentColor: preset.accentColor,
+        secondaryAccent: preset.secondaryAccent,
+        surfaceBg: preset.surfaceBg,
+        panelBg: preset.panelBg,
+        borderColor: preset.borderColor,
+        badgeEn: preset.badgeEn,
+        badgeFr: preset.badgeFr,
+        ministryEn: preset.ministryEn,
+        ministryFr: preset.ministryFr,
+        isGoldenTheme: false,
+        headerText: 'OFFICIAL EARLY CHILDHOOD DEVELOPMENTAL REPORT',
+        footerText: 'Verify authenticity electronically via QR code or institutional verification code.',
+        watermarkText: 'NURSERY RECORD',
+        showLogo: true,
+        showMotto: true,
+        showPhoto: true,
+        showQrCode: true,
+        showConduct: true,
+        showClassPosition: false,
+        signatureSlots: ['class_teacher', 'vice_principal', 'principal'],
+        pageOrder: ['front_cover', 'academic_evaluation', 'grading_reference', 'teacher_comments_bank', 'conduct_and_signatures', 'back_cover'],
+        includedPages: ['front_cover', 'academic_evaluation', 'grading_reference', 'teacher_comments_bank', 'conduct_and_signatures', 'back_cover'],
+        languageMode: resolvedLang,
+      };
+      const resultsSnapshot = assessments.map((a) => ({
+        subjectCode: a.area_code || 'DEV',
+        subjectName: resolvedLang === 'fr' ? (a.area_name_fr || a.area_name || a.learning_area_id) : (a.area_name || a.learning_area_id),
+        subjectNameFr: a.area_name_fr || '',
+        coefficient: 1,
+        maxScore: 100,
+        gradeLetter: a.scale_code || 'DV',
+        competencyRemark: a.scale_label || a.scale_code || 'Developing',
+        remarks: a.teacher_comment || a.observation || '',
+        isQualitative: true,
+        scaleCode: a.scale_code || 'DV',
+        scaleLabel: a.scale_label || a.scale_code || 'Developing',
+      }));
+      const issuedId = `irc_nur_${crypto.randomUUID().slice(0, 10)}`;
+      const studentFullName = `${student.first_name || ''} ${student.last_name || ''}`.trim();
+      await dbExecute(
+        `INSERT INTO issued_report_cards (
+           id, school_id, verification_code, student_id, student_name, admission_number,
+           class_level_name, section_name, academic_year_id, period_id, template_id, language,
+           template_snapshot_json, results_snapshot_json, attendance_snapshot_json,
+           grading_scale_snapshot_json, competency_remarks_snapshot_json, comment_bank_snapshot_json,
+           conduct_evaluations_json, selected_comment_ids_json, currency_snapshot_json, assets_snapshot_json,
+           conduct_remark, promotion_decision, next_class_name, weighted_average,
+           class_position_label, class_teacher_comment, principal_remark,
+           signatures_applied_json, workflow_status, version, is_superseded, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', '[]', ?, ?, '[]', '{}', ?, 'Positive early childhood growth', 'Progressing Well', '', 0, 'Qualitative', ?, ?, '[]', 'draft', 1, 0, ?, ?)`,
+        [
+          issuedId, schoolId, verificationCode, studentId, studentFullName, student.admission_number || '',
+          clsRow?.name || 'Nursery', secRow?.name || 'Main', academicYearId, periodId, tplSnapshot.id, resolvedLang,
+          JSON.stringify(tplSnapshot), JSON.stringify(resultsSnapshot), JSON.stringify(attSummary),
+          JSON.stringify({ categories, comments }),
+          JSON.stringify(criteria.map((cr) => ({ code: cr.code, enLabel: cr.en_label, frLabel: cr.fr_label, maxRating: cr.max_rating || 5, rating: 4 }))),
+          JSON.stringify({ logo: pickAsset('logo') || school?.logo_url || '', ministryEmblem: pickAsset('ministry_emblem'), schoolStamp: pickAsset('school_stamp'), campusPhoto: pickAsset('campus_photo'), labPhoto: pickAsset('lab_photo'), programmeCards }),
+          String(teacherComment || ''), String(headTeacherComment || ''), now, now,
+        ]
+      ).catch(() => {});
+
+      res.status(201).json({
+        id,
+        issuedReportCardId: issuedId,
+        designVariant: 'nursery',
+        reportNumber,
+        verificationCode,
+        items: assessments,
+        attendanceSummary: attSummary,
+      });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to generate nursery report card.' });
     }
@@ -1557,7 +1648,104 @@ export function buildEducationRouter(): Router {
           now,
         ]
       );
-      res.status(201).json({ id, reportNumber, verificationCode, averageScore: avg, gradeLabel: `${overall.grade} (${overall.remark})`, subjects, attendanceSummary: attSummary });
+      const priPreset = getReportCardDesignPreset('primary');
+      const [priSchool, priTpl, priCategories, priComments, priCriteria, priAssets, priProgrammeCards, priClsRow, priSecRow] = await Promise.all([
+        dbQueryOne<any>(`SELECT * FROM schools WHERE id = ?`, [schoolId]).catch(() => null),
+        dbQueryOne<any>(`SELECT * FROM report_card_templates WHERE school_id = ? AND is_active = 1 ORDER BY version DESC LIMIT 1`, [schoolId]).catch(() => null),
+        dbQueryAll<any>(`SELECT * FROM teacher_comment_categories WHERE school_id = ? AND is_active = 1 ORDER BY sort_order ASC`, [schoolId]).catch(() => []),
+        dbQueryAll<any>(`SELECT * FROM teacher_comments WHERE school_id = ? AND is_active = 1 ORDER BY sort_order ASC`, [schoolId]).catch(() => []),
+        dbQueryAll<any>(`SELECT * FROM report_card_conduct_criteria WHERE school_id = ? AND is_active = 1 ORDER BY sort_order ASC`, [schoolId]).catch(() => []),
+        dbQueryAll<any>(`SELECT * FROM school_report_assets WHERE school_id = ? AND is_active = 1 ORDER BY updated_at DESC`, [schoolId]).catch(() => []),
+        dbQueryAll<any>(`SELECT * FROM report_card_programme_cards WHERE school_id = ? AND is_active = 1 ORDER BY sort_order ASC`, [schoolId]).catch(() => []),
+        dbQueryOne<any>(`SELECT name FROM class_levels WHERE id = ?`, [classLevelId]).catch(() => null),
+        dbQueryOne<any>(`SELECT name FROM class_sections WHERE id = ?`, [student.current_section_id]).catch(() => null),
+      ]);
+      const pickPriAsset = (type: string) => priAssets.find((a) => a.asset_type === type)?.asset_url || '';
+      const priLang = ['en', 'fr', 'bilingual'].includes(languageMode) ? languageMode : 'bilingual';
+      const priTplSnapshot = {
+        id: priTpl?.id || `tpl_pri_${schoolId}`,
+        version: priTpl?.version || 1,
+        name: priTpl?.name || 'Official Primary Terminal Report Card',
+        designVariant: 'primary',
+        educationLevelCode: 'primary',
+        primaryColor: priPreset.primaryColor,
+        accentColor: priPreset.accentColor,
+        secondaryAccent: priPreset.secondaryAccent,
+        surfaceBg: priPreset.surfaceBg,
+        panelBg: priPreset.panelBg,
+        borderColor: priPreset.borderColor,
+        badgeEn: priPreset.badgeEn,
+        badgeFr: priPreset.badgeFr,
+        ministryEn: priPreset.ministryEn,
+        ministryFr: priPreset.ministryFr,
+        isGoldenTheme: false,
+        headerText: 'OFFICIAL PRIMARY EDUCATION ACADEMIC REPORT',
+        footerText: 'Verify authenticity electronically via QR code or institutional verification code.',
+        watermarkText: 'PRIMARY ACADEMIC RECORD',
+        showLogo: true,
+        showMotto: true,
+        showPhoto: true,
+        showQrCode: true,
+        showConduct: true,
+        showClassPosition: true,
+        signatureSlots: ['class_teacher', 'exam_officer', 'vice_principal', 'principal'],
+        pageOrder: ['front_cover', 'academic_evaluation', 'grading_reference', 'teacher_comments_bank', 'conduct_and_signatures', 'back_cover'],
+        includedPages: ['front_cover', 'academic_evaluation', 'grading_reference', 'teacher_comments_bank', 'conduct_and_signatures', 'back_cover'],
+        languageMode: priLang,
+        maxMarkScale: 20,
+      };
+      const priResultsSnapshot = subjects.map((s) => ({
+        subjectCode: 'PRI',
+        subjectName: priLang === 'fr' ? (s.subjectNameFr || s.subjectName) : s.subjectName,
+        subjectNameFr: s.subjectNameFr || '',
+        coefficient: s.coeff,
+        maxScore: 20,
+        caScore: s.caAverage,
+        examScore: s.examAverage,
+        totalScore: s.totalOutOf20,
+        normalizedMark: s.totalOutOf20,
+        percentage: Math.round((s.totalOutOf20 / 20) * 1000) / 10,
+        gradeLetter: s.grade,
+        competencyRemark: s.remark,
+        remarks: s.remark,
+      }));
+      const priIssuedId = `irc_pri_${crypto.randomUUID().slice(0, 10)}`;
+      const priFullName = `${student.first_name || ''} ${student.last_name || ''}`.trim();
+      await dbExecute(
+        `INSERT INTO issued_report_cards (
+           id, school_id, verification_code, student_id, student_name, admission_number,
+           class_level_name, section_name, academic_year_id, period_id, template_id, language,
+           template_snapshot_json, results_snapshot_json, attendance_snapshot_json,
+           grading_scale_snapshot_json, competency_remarks_snapshot_json, comment_bank_snapshot_json,
+           conduct_evaluations_json, selected_comment_ids_json, currency_snapshot_json, assets_snapshot_json,
+           conduct_remark, promotion_decision, next_class_name, weighted_average,
+           class_position_label, class_teacher_comment, principal_remark,
+           signatures_applied_json, workflow_status, version, is_superseded, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, '[]', '{}', ?, ?, ?, '', ?, 'Pending Rank', ?, ?, '[]', 'draft', 1, 0, ?, ?)`,
+        [
+          priIssuedId, schoolId, verificationCode, studentId, priFullName, student.admission_number || '',
+          priClsRow?.name || 'Primary', priSecRow?.name || 'Main', academicYearId, periodId, priTplSnapshot.id, priLang,
+          JSON.stringify(priTplSnapshot), JSON.stringify(priResultsSnapshot), JSON.stringify(attSummary),
+          JSON.stringify({ maxMark: 20, name: 'Primary /20 Grading Scale', bands }),
+          JSON.stringify({ categories: priCategories, comments: priComments }),
+          JSON.stringify(priCriteria.map((cr) => ({ code: cr.code, enLabel: cr.en_label, frLabel: cr.fr_label, maxRating: cr.max_rating || 5, rating: 4 }))),
+          JSON.stringify({ logo: pickPriAsset('logo') || priSchool?.logo_url || '', ministryEmblem: pickPriAsset('ministry_emblem'), schoolStamp: pickPriAsset('school_stamp'), campusPhoto: pickPriAsset('campus_photo'), labPhoto: pickPriAsset('lab_photo'), programmeCards: priProgrammeCards }),
+          String(conduct || 'Good'), String(promotionDecision || 'pending'), avg,
+          String(teacherComment || ''), String(headTeacherComment || ''), now, now,
+        ]
+      ).catch(() => {});
+
+      res.status(201).json({
+        id,
+        issuedReportCardId: priIssuedId,
+        designVariant: 'primary',
+        reportNumber,
+        verificationCode,
+        averageScore: avg,
+        gradeLabel: `${overall.grade} (${overall.remark})`,
+        subjects,
+        attendanceSummary: attSummary,
+      });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to generate primary report card.' });
     }

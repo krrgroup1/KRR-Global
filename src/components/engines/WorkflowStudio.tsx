@@ -20,7 +20,7 @@ export const WorkflowStudio: React.FC = () => {
   // Interactive Live Simulator State
   const [simulatorInstance, setSimulatorInstance] = useState<WorkflowInstance>({
     id: 'inst_demo_01',
-    schoolId: selectedWorkflow?.schoolId || 'sch_oakridge',
+    schoolId: selectedWorkflow?.schoolId || '',
     workflowDefinitionId: selectedWorkflow?.id || 'wf_admissions_oakridge',
     entityType: 'admission_applicant',
     entityId: 'app_2025_998',

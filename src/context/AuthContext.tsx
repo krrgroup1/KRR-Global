@@ -46,7 +46,7 @@ interface AuthContextType {
 const GUEST_PLACEHOLDER: UserProfile = {
   id: 'guest',
   uid: 'guest',
-  schoolId: 'sch_oakridge',
+  schoolId: 'platform',
   email: '',
   displayName: 'Guest',
   role: 'student',

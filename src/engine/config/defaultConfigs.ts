@@ -32,7 +32,7 @@ export function createDefaultSchoolConfiguration(
       website: profileSeed?.website || 'https://oakridge-academy.edu',
       timezone: 'America/New_York',
       defaultLanguage: 'en-US',
-      currency: schoolId === 'sch_oakridge' ? 'USD' : 'XAF',
+      currency: 'XAF',
       socialLinks: profileSeed?.socialLinks || {
         twitter: 'https://twitter.com/oakridge_acad',
         facebook: 'https://facebook.com/oakridgeacademy',
@@ -306,8 +306,8 @@ export function createDefaultSchoolConfiguration(
 
     // 13. Fees
     fees: {
-      currency: schoolId === 'sch_oakridge' ? 'USD' : 'XAF',
-      currencySymbol: schoolId === 'sch_oakridge' ? '$' : 'FCFA',
+      currency: 'XAF',
+      currencySymbol: 'FCFA',
       feeCategories: [
         { id: 'fee_tuition', name: 'Academic Tuition Fee', defaultAmount: 1800, isMandatory: true, refundable: false, frequency: 'term' },
         { id: 'fee_lab_science', name: 'STEM Laboratory & Computing', defaultAmount: 250, isMandatory: true, refundable: false, frequency: 'term' },

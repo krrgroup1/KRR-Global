@@ -46,6 +46,7 @@ export interface VcSession {
   timerLabel?: string;
   pinnedUserId?: string;
   myRoleInRoom?: 'host' | 'co_teacher' | 'student' | 'observer';
+  roomType?: 'teacher_class' | 'student_study';
   totalParticipants?: number;
   onlineCount?: number;
   waitingCount?: number;

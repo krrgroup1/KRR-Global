@@ -15,6 +15,7 @@ import {
   Award,
 } from 'lucide-react';
 import { ReportCardExportPanel } from '../reportcards/ReportCardExportPanel.tsx';
+import { PastQuestionsPanel } from '../modules/PastQuestionsPanel.tsx';
 
 // ============================================================================
 // PRINCIPAL EXECUTIVE PORTAL
@@ -371,6 +372,7 @@ export const VicePrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }
   const [studentAttendance, setStudentAttendance] = useState<any[]>([]);
   const [leaves, setLeaves] = useState<any[]>([]);
   const [staffList, setStaffList] = useState<any[]>([]);
+  const [vpTab, setVpTab] = useState<'operations' | 'past_questions'>('operations');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -430,7 +432,25 @@ export const VicePrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }
           <h1 className="text-2xl font-bold text-slate-900">Daily Operations & Academic Supervision</h1>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => onNavigate('super_report_cards')} className="min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-blue-700 text-white rounded-lg hover:bg-blue-800 cursor-pointer">
+          <button
+            type="button"
+            onClick={() => setVpTab('operations')}
+            className={`min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+              vpTab === 'operations' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Daily Operations
+          </button>
+          <button
+            type="button"
+            onClick={() => setVpTab('past_questions')}
+            className={`min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+              vpTab === 'past_questions' ? 'bg-blue-700 text-white border-blue-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Past Questions Bank
+          </button>
+          <button type="button" onClick={() => onNavigate('super_report_cards')} className="min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
             Report Card Studio
           </button>
           <button type="button" onClick={() => onNavigate('ops_timetable')} className="min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
@@ -445,6 +465,10 @@ export const VicePrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }
       {statusMsg && <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800">{statusMsg}</div>}
       {errorMsg && <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">{errorMsg}</div>}
 
+      {vpTab === 'past_questions' ? (
+        <PastQuestionsPanel mode="manage" />
+      ) : (
+        <>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-lg p-4">
           <div className="text-xs text-slate-500">Staff Checked In Today</div>
@@ -544,6 +568,8 @@ export const VicePrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }
         title="Vice Principal Report Card Export & Verification"
         subtitle="Preview and download official A4 bilingual PDF and editable Word (.docx) report cards."
       />
+        </>
+      )}
     </div>
   );
 };

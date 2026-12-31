@@ -490,7 +490,7 @@ export async function runSubscriptionExpirationAndReminderSweep(params?: {
 
   if (expiredMarked > 0 || sent > 0) {
     await writeAuditLog({
-      schoolId: params?.schoolId || 'sch_oakridge',
+      schoolId: params?.schoolId || 'platform',
       action: 'SUBSCRIPTION_SWEEP_EXECUTED',
       entityType: 'saas_subscription',
       entityId: 'sweep',

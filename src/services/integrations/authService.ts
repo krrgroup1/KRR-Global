@@ -18,7 +18,7 @@ export class FirebaseAuthService implements IAuthService {
       this.currentUser = {
         id: 'usr_admin_001',
         uid: 'firebase_uid_12345',
-        schoolId: 'sch_oakridge',
+        schoolId: 'platform',
         email: credentials.email || 'admin@oakridge.edu',
         displayName: 'Dr. Evelyn Vance',
         role: 'school_admin',

@@ -1,5 +1,6 @@
 import React from 'react';
 import { translateReportLabel } from '../../i18n/translations';
+import { ReportCardDesignPreset, resolvePresetFromTemplateSnapshot } from './reportCardThemeResolver';
 
 export type ReportCardDisplayLang = 'en' | 'fr' | 'bilingual';
 
@@ -14,6 +15,7 @@ export interface ReportCardPageSharedProps {
   customDict?: { en?: Record<string, string>; fr?: Record<string, string> };
   primaryColor: string;
   accentColor: string;
+  designPreset?: ReportCardDesignPreset;
 }
 
 export const FrontCover: React.FC<ReportCardPageSharedProps> = ({
@@ -27,8 +29,10 @@ export const FrontCover: React.FC<ReportCardPageSharedProps> = ({
   customDict,
   primaryColor,
   accentColor,
+  designPreset: passedPreset,
 }) => {
   const tpl = reportCard.templateSnapshot || reportCard.template_snapshot || {};
+  const design = passedPreset || resolvePresetFromTemplateSnapshot(tpl, reportCard);
   const coverCfg = tpl.coverConfig || {};
   const assets = reportCard.assetsSnapshot || reportCard.assets_snapshot || {};
   const labels = (ministryLabels || {}) as Record<string, string>;
@@ -36,10 +40,10 @@ export const FrontCover: React.FC<ReportCardPageSharedProps> = ({
 
   const preset = String(coverCfg.themePreset || 'white');
   const isDarkTheme = preset === 'dark_green' || preset === 'charcoal' || preset === 'navy' || (preset === 'custom' && coverCfg.backgroundColor && coverCfg.backgroundColor.toLowerCase() !== '#ffffff');
-  const surfaceBg = coverCfg.backgroundColor || (preset === 'dark_green' ? '#064e3b' : preset === 'charcoal' ? '#1e293b' : preset === 'navy' ? '#0f172a' : '#ffffff');
+  const surfaceBg = coverCfg.backgroundColor || (preset === 'dark_green' ? '#064e3b' : preset === 'charcoal' ? '#1e293b' : preset === 'navy' ? '#0f172a' : design.surfaceBg);
   const surfaceText = coverCfg.textColor || (isDarkTheme ? '#ffffff' : '#0f172a');
-  const surfaceBorder = coverCfg.borderColor || primaryColor;
-  const panelBg = isDarkTheme ? (preset === 'dark_green' ? '#065f46' : '#1e293b') : '#f8fafc';
+  const surfaceBorder = coverCfg.borderColor || design.borderColor || primaryColor;
+  const panelBg = isDarkTheme ? (preset === 'dark_green' ? '#065f46' : '#1e293b') : design.panelBg;
 
   const studentName = reportCard.studentName || reportCard.student_name || '';
   const admNum = reportCard.admissionNumber || reportCard.admission_number || '';
@@ -51,8 +55,8 @@ export const FrontCover: React.FC<ReportCardPageSharedProps> = ({
 
   const republicEn = labels.republicEn || 'REPUBLIC OF CAMEROON';
   const republicFr = labels.republicFr || 'RÉPUBLIQUE DU CAMEROUN';
-  const ministryEn = labels.ministryEn || 'MINISTRY OF SECONDARY EDUCATION';
-  const ministryFr = labels.ministryFr || 'MINISTÈRE DES ENSEIGNEMENTS SECONDAIRES';
+  const ministryEn = design.ministryEn || labels.ministryEn || 'MINISTRY OF SECONDARY EDUCATION';
+  const ministryFr = design.ministryFr || labels.ministryFr || 'MINISTÈRE DES ENSEIGNEMENTS SECONDAIRES';
   const delegationEn = labels.delegationEn || 'REGIONAL DELEGATION OF EDUCATION';
   const delegationFr = labels.delegationFr || 'DÉLÉGATION RÉGIONALE DES ENSEIGNEMENTS';
 
@@ -72,7 +76,7 @@ export const FrontCover: React.FC<ReportCardPageSharedProps> = ({
 
   return (
     <section
-      className="report-card-page flex flex-col justify-between"
+      className={`report-card-page flex flex-col justify-between ${design.isGoldenTheme ? 'border-4 border-double shadow-inner ring-2 ring-amber-400/70 ring-inset' : design.variant === 'nursery' ? 'border-4 rounded-2xl' : 'border-2'}`}
       style={{
         backgroundColor: surfaceBg,
         color: surfaceText,
@@ -141,15 +145,31 @@ export const FrontCover: React.FC<ReportCardPageSharedProps> = ({
           </div>
         )}
 
+        {/* Design Variant Badge Ribbon */}
+        <div className="mt-4 flex justify-center">
+          <div
+            className={`px-4 py-1 text-[10px] font-black uppercase tracking-widest border ${design.cardRounded}`}
+            style={{
+              backgroundColor: design.isGoldenTheme ? '#fef3c7' : design.coverAccentBg,
+              borderColor: design.isGoldenTheme ? '#b45309' : design.borderColor,
+              color: design.primaryColor,
+            }}
+          >
+            {language === 'fr' ? design.badgeFr : language === 'en' ? design.badgeEn : `${design.badgeEn} · ${design.badgeFr}`}
+          </div>
+        </div>
+
         {/* Main Banner */}
         <div
-          className="mt-5 rounded-lg px-5 py-4 text-white text-center"
-          style={{ backgroundColor: isDarkTheme ? panelBg : primaryColor, border: isDarkTheme ? `1px solid ${surfaceBorder}` : undefined }}
+          className={`mt-3 ${design.cardRounded} px-5 py-4 text-white text-center shadow-sm ${design.isGoldenTheme ? 'bg-gradient-to-r from-amber-900 via-amber-700 to-amber-900 border-2 border-amber-300' : design.variant === 'nursery' ? 'bg-gradient-to-r from-teal-700 via-teal-600 to-orange-500 border-2 border-amber-300' : design.variant === 'primary' ? 'bg-gradient-to-r from-emerald-700 to-sky-700' : ''}`}
+          style={!design.isGoldenTheme && design.variant === 'secondary_general' ? { backgroundColor: isDarkTheme ? panelBg : primaryColor, border: isDarkTheme ? `1px solid ${surfaceBorder}` : undefined } : undefined}
         >
           <div className="text-lg font-black uppercase tracking-wider">
-            {coverCfg.headlineEn || t('rc.report_card_title')}
+            {design.variant === 'nursery'
+              ? (language === 'fr' ? 'LIVRET DE PROGRÈS DE LA MATERNELLE' : 'NURSERY DEVELOPMENTAL PROGRESS REPORT')
+              : (coverCfg.headlineEn || t('rc.report_card_title'))}
           </div>
-          <div className="text-xs opacity-90 mt-1">
+          <div className="text-xs opacity-95 mt-1">
             {coverSub}
           </div>
         </div>

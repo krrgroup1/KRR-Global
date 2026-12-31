@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../../services/api/apiClient.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { InterrelatedClassPicker } from '../common/InterrelatedClassPicker.tsx';
 import {
   AlertCircle,
   ArrowRightLeft,
@@ -981,19 +982,29 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
                 </button>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-                <select className="px-3 py-2 border border-slate-300 rounded-lg bg-white" value={allocForm.educationLevelCode} onChange={(e) => setAllocForm((p) => ({ ...p, educationLevelCode: e.target.value, classLevelId: '', classSectionId: '', subjectId: '', learningAreaId: '' }))}>
-                  <option value="nursery">Nursery</option>
-                  <option value="primary">Primary</option>
-                  <option value="secondary">Secondary</option>
-                </select>
-                <select required className="px-3 py-2 border border-slate-300 rounded-lg bg-white" value={allocForm.classLevelId} onChange={(e) => setAllocForm((p) => ({ ...p, classLevelId: e.target.value, classSectionId: '' }))}>
-                  <option value="">Select Class *</option>
-                  {filteredClassesForAlloc.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select>
-                <select className="px-3 py-2 border border-slate-300 rounded-lg bg-white" value={allocForm.classSectionId} onChange={(e) => setAllocForm((p) => ({ ...p, classSectionId: e.target.value }))}>
-                  <option value="">All Streams / Section</option>
-                  {filteredSectionsForAlloc.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                </select>
+                <div className="md:col-span-2">
+                  <InterrelatedClassPicker
+                    classLevels={classes}
+                    sections={sections}
+                    selectedLevel={allocForm.educationLevelCode}
+                    selectedClassId={allocForm.classLevelId}
+                    selectedSectionId={allocForm.classSectionId}
+                    allowAllClassesOption={false}
+                    label="Class, Stream & Level (Nursery / Primary / Secondary) *"
+                    placeholder="Pick any class across Nursery, Primary or Secondary..."
+                    onSelect={(sel) => {
+                      setAllocForm((p) => ({
+                        ...p,
+                        educationLevelCode: sel.educationLevelCode,
+                        classLevelId: sel.classLevelId,
+                        classSectionId: sel.classSectionId,
+                        ...(sel.educationLevelCode !== p.educationLevelCode
+                          ? { subjectId: '', learningAreaId: '' }
+                          : {}),
+                      }));
+                    }}
+                  />
+                </div>
                 {allocForm.educationLevelCode === 'nursery' ? (
                   <select className="px-3 py-2 border border-slate-300 rounded-lg bg-white" value={allocForm.learningAreaId} onChange={(e) => setAllocForm((p) => ({ ...p, learningAreaId: e.target.value }))}>
                     <option value="">All Nursery Learning Areas</option>

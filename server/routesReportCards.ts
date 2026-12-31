@@ -15,6 +15,7 @@ import {
 } from './services/gradingService.ts';
 import { generateReportCardPdfBuffer, type ReportCardPdfPayload } from './services/reportCardPdfService.ts';
 import { generateReportCardDocxBuffer } from './services/reportCardDocxService.ts';
+import { getReportCardDesignPreset, resolveReportCardDesignVariant } from './services/reportCardThemeResolver.ts';
 
 function getScopeSchoolId(req: Request): string {
   if (req.auth?.isPlatformSuperAdmin && req.query.schoolId) {
@@ -1589,42 +1590,135 @@ export function buildReportCardsRouter(): Router {
           ? student.preferred_report_language || student.system_language || 'en'
           : schoolLangMode);
 
-      const marks = await dbQueryAll<any>(
-        `SELECT r.*, sub.code as subject_code, sub.name as subject_name
-         FROM student_results r
-         JOIN subjects sub ON sub.id = r.subject_id
-         WHERE r.school_id = ? AND r.student_id = ? AND r.academic_year_id = ? AND r.period_id = ?
-         ORDER BY sub.name ASC`,
-        [sid, studentId, academicYearId, periodId]
-      );
+      const educationLevelCode = String(student.education_level_code || 'secondary').toLowerCase();
+      const designVariant = resolveReportCardDesignVariant({
+        educationLevelCode,
+        tradeName: student.trade_name,
+        programmeName: student.programme_name,
+        academicSectionName: student.academic_section_name,
+        sectionName: student.section_name,
+        classLevelName: student.class_level_name,
+        educationSystemName: student.education_system_name,
+      });
+      const designPreset = getReportCardDesignPreset(designVariant);
 
       let totalWeighted = 0;
       let totalCoeff = 0;
-      const resultsSnapshot = marks.map((m) => {
-        const coeff = Number(m.coefficient || 1);
-        const rawMax = Number(m.max_score || 100);
-        const total = Number(m.total_score || 0);
-        const evaluated = evaluateMarkAgainstScale(total, rawMax, gradingScale);
-        totalWeighted += evaluated.normalizedMark * coeff;
-        totalCoeff += coeff;
-        return {
-          subjectCode: m.subject_code,
-          subjectName: m.subject_name,
-          coefficient: coeff,
-          maxScore: rawMax,
-          caScore: Number(m.ca_score || 0),
-          examScore: Number(m.exam_score || 0),
-          theoryScore: m.theory_score ?? null,
-          practicalScore: m.practical_score ?? null,
-          workshopScore: m.workshop_score ?? null,
-          totalScore: total,
-          normalizedMark: evaluated.normalizedMark,
-          percentage: evaluated.percentage,
-          gradeLetter: m.manual_grade_override ? m.grade_letter : evaluated.gradeLetter,
-          competencyRemark: m.competency_remark || evaluated.competencyCode,
-          remarks: m.teacher_remarks || (resolvedLang === 'fr' ? evaluated.frRemark : evaluated.enRemark),
-        };
-      });
+      let resultsSnapshot: any[] = [];
+
+      if (educationLevelCode === 'nursery') {
+        const nurRows = await dbQueryAll<any>(
+          `SELECT na.*, nla.name as area_name, nla.name_fr as area_name_fr, nla.code as area_code
+           FROM nursery_assessments na
+           LEFT JOIN nursery_learning_areas nla ON nla.id = na.learning_area_id
+           WHERE na.school_id = ? AND na.student_id = ? AND na.academic_year_id = ? AND na.period_id = ?
+           ORDER BY nla.sort_order ASC, nla.name ASC`,
+          [sid, studentId, academicYearId, periodId]
+        ).catch(() => []);
+        resultsSnapshot = nurRows.map((m) => ({
+          subjectCode: m.area_code || 'DEV',
+          subjectName: resolvedLang === 'fr' ? (m.area_name_fr || m.area_name || m.learning_area_id) : (m.area_name || m.learning_area_id),
+          subjectNameFr: m.area_name_fr || '',
+          coefficient: 1,
+          maxScore: 100,
+          caScore: null,
+          examScore: null,
+          totalScore: null,
+          normalizedMark: null,
+          percentage: null,
+          gradeLetter: m.scale_code || 'DV',
+          competencyRemark: m.scale_label || m.scale_code || 'Developing',
+          remarks: m.teacher_comment || m.observation || '',
+          isQualitative: true,
+          scaleCode: m.scale_code || 'DV',
+          scaleLabel: m.scale_label || m.scale_code || 'Developing',
+        }));
+      } else if (educationLevelCode === 'primary') {
+        const priRows = await dbQueryAll<any>(
+          `SELECT pa.*, sub.code as subject_code, sub.name as subject_name, sub.name_fr as subject_name_fr, sub.default_coefficient as coeff
+           FROM primary_assessments pa
+           LEFT JOIN subjects sub ON sub.id = pa.subject_id
+           WHERE pa.school_id = ? AND pa.student_id = ? AND pa.academic_year_id = ? AND pa.period_id = ?
+           ORDER BY sub.name ASC`,
+          [sid, studentId, academicYearId, periodId]
+        ).catch(() => []);
+
+        if (priRows.length > 0) {
+          const bySub = new Map<string, any[]>();
+          for (const it of priRows) {
+            const arr = bySub.get(it.subject_id) || [];
+            arr.push(it);
+            bySub.set(it.subject_id, arr);
+          }
+          resultsSnapshot = Array.from(bySub.entries()).map(([subId, sItems]) => {
+            const coeff = Number(sItems[0]?.coeff || 1);
+            const caItems = sItems.filter((x) => String(x.assessment_type || '').toLowerCase().includes('ca') || String(x.assessment_type || '').toLowerCase().includes('test'));
+            const examItems = sItems.filter((x) => !caItems.includes(x));
+            const avgOf = (list: any[]) => {
+              if (!list.length) return 0;
+              const sum = list.reduce((acc, item) => acc + (Number(item.max_score || 20) > 0 ? (Number(item.score || 0) / Number(item.max_score || 20)) * 20 : Number(item.score || 0)), 0);
+              return Math.round((sum / list.length) * 100) / 100;
+            };
+            const caAvg = caItems.length ? avgOf(caItems) : avgOf(sItems);
+            const examAvg = examItems.length ? avgOf(examItems) : avgOf(sItems);
+            const total20 = caItems.length && examItems.length ? Math.round((caAvg * 0.4 + examAvg * 0.6) * 100) / 100 : avgOf(sItems);
+            const evaluated = evaluateMarkAgainstScale(total20, 20, gradingScale);
+            totalWeighted += evaluated.normalizedMark * coeff;
+            totalCoeff += coeff;
+            return {
+              subjectCode: sItems[0]?.subject_code || 'PRI',
+              subjectName: resolvedLang === 'fr' ? (sItems[0]?.subject_name_fr || sItems[0]?.subject_name || subId) : (sItems[0]?.subject_name || subId),
+              subjectNameFr: sItems[0]?.subject_name_fr || '',
+              coefficient: coeff,
+              maxScore: 20,
+              caScore: caAvg,
+              examScore: examAvg,
+              totalScore: total20,
+              normalizedMark: evaluated.normalizedMark,
+              percentage: evaluated.percentage,
+              gradeLetter: evaluated.gradeLetter,
+              competencyRemark: evaluated.competencyCode,
+              remarks: resolvedLang === 'fr' ? evaluated.frRemark : evaluated.enRemark,
+            };
+          });
+        }
+      }
+
+      if (resultsSnapshot.length === 0 && educationLevelCode !== 'nursery') {
+        const marks = await dbQueryAll<any>(
+          `SELECT r.*, sub.code as subject_code, sub.name as subject_name
+           FROM student_results r
+           JOIN subjects sub ON sub.id = r.subject_id
+           WHERE r.school_id = ? AND r.student_id = ? AND r.academic_year_id = ? AND r.period_id = ?
+           ORDER BY sub.name ASC`,
+          [sid, studentId, academicYearId, periodId]
+        );
+        resultsSnapshot = marks.map((m) => {
+          const coeff = Number(m.coefficient || 1);
+          const rawMax = Number(m.max_score || 100);
+          const total = Number(m.total_score || 0);
+          const evaluated = evaluateMarkAgainstScale(total, rawMax, gradingScale);
+          totalWeighted += evaluated.normalizedMark * coeff;
+          totalCoeff += coeff;
+          return {
+            subjectCode: m.subject_code,
+            subjectName: m.subject_name,
+            coefficient: coeff,
+            maxScore: rawMax,
+            caScore: Number(m.ca_score || 0),
+            examScore: Number(m.exam_score || 0),
+            theoryScore: m.theory_score ?? null,
+            practicalScore: m.practical_score ?? null,
+            workshopScore: m.workshop_score ?? null,
+            totalScore: total,
+            normalizedMark: evaluated.normalizedMark,
+            percentage: evaluated.percentage,
+            gradeLetter: m.manual_grade_override ? m.grade_letter : evaluated.gradeLetter,
+            competencyRemark: m.competency_remark || evaluated.competencyCode,
+            remarks: m.teacher_remarks || (resolvedLang === 'fr' ? evaluated.frRemark : evaluated.enRemark),
+          };
+        });
+      }
       const weightedAverage = totalCoeff > 0 ? Math.round((totalWeighted / totalCoeff) * 100) / 100 : 0;
 
       const attRows = await dbQueryAll<any>(
@@ -1671,8 +1765,20 @@ export function buildReportCardsRouter(): Router {
         id: tpl.id,
         version: tpl.version,
         name: tpl.name,
-        primaryColor: tpl.primary_color,
-        accentColor: tpl.accent_color,
+        designVariant,
+        educationLevelCode,
+        sectionTrack: student.trade_name || student.programme_name || student.academic_section_name || student.section_name || '',
+        primaryColor: designPreset.primaryColor,
+        accentColor: designPreset.accentColor,
+        secondaryAccent: designPreset.secondaryAccent,
+        surfaceBg: designPreset.surfaceBg,
+        panelBg: designPreset.panelBg,
+        borderColor: designPreset.borderColor,
+        badgeEn: designPreset.badgeEn,
+        badgeFr: designPreset.badgeFr,
+        ministryEn: designPreset.ministryEn,
+        ministryFr: designPreset.ministryFr,
+        isGoldenTheme: designPreset.isGoldenTheme,
         headerText: tpl.header_text,
         footerText: tpl.footer_text,
         watermarkText: tpl.watermark_text,
@@ -1681,7 +1787,7 @@ export function buildReportCardsRouter(): Router {
         showPhoto: Boolean(tpl.show_photo),
         showQrCode: Boolean(tpl.show_qr_code),
         showConduct: Boolean(tpl.show_conduct),
-        showClassPosition: Boolean(tpl.show_class_position),
+        showClassPosition: Boolean(tpl.show_class_position) && designVariant !== 'nursery',
         columns: JSON.parse(tpl.columns_json || '[]'),
         signatureSlots: JSON.parse(tpl.signature_slots_json || '[]'),
         coverConfig: JSON.parse(tpl.cover_config_json || '{}'),

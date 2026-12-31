@@ -445,7 +445,7 @@ export function buildDeveloperMarketplaceRouter(): Router {
         return res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
       }
 
-      const targetSchoolId = schoolId ? String(schoolId) : 'sch_oakridge';
+      const targetSchoolId = schoolId ? String(schoolId) : 'platform';
       const userId = `usr_dev_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
       const devId = `dev_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
       const now = new Date().toISOString();
@@ -799,7 +799,7 @@ export function buildDeveloperMarketplaceRouter(): Router {
       if (!autoApprove) {
         await dbExecute(
           `INSERT INTO notifications (id, school_id, target_user_id, target_role, title, message, category, is_read, created_at)
-           VALUES (?, 'sch_oakridge', NULL, 'super_admin', ?, ?, 'api_marketplace', 0, ?)`,
+           VALUES (?, 'platform', NULL, 'super_admin', ?, ?, 'api_marketplace', 0, ?)`,
           [
             `ntf_apilic_${Date.now()}`,
             `New API Plan License Pending: ${app.app_name}`,
@@ -871,7 +871,7 @@ export function buildDeveloperMarketplaceRouter(): Router {
       );
 
       await writeAuditLog({
-        schoolId: app.target_school_id || 'sch_oakridge',
+        schoolId: app.target_school_id || '',
         action: 'API_KEY_CREATED',
         entityType: 'api_key',
         entityId: keyId,
@@ -1036,7 +1036,7 @@ export function buildDeveloperMarketplaceRouter(): Router {
       );
       if (!hook) return res.status(404).json({ error: 'Webhook not found.' });
       const results = await dispatchSignedWebhookEvent({
-        schoolId: hook.target_school_id || 'sch_oakridge',
+        schoolId: hook.target_school_id || '',
         eventType: 'webhook.ping',
         payload: { message: 'KRR Global signed webhook verification ping', developerId: dev.id },
         onlyWebhookId: hook.id,

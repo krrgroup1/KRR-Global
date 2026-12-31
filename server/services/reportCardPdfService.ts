@@ -7,6 +7,7 @@ import {
   safeHexColor,
   type ResolvedRasterAsset,
 } from './reportCardAssetResolver.ts';
+import { getReportCardDesignPreset, resolveReportCardDesignVariant } from './reportCardThemeResolver.ts';
 
 export interface ReportCardPdfPayload {
   reportCard: any;
@@ -137,8 +138,18 @@ export async function generateReportCardPdfBuffer(payload: ReportCardPdfPayload)
     const F_BOLD = hasDejaVu ? 'SansBold' : 'Helvetica-Bold';
     const F_SERIF_B = hasDejaVu ? 'SerifBold' : 'Times-Bold';
 
-    const primary = safeHexColor(payload.templateSnapshot?.primaryColor, '#1e3a8a');
-    const accent = safeHexColor(payload.templateSnapshot?.accentColor, '#0f172a');
+    const resolvedVariant = resolveReportCardDesignVariant({
+      explicitVariant: payload.templateSnapshot?.designVariant,
+      educationLevelCode: payload.templateSnapshot?.educationLevelCode || payload.student?.education_level_code,
+      tradeName: payload.student?.trade_name,
+      programmeName: payload.student?.programme_name,
+      academicSectionName: payload.student?.academic_section_name,
+      sectionName: payload.reportCard?.sectionName,
+      classLevelName: payload.reportCard?.classLevelName,
+    });
+    const preset = getReportCardDesignPreset(resolvedVariant);
+    const primary = safeHexColor(payload.templateSnapshot?.primaryColor || preset.primaryColor, preset.primaryColor);
+    const accent = safeHexColor(payload.templateSnapshot?.accentColor || preset.accentColor, preset.accentColor);
     const lang = payload.language || 'bilingual';
     const lbl = (key: string) => formatBilingualLabel(payload.dict, key, lang);
 
@@ -164,19 +175,27 @@ export async function generateReportCardPdfBuffer(payload: ReportCardPdfPayload)
     const orderedPages = rawOrder.filter((p) => includedPages.includes(p));
 
     const drawPageChrome = (pageTitle: string, isCover = false, coverBorderColor?: string, coverBorderWidth?: number, coverBg?: string) => {
-      if (isCover && coverBg && coverBg.toLowerCase() !== '#ffffff') {
-        doc.rect(0, 0, pageWidth, pageHeight).fill(coverBg);
+      const effectiveBg = isCover ? (coverBg && coverBg.toLowerCase() !== '#ffffff' ? coverBg : preset.surfaceBg) : (preset.isGoldenTheme ? '#fffdf7' : '#ffffff');
+      if (effectiveBg.toLowerCase() !== '#ffffff') {
+        doc.rect(0, 0, pageWidth, pageHeight).fill(effectiveBg);
       }
+      const outerStroke = coverBorderColor || (preset.isGoldenTheme ? '#b45309' : isCover ? primary : preset.borderColor);
       doc.rect(margin - 8, margin - 8, contentW + 16, pageHeight - (margin - 8) * 2)
-        .lineWidth(isCover ? Math.min(6, Math.max(0.8, Number(coverBorderWidth || 1.5))) : 0.8)
-        .strokeColor(coverBorderColor || (isCover ? primary : '#cbd5e1'))
+        .lineWidth(isCover ? Math.min(6, Math.max(1.2, Number(coverBorderWidth || (preset.isGoldenTheme ? 2.5 : 1.5)))) : preset.isGoldenTheme ? 1.5 : 0.8)
+        .strokeColor(outerStroke)
         .stroke();
+      if (preset.isGoldenTheme) {
+        doc.rect(margin - 4, margin - 4, contentW + 8, pageHeight - (margin - 4) * 2)
+          .lineWidth(0.7)
+          .strokeColor('#d97706')
+          .stroke();
+      }
 
       if (!isCover) {
         doc.rect(margin, margin, contentW, 24).fill(primary);
         doc.font(F_BOLD).fontSize(9).fillColor('#ffffff')
-          .text(pageTitle, margin + 8, margin + 7, { width: contentW - 150 });
-        doc.font(F_REG).fontSize(8).fillColor('#e2e8f0')
+          .text(`${pageTitle}  ·  ${preset.badgeEn}`, margin + 8, margin + 7, { width: contentW - 150, ellipsis: true });
+        doc.font(F_REG).fontSize(8).fillColor('#fef3c7')
           .text(`${payload.reportCard.verificationCode}`, margin + contentW - 140, margin + 8, { width: 132, align: 'right' });
       }
     };
@@ -194,7 +213,7 @@ export async function generateReportCardPdfBuffer(payload: ReportCardPdfPayload)
           .text(ml.enRepublic || 'REPUBLIC OF CAMEROON', margin, yStart, { width: colW, align: 'center' });
         doc.font(F_REG).fontSize(6.8).fillColor(theme.mutedText)
           .text(ml.enMotto || 'Peace - Work - Fatherland', margin, yStart + 10, { width: colW, align: 'center' })
-          .text(ml.enMinistry || 'MINISTRY OF SECONDARY EDUCATION', margin, yStart + 20, { width: colW, align: 'center' })
+          .text(preset.ministryEn || ml.enMinistry || 'MINISTRY OF SECONDARY EDUCATION', margin, yStart + 20, { width: colW, align: 'center' })
           .text(ml.enDelegation || 'REGIONAL DELEGATION', margin, yStart + 36, { width: colW, align: 'center' });
 
         const rightX = margin + (colW + 10) * 2;
@@ -202,7 +221,7 @@ export async function generateReportCardPdfBuffer(payload: ReportCardPdfPayload)
           .text(ml.frRepublic || 'RÉPUBLIQUE DU CAMEROUN', rightX, yStart, { width: colW, align: 'center' });
         doc.font(F_REG).fontSize(6.8).fillColor(theme.mutedText)
           .text(ml.frMotto || 'Paix - Travail - Patrie', rightX, yStart + 10, { width: colW, align: 'center' })
-          .text(ml.frMinistry || 'MINISTÈRE DES ENSEIGNEMENTS SECONDAIRES', rightX, yStart + 20, { width: colW, align: 'center' })
+          .text(preset.ministryFr || ml.frMinistry || 'MINISTÈRE DES ENSEIGNEMENTS SECONDAIRES', rightX, yStart + 20, { width: colW, align: 'center' })
           .text(ml.frDelegation || 'DÉLÉGATION RÉGIONALE', rightX, yStart + 36, { width: colW, align: 'center' });
       }
 
@@ -341,21 +360,30 @@ export async function generateReportCardPdfBuffer(payload: ReportCardPdfPayload)
         .text(`${payload.reportCard.studentName} (${payload.reportCard.admissionNumber})  |  ${payload.reportCard.classLevelName} - ${payload.reportCard.sectionName}`, margin + 8, y + 7, { width: contentW - 16, ellipsis: true });
       y += 32;
 
+      const isNurseryQualitative = resolvedVariant === 'nursery' || (payload.resultsSnapshot || []).some((r: any) => Boolean(r.isQualitative));
       const scaleMax = Number(payload.gradingScaleSnapshot?.maxMark || 20);
-      const cols = [
-        { label: lbl('rc.col_code'), w: 42, align: 'left' as const },
-        { label: lbl('rc.col_subject'), w: 140, align: 'left' as const },
-        { label: lbl('rc.col_coeff'), w: 28, align: 'center' as const },
-        { label: lbl('rc.col_ca'), w: 34, align: 'right' as const },
-        { label: lbl('rc.col_exam'), w: 34, align: 'right' as const },
-        { label: `${lbl('rc.col_mark')}/${scaleMax}`, w: 42, align: 'right' as const },
-        { label: '%', w: 32, align: 'right' as const },
-        { label: lbl('rc.col_grade'), w: 32, align: 'center' as const },
-        { label: lbl('rc.col_competency'), w: 50, align: 'center' as const },
-        { label: lbl('rc.col_remarks'), w: contentW - 434, align: 'left' as const },
-      ];
+      const cols = isNurseryQualitative
+        ? [
+            { label: lbl('rc.col_code'), w: 48, align: 'left' as const },
+            { label: lang === 'fr' ? "Domaine d'apprentissage" : 'Learning Area', w: 195, align: 'left' as const },
+            { label: lang === 'fr' ? 'Code' : 'Code', w: 48, align: 'center' as const },
+            { label: lang === 'fr' ? 'Niveau de maîtrise' : 'Developmental Level', w: 105, align: 'center' as const },
+            { label: lbl('rc.col_remarks'), w: contentW - 396, align: 'left' as const },
+          ]
+        : [
+            { label: lbl('rc.col_code'), w: 42, align: 'left' as const },
+            { label: lbl('rc.col_subject'), w: 140, align: 'left' as const },
+            { label: lbl('rc.col_coeff'), w: 28, align: 'center' as const },
+            { label: lbl('rc.col_ca'), w: 34, align: 'right' as const },
+            { label: lbl('rc.col_exam'), w: 34, align: 'right' as const },
+            { label: `${lbl('rc.col_mark')}/${scaleMax}`, w: 42, align: 'right' as const },
+            { label: '%', w: 32, align: 'right' as const },
+            { label: lbl('rc.col_grade'), w: 32, align: 'center' as const },
+            { label: lbl('rc.col_competency'), w: 50, align: 'center' as const },
+            { label: lbl('rc.col_remarks'), w: contentW - 434, align: 'left' as const },
+          ];
 
-      doc.rect(margin, y, contentW, 22).fill('#0f172a');
+      doc.rect(margin, y, contentW, 22).fill(preset.tableHeaderBg);
       let cx = margin;
       for (const c of cols) {
         doc.font(F_BOLD).fontSize(6.6).fillColor('#ffffff')
@@ -371,7 +399,7 @@ export async function generateReportCardPdfBuffer(payload: ReportCardPdfPayload)
       if (rows.length === 0) {
         doc.rect(margin, y, contentW, 30).stroke('#cbd5e1');
         doc.font(F_REG).fontSize(8.5).fillColor('#64748b')
-          .text('No subject marks recorded for this academic period.', margin + 10, y + 10);
+          .text(isNurseryQualitative ? 'No developmental observations recorded for this period.' : 'No subject marks recorded for this academic period.', margin + 10, y + 10);
         y += 30;
       } else {
         rows.forEach((r: any, idx: number) => {
@@ -380,33 +408,43 @@ export async function generateReportCardPdfBuffer(payload: ReportCardPdfPayload)
             drawPageChrome(`${lbl('rc.academic_eval_title').toUpperCase()} (Cont.)`);
             y = margin + 36;
           }
-          const coeff = Number(r.coefficient || 1);
-          const rawMax = Number(r.maxScore || 100);
-          const totalScore = Number(r.totalScore || 0);
-          const normMark = scaleMax > 0 && rawMax > 0 ? Math.round(((totalScore / rawMax) * scaleMax) * 100) / 100 : totalScore;
-          const pct = rawMax > 0 ? Math.round(((totalScore / rawMax) * 100) * 10) / 10 : totalScore;
-          totalCoeff += coeff;
-          totalWeighted += normMark * coeff;
-
           const rowH = 22;
-          doc.rect(margin, y, contentW, rowH).fillAndStroke(idx % 2 === 0 ? '#ffffff' : '#f8fafc', '#e2e8f0');
+          doc.rect(margin, y, contentW, rowH).fillAndStroke(idx % 2 === 0 ? '#ffffff' : preset.tableStripeBg, '#e2e8f0');
 
-          const vals = [
-            r.subjectCode || '-',
-            r.subjectName || '-',
-            String(coeff),
-            r.caScore != null ? String(r.caScore) : '-',
-            r.examScore != null ? String(r.examScore) : '-',
-            normMark.toFixed(2),
-            `${pct.toFixed(0)}%`,
-            r.gradeLetter || '-',
-            r.competencyRemark || '-',
-            r.remarks || '-',
-          ];
+          let vals: string[];
+          if (isNurseryQualitative) {
+            vals = [
+              r.subjectCode || 'DEV',
+              r.subjectName || '-',
+              r.scaleCode || r.gradeLetter || '-',
+              r.scaleLabel || r.competencyRemark || '-',
+              r.remarks || '-',
+            ];
+          } else {
+            const coeff = Number(r.coefficient || 1);
+            const rawMax = Number(r.maxScore || 100);
+            const totalScore = Number(r.totalScore || 0);
+            const normMark = scaleMax > 0 && rawMax > 0 ? Math.round(((totalScore / rawMax) * scaleMax) * 100) / 100 : totalScore;
+            const pct = rawMax > 0 ? Math.round(((totalScore / rawMax) * 100) * 10) / 10 : totalScore;
+            totalCoeff += coeff;
+            totalWeighted += normMark * coeff;
+            vals = [
+              r.subjectCode || '-',
+              r.subjectName || '-',
+              String(coeff),
+              r.caScore != null ? String(r.caScore) : '-',
+              r.examScore != null ? String(r.examScore) : '-',
+              normMark.toFixed(2),
+              `${pct.toFixed(0)}%`,
+              r.gradeLetter || '-',
+              r.competencyRemark || '-',
+              r.remarks || '-',
+            ];
+          }
 
           let vx = margin;
           cols.forEach((c, cIdx) => {
-            doc.font(cIdx === 1 || cIdx === 7 ? F_BOLD : F_REG).fontSize(7.1).fillColor(accent)
+            doc.font(cIdx === 1 || (!isNurseryQualitative && cIdx === 7) || (isNurseryQualitative && cIdx === 2) ? F_BOLD : F_REG).fontSize(7.1).fillColor(accent)
               .text(vals[cIdx], vx + 3, y + 6, { width: c.w - 6, align: c.align, ellipsis: true });
             vx += c.w;
           });
@@ -415,13 +453,18 @@ export async function generateReportCardPdfBuffer(payload: ReportCardPdfPayload)
       }
 
       y += 16;
-      doc.rect(margin, y, contentW, 56).fillAndStroke('#f1f5f9', primary);
-      const calcAvg = totalCoeff > 0 ? totalWeighted / totalCoeff : Number(payload.reportCard.weightedAverage || 0);
+      doc.rect(margin, y, contentW, 56).fillAndStroke(preset.panelBg, primary);
       doc.font(F_BOLD).fontSize(9.5).fillColor(primary)
         .text(lbl('rc.summary_totals').toUpperCase(), margin + 10, y + 8);
-      doc.font(F_REG).fontSize(8.5).fillColor(accent)
-        .text(`${lbl('rc.total_coeff')}: ${totalCoeff}    |    ${lbl('rc.weighted_average')}: ${calcAvg.toFixed(2)} / ${scaleMax}    |    ${lbl('rc.class_position')}: ${payload.reportCard.classPositionLabel || 'N/A'}`, margin + 10, y + 24);
-      doc.font(F_BOLD).fontSize(9).fillColor('#047857')
+      if (isNurseryQualitative) {
+        doc.font(F_REG).fontSize(8.5).fillColor(accent)
+          .text(`${lang === 'fr' ? "Domaines évalués" : 'Learning Areas Assessed'}: ${rows.length}    |    ${lang === 'fr' ? 'Évaluation qualitative' : 'Qualitative Developmental Progress'}`, margin + 10, y + 24);
+      } else {
+        const calcAvg = totalCoeff > 0 ? totalWeighted / totalCoeff : Number(payload.reportCard.weightedAverage || 0);
+        doc.font(F_REG).fontSize(8.5).fillColor(accent)
+          .text(`${lbl('rc.total_coeff')}: ${totalCoeff}    |    ${lbl('rc.weighted_average')}: ${calcAvg.toFixed(2)} / ${scaleMax}    |    ${lbl('rc.class_position')}: ${payload.reportCard.classPositionLabel || 'N/A'}`, margin + 10, y + 24);
+      }
+      doc.font(F_BOLD).fontSize(9).fillColor(preset.isGoldenTheme ? '#92400e' : '#047857')
         .text(`${lbl('rc.promotion_decision')}: ${payload.reportCard.promotionDecision || 'Pending'}${payload.reportCard.nextClassName ? ` -> ${payload.reportCard.nextClassName}` : ''}`, margin + 10, y + 39);
     };
 

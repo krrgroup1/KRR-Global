@@ -173,7 +173,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
 
   const [session, setSession] = useState<VcSession | null>(null);
   const [myRole, setMyRole] = useState<'host' | 'co_teacher' | 'student' | 'observer'>('student');
-  const [admissionStatus, setAdmissionStatus] = useState<'waiting' | 'admitted' | 'removed' | 'banned'>('waiting');
+  const [admissionStatus, setAdmissionStatus] = useState<'waiting' | 'admitted' | 'removed' | 'banned' | 'ended'>('waiting');
   const [participants, setParticipants] = useState<VcParticipant[]>([]);
   const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(new Set());
   const [pages, setPages] = useState<VcWhiteboardPage[]>([]);
@@ -516,6 +516,14 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
         }
       } else if (evtType === 'control:updated' && payload?.session) {
         setSession(payload.session);
+        if (payload.session.status === 'ended' || payload.session.status === 'canceled') {
+          if (lkRoomRef.current) lkRoomRef.current.disconnect().catch(() => {});
+          closeAllPeers();
+          localStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+          localScreenRef.current?.getTracks().forEach((tr) => tr.stop());
+          setAdmissionStatus('ended');
+          return;
+        }
         if (payload.session.activeStage) setActiveStage(payload.session.activeStage);
         if (payload.session.activeBoardPageId) setActivePageId(payload.session.activeBoardPageId);
       } else if (evtType === 'control:request_unmute') {
@@ -949,6 +957,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
       setActiveStage('screen');
     } else if (next === 'grid' || next === 'speaker') {
       setActiveStage('video');
+      setSideOpen(true);
     }
   };
 
@@ -1130,7 +1139,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
       lkRoomRef.current?.localParticipant.setCameraEnabled(false).catch(() => {});
       localStreamRef.current?.getVideoTracks().forEach((tr) => (tr.enabled = false));
     }
-    sendWs({ type: 'quality:update', quality: mode });
+    sendWs({ event: 'quality:update', payload: { quality: mode } });
   };
 
   const handleLeave = async () => {
@@ -1257,8 +1266,8 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
     try {
       const tok = await apiClient.post(`/vc/sessions/${sessionId}/token`, { breakoutId: breakoutId || undefined });
       setActiveBreakoutId(breakoutId);
-      setMediaBundle(tok);
-      sendWs({ type: 'breakout:join', breakoutId });
+      setMediaBundle((prev: any) => ({ ...(prev || {}), ...tok, livekitConfigured: tok?.livekitConfigured ?? prev?.livekitConfigured }));
+      sendWs({ event: 'breakout:join', payload: { breakoutId } });
       showToast(breakoutId ? 'Entered breakout group.' : 'Returned to main room.');
     } catch (err: any) {
       showToast(err?.message || 'Could not switch room.');
@@ -1301,6 +1310,25 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
       setMatFile({ name: f.name, type: f.type || 'application/octet-stream', base64 });
     };
     reader.readAsDataURL(f);
+  };
+
+  const isSafeHttpUrl = (raw: string): boolean => /^https?:\/\//i.test(String(raw || '').trim());
+
+  const handleOpenMaterialFile = async (mat: any) => {
+    try {
+      const res = await apiClient.get(`/vc/sessions/${sessionId}/materials/${mat.id}/access`);
+      if (res?.url && isSafeHttpUrl(res.url)) {
+        const a = document.createElement('a');
+        a.href = res.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.click();
+      } else {
+        showToast('Download link is unavailable.');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to open attached file.');
+    }
   };
 
   const handleSubmitAssignment = async (matId: string) => {
@@ -1435,6 +1463,23 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
             className="min-h-[42px] px-5 rounded-xl bg-slate-800 border border-slate-600 text-sm font-semibold cursor-pointer hover:bg-slate-700"
           >
             {t.leaveClass}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (admissionStatus === 'ended') {
+    return (
+      <div className="fixed inset-0 z-50 bg-slate-950 text-white flex items-center justify-center p-4">
+        <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 text-center space-y-4">
+          <Check className="w-10 h-10 text-emerald-400 mx-auto" />
+          <h2 className="text-xl font-bold">This Class Has Ended</h2>
+          <p className="text-sm text-slate-300">
+            The teacher has ended this virtual lesson. Attendance has been recorded and you can return to your portal.
+          </p>
+          <button type="button" onClick={onExit} className="min-h-[42px] px-6 rounded-xl bg-white text-slate-900 font-bold cursor-pointer">
+            Back to Portal
           </button>
         </div>
       </div>
@@ -1767,8 +1812,9 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setShowMatForm((v) => !v);
+                      setShowMatForm(true);
                       setSideTab('materials');
+                      setSideOpen(true);
                     }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 text-white text-xs font-bold cursor-pointer"
                   >
@@ -1788,10 +1834,19 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                       </div>
                       <h4 className="font-bold text-sm text-slate-900">{m.title}</h4>
                       {m.description && <p className="text-xs text-slate-600">{m.description}</p>}
-                      {m.external_url && (
+                      {m.external_url && isSafeHttpUrl(m.external_url) && (
                         <a href={m.external_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline">
                           <ExternalLink className="w-3.5 h-3.5" /> Open Link
                         </a>
+                      )}
+                      {m.file_id && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenMaterialFile(m)}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" /> Download {m.file_name || 'File'}
+                        </button>
                       )}
                     </div>
                   ))}
@@ -2452,15 +2507,19 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                       </div>
                       <div className="font-bold text-slate-100">{m.title}</div>
                       {m.description && <p className="text-[11px] text-slate-300">{m.description}</p>}
-                      {m.external_url && (
+                      {m.external_url && isSafeHttpUrl(m.external_url) && (
                         <a href={m.external_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-blue-400 hover:underline">
                           <ExternalLink className="w-3 h-3" /> Open Resource
                         </a>
                       )}
                       {m.file_id && (
-                        <div className="text-[10px] text-emerald-300 flex items-center gap-1">
-                          <Download className="w-3 h-3" /> Attached: {m.file_name}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenMaterialFile(m)}
+                          className="text-[10px] text-emerald-300 hover:underline flex items-center gap-1 cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" /> Download: {m.file_name || 'File'}
+                        </button>
                       )}
                       {m.material_type === 'assignment' && !isHost && (
                         <div className="pt-1 space-y-1">
@@ -2720,8 +2779,16 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                 type="button"
                 onClick={async () => {
                   setConfirmEndOpen(false);
-                  await handleHostAction('end');
-                  handleLeave();
+                  try {
+                    await apiClient.post(`/vc/sessions/${sessionId}/end`, {});
+                  } catch (err: any) {
+                    showToast(err?.message || 'Could not end lesson cleanly.');
+                  }
+                  if (lkRoomRef.current) await lkRoomRef.current.disconnect().catch(() => {});
+                  closeAllPeers();
+                  localStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+                  localScreenRef.current?.getTracks().forEach((tr) => tr.stop());
+                  onExit();
                 }}
                 className="px-4 py-2 rounded-lg bg-rose-700 text-white text-xs font-bold cursor-pointer"
               >

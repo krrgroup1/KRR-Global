@@ -32,6 +32,22 @@ import { PWAInstallButton } from '../common/PWAInstallButton.tsx';
 import { ReportCardQrScanner } from '../common/ReportCardQrScanner.tsx';
 import { QrCodeSvg } from '../common/QrCodeSvg.tsx';
 import { TextSizeControl } from '../common/TextSizeControl.tsx';
+import {
+  BUILT_IN_GUIDES,
+  FEATURES_SEO_SECTIONS,
+  FEATURES_FAQS,
+  PRICING_SEO_STEPS,
+  PRICING_INCLUDED,
+  PRICING_FAQS,
+  VERIFY_STEPS,
+  VERIFY_CONFIRMS,
+  VERIFY_TROUBLESHOOTING,
+  VERIFY_FAQS,
+  ABOUT_SECTIONS,
+  ABOUT_VALUES,
+  CONTACT_RESPONSE_TIPS,
+  CONTACT_HELP_TOPICS,
+} from './publicSeoContent.ts';
 
 const PUBLIC_FAQS: Array<{ q: string; a: string }> = [
   {
@@ -47,8 +63,8 @@ const PUBLIC_FAQS: Array<{ q: string; a: string }> = [
     a: 'Every institutional role—including Principal, Vice Principal, Bursar, Secretary, HOD, Exam Officer, Academic Coordinator, Discipline Master, Security Supervisor, Welfare Officer, Librarian, School Nurse, Guidance Counselor, Storekeeper, Lab Technician, Boarding Master, Sports Coordinator, Transport Officer, Cafeteria Manager, ICT Officer, Teacher, Student, and Parent—is routed automatically to its dedicated portal. Any additional custom role created by the Super Admin automatically opens a dynamic workspace tailored to its assigned permissions.',
   },
   {
-    q: 'Are advertisements shown inside student, parent, or staff dashboards?',
-    a: 'Never. Third-party advertising scripts are strictly excluded from login screens, password-reset screens, account activation pages, error screens, and every authenticated school workspace.',
+    q: 'Are student, parent, or staff dashboards completely free of advertisements?',
+    a: 'Yes. Login screens, password-reset screens, account activation pages, error screens, and every logged-in school workspace remain completely free of advertising so staff, students, and families can focus on school work without distractions.',
   },
   {
     q: 'How do schools pay for KRR Global subscriptions?',
@@ -159,41 +175,6 @@ type PublicView =
   | 'about'
   | 'contact'
   | 'legal';
-
-const AdSenseUnit: React.FC<{ client: string; slotName: string; routeKey: string }> = ({
-  client,
-  slotName,
-  routeKey,
-}) => {
-  const insRef = React.useRef<HTMLModElement | null>(null);
-  useEffect(() => {
-    if (!client || !insRef.current) return;
-    try {
-      const w = window as any;
-      w.adsbygoogle = w.adsbygoogle || [];
-      w.adsbygoogle.push({});
-    } catch {
-      // Ignore duplicate push or ad-blocker errors safely
-    }
-  }, [client, slotName, routeKey]);
-
-  return (
-    <aside aria-label="Advertisement" className="my-8 text-center">
-      <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-1.5">
-        Advertisement
-      </p>
-      <ins
-        ref={insRef}
-        className="adsbygoogle"
-        style={{ display: 'block' }}
-        data-ad-client={client}
-        data-ad-format="auto"
-        data-full-width-responsive="true"
-        data-ad-slot-label={slotName}
-      />
-    </aside>
-  );
-};
 
 export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpenMarketplace }) => {
   const [siteConfig, setSiteConfig] = useState<SiteConfig>({
@@ -494,6 +475,21 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
     }
   };
 
+  // Combine live database articles with original built-in practical guides so
+  // visitors and reviewers always have complete, readable guides (DB wins on slug match).
+  const availableArticles = useMemo<PublicArticle[]>(() => {
+    const bySlug = new Map<string, PublicArticle>();
+    for (const art of articles) {
+      if (art?.slug) bySlug.set(art.slug, art);
+    }
+    for (const guide of BUILT_IN_GUIDES) {
+      if (!bySlug.has(guide.slug)) bySlug.set(guide.slug, guide);
+    }
+    return Array.from(bySlug.values()).sort(
+      (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
+    );
+  }, [articles]);
+
   // Dynamic SEO document title, meta description, canonical, OG/Twitter & JSON-LD per public view
   useEffect(() => {
     const baseDomain = (siteConfig.domain || 'https://krrglobal.online').replace(/\/$/, '');
@@ -504,9 +500,17 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
 
     let ogImageUrl = `${baseDomain}/assets/images/krr_hero_campus_1797348959985.jpg`;
 
+    const buildBreadcrumbs = (label: string, path: string) => ({
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseDomain}/` },
+        { '@type': 'ListItem', position: 2, name: label, item: `${baseDomain}${path}` },
+      ],
+    });
+
     if (activeView === 'article' && selectedArticleSlug) {
       canonicalPath = `/resources/${selectedArticleSlug}`;
-      const art = articles.find((a) => a.slug === selectedArticleSlug);
+      const art = availableArticles.find((a) => a.slug === selectedArticleSlug);
       if (art) {
         title = `${art.title} | ${siteConfig.brandName}`;
         desc = art.summary;
@@ -538,7 +542,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
               '@type': 'BreadcrumbList',
               itemListElement: [
                 { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseDomain}/` },
-                { '@type': 'ListItem', position: 2, name: 'Resources', item: `${baseDomain}/resources` },
+                { '@type': 'ListItem', position: 2, name: 'Guides & Articles', item: `${baseDomain}/resources` },
                 { '@type': 'ListItem', position: 3, name: art.title, item: `${baseDomain}${canonicalPath}` },
               ],
             },
@@ -562,27 +566,142 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
           acceptedAnswer: { '@type': 'Answer', text: f.a },
         })),
       };
-    } else {
-      canonicalPath = `/${activeView}`;
-      const slugMap: Record<string, string> = {
-        features: 'features',
-        about: 'about',
-        contact: 'contact',
+    } else if (activeView === 'features') {
+      canonicalPath = '/features';
+      const pg = pages.find((p) => p.slug === 'features');
+      title = pg?.title
+        ? `${pg.title} | ${siteConfig.brandName}`
+        : `School Features for Nursery, Primary & Secondary | ${siteConfig.brandName}`;
+      desc =
+        pg?.metaDescription ||
+        'Explore plain-language features for Nursery, Primary, and Secondary schools: attendance, marks, report cards, fees, and live online classrooms.';
+      dynamicSchema = {
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'WebPage',
+            name: title,
+            description: desc,
+            url: `${baseDomain}${canonicalPath}`,
+          },
+          {
+            '@type': 'FAQPage',
+            mainEntity: FEATURES_FAQS.map((f) => ({
+              '@type': 'Question',
+              name: f.q,
+              acceptedAnswer: { '@type': 'Answer', text: f.a },
+            })),
+          },
+          buildBreadcrumbs('Features', canonicalPath),
+        ],
       };
-      const pg = pages.find((p) => p.slug === slugMap[activeView]);
-      if (pg) {
-        title = `${pg.title} | ${siteConfig.brandName}`;
-        desc = pg.metaDescription;
-      } else if (activeView === 'pricing') {
-        title = `SaaS School Pricing (MoMo & OM) | ${siteConfig.brandName}`;
-        desc = 'Transparent monthly and annual school management plans payable via MTN Mobile Money and Orange Money.';
-      } else if (activeView === 'resources') {
-        title = `School Governance Resources & Guides | ${siteConfig.brandName}`;
-        desc = 'Practical guides for principals, vice principals, bursars, secretaries, and teachers on report cards, mobile money reconciliation, and school governance.';
-      } else if (activeView === 'verify') {
-        title = `Verify Report Card & Receipt QR Code | ${siteConfig.brandName}`;
-        desc = 'Scan a live QR code, upload a photo/screenshot, or enter a verification code to confirm official school report cards and tuition receipts.';
-      }
+    } else if (activeView === 'pricing') {
+      canonicalPath = '/pricing';
+      title = `Simple School Pricing (MoMo & Orange Money) | ${siteConfig.brandName}`;
+      desc =
+        'Clear monthly and annual school plans payable with MTN Mobile Money or Orange Money. No hidden per-parent or report-card export charges.';
+      dynamicSchema = {
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'WebPage',
+            name: title,
+            description: desc,
+            url: `${baseDomain}${canonicalPath}`,
+          },
+          {
+            '@type': 'FAQPage',
+            mainEntity: PRICING_FAQS.map((f) => ({
+              '@type': 'Question',
+              name: f.q,
+              acceptedAnswer: { '@type': 'Answer', text: f.a },
+            })),
+          },
+          buildBreadcrumbs('Pricing', canonicalPath),
+        ],
+      };
+    } else if (activeView === 'resources') {
+      canonicalPath = '/resources';
+      title = `Guides & Articles for Schools | ${siteConfig.brandName}`;
+      desc =
+        'Plain-language guides for principals, bursars, and teachers on report cards, mobile money fees, online classes, and keeping student records safe.';
+      dynamicSchema = {
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'CollectionPage',
+            name: title,
+            description: desc,
+            url: `${baseDomain}${canonicalPath}`,
+          },
+          buildBreadcrumbs('Guides & Articles', canonicalPath),
+        ],
+      };
+    } else if (activeView === 'verify') {
+      canonicalPath = '/verify';
+      title = `Verify a Report Card or Fee Receipt | ${siteConfig.brandName}`;
+      desc =
+        'Check whether a printed or digital school report card or fee receipt is genuine by scanning its QR code, uploading a photo, or typing the code.';
+      dynamicSchema = {
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'WebPage',
+            name: title,
+            description: desc,
+            url: `${baseDomain}${canonicalPath}`,
+          },
+          {
+            '@type': 'FAQPage',
+            mainEntity: VERIFY_FAQS.map((f) => ({
+              '@type': 'Question',
+              name: f.q,
+              acceptedAnswer: { '@type': 'Answer', text: f.a },
+            })),
+          },
+          buildBreadcrumbs('Verify Report', canonicalPath),
+        ],
+      };
+    } else if (activeView === 'about') {
+      canonicalPath = '/about';
+      const pg = pages.find((p) => p.slug === 'about');
+      title = pg?.title ? `${pg.title} | ${siteConfig.brandName}` : `About Us | ${siteConfig.brandName}`;
+      desc =
+        pg?.metaDescription ||
+        'Learn why we built KRR Global to give Nursery, Primary, Secondary, and bilingual schools calm, honest, easy-to-use digital records.';
+      dynamicSchema = {
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'AboutPage',
+            name: title,
+            description: desc,
+            url: `${baseDomain}${canonicalPath}`,
+          },
+          buildBreadcrumbs('About Us', canonicalPath),
+        ],
+      };
+    } else if (activeView === 'contact') {
+      canonicalPath = '/contact';
+      const pg = pages.find((p) => p.slug === 'contact');
+      title = pg?.title
+        ? `${pg.title} | ${siteConfig.brandName}`
+        : `Contact & Help for Schools | ${siteConfig.brandName}`;
+      desc =
+        pg?.metaDescription ||
+        'Get friendly help with school onboarding, login questions, report card exports, payment activation, and live classroom camera or audio setup.';
+      dynamicSchema = {
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'ContactPage',
+            name: title,
+            description: desc,
+            url: `${baseDomain}${canonicalPath}`,
+          },
+          buildBreadcrumbs('Contact & Help', canonicalPath),
+        ],
+      };
     }
 
     const canonicalUrl = `${baseDomain}${canonicalPath}`;
@@ -626,7 +745,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
       const existing = document.getElementById(ldId);
       if (existing && activeView === 'article') existing.remove();
     };
-  }, [activeView, legalSlug, selectedArticleSlug, siteConfig, pages, articles]);
+  }, [activeView, legalSlug, selectedArticleSlug, siteConfig, pages, availableArticles, normalizedCaPubId]);
 
   const handleOpenSubscribe = (plan: SaasPlan) => {
     setCheckoutPlan(plan);
@@ -685,17 +804,17 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
   };
 
   const selectedMethod = paymentMethods.find((m) => m.code === subForm.paymentMethodCode) || paymentMethods[0];
-  const currentArticle = articles.find((a) => a.slug === selectedArticleSlug);
+  const currentArticle = availableArticles.find((a) => a.slug === selectedArticleSlug);
   const getPageBySlug = (slug: string) => pages.find((p) => p.slug === slug);
 
   const resourceCategories = useMemo(() => {
-    const cats = Array.from(new Set(articles.map((a) => a.category).filter(Boolean)));
+    const cats = Array.from(new Set(availableArticles.map((a) => a.category).filter(Boolean)));
     return ['All', ...cats];
-  }, [articles]);
+  }, [availableArticles]);
 
   const filteredArticles = useMemo(() => {
     const q = resourceSearch.trim().toLowerCase();
-    return articles.filter((art) => {
+    return availableArticles.filter((art) => {
       const matchCat = resourceCategory === 'All' || art.category === resourceCategory;
       const matchQuery =
         !q ||
@@ -704,7 +823,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
         art.category.toLowerCase().includes(q);
       return matchCat && matchQuery;
     });
-  }, [articles, resourceCategory, resourceSearch]);
+  }, [availableArticles, resourceCategory, resourceSearch]);
 
   const renderInlineStrong = (line: string) => {
     const parts = line.split(/(\*\*[^*]+\*\*)/g);
@@ -759,17 +878,6 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
       })}
     </div>
   );
-
-  const AdSenseNoticeSlot = ({ slotName }: { slotName: string }) => {
-    if (!siteConfig.adsenseEnabled || !normalizedCaPubId) return null;
-    return (
-      <AdSenseUnit
-        client={normalizedCaPubId}
-        slotName={slotName}
-        routeKey={`${activeView}:${selectedArticleSlug || legalSlug}`}
-      />
-    );
-  };
 
   return (
     <div className="min-h-screen bg-white text-slate-900 flex flex-col font-sans antialiased">
@@ -1014,123 +1122,91 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                 <div className="absolute inset-0 bg-gradient-to-r from-slate-950 via-slate-950/90 to-slate-950/60" />
               </div>
 
-              <div className="relative max-w-7xl mx-auto px-4 sm:px-6 py-20 lg:py-28 grid lg:grid-cols-12 gap-12 items-center">
-                <div className="lg:col-span-7 space-y-6">
-                  <p className="text-xs font-semibold uppercase tracking-widest text-amber-400">
-                    {siteConfig.tagline}
-                  </p>
-                  <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-[1.12] text-white">
-                    {siteConfig.heroTitle}
-                  </h1>
-                  <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-2xl">
-                    {siteConfig.heroSubtitle}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-4 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => navigatePublic('pricing')}
-                      className="inline-flex items-center gap-2 px-6 py-3.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition-colors cursor-pointer"
-                    >
-                      {siteConfig.heroCtaLabel}
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onOpenLogin}
-                      className="inline-flex items-center gap-2 px-6 py-3.5 rounded-lg bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-sm transition-colors cursor-pointer"
-                    >
-                      Access School Portal
-                    </button>
-                  </div>
-                </div>
-
-                <div className="lg:col-span-5">
-                  <div className="bg-slate-900/90 backdrop-blur-md border border-white/15 rounded-2xl p-6 space-y-5 shadow-2xl">
-                    <div className="flex items-center justify-between border-b border-white/10 pb-4">
-                      <div>
-                        <p className="text-xs uppercase tracking-wider text-slate-400 font-semibold">
-                          Production Cloud Architecture
-                        </p>
-                        <p className="text-lg font-bold text-white mt-0.5">KRR Global SMIS v2.0</p>
-                      </div>
-                      <ShieldCheck className="w-8 h-8 text-emerald-400 shrink-0" />
-                    </div>
-                    <div className="grid grid-cols-2 gap-4 text-sm tabular-nums">
-                      <div className="p-3.5 rounded-xl bg-white/5 border border-white/10">
-                        <p className="text-xs text-slate-400">Primary Database</p>
-                        <p className="font-bold text-white mt-1">Neon PostgreSQL</p>
-                      </div>
-                      <div className="p-3.5 rounded-xl bg-white/5 border border-white/10">
-                        <p className="text-xs text-slate-400">Object & Media Cloud</p>
-                        <p className="font-bold text-white mt-1">Supabase & Cloudinary</p>
-                      </div>
-                      <div className="p-3.5 rounded-xl bg-white/5 border border-white/10">
-                        <p className="text-xs text-slate-400">Mobile Payments</p>
-                        <p className="font-bold text-amber-300 mt-1">MTN MoMo & OM</p>
-                      </div>
-                      <div className="p-3.5 rounded-xl bg-white/5 border border-white/10">
-                        <p className="text-xs text-slate-400">Duty Portals</p>
-                        <p className="font-bold text-white mt-1">Role-Based Access</p>
-                      </div>
-                    </div>
-                  </div>
+              <div className="relative max-w-4xl mx-auto px-4 sm:px-6 py-20 lg:py-28 text-center space-y-6">
+                <p className="text-sm font-semibold uppercase tracking-widest text-amber-400">
+                  {siteConfig.tagline}
+                </p>
+                <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-[1.15] text-white">
+                  {siteConfig.heroTitle}
+                </h1>
+                <p className="text-base sm:text-xl text-slate-200 leading-relaxed max-w-2xl mx-auto">
+                  {siteConfig.heroSubtitle}
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-4">
+                  <button
+                    type="button"
+                    onClick={() => navigatePublic('pricing')}
+                    className="min-h-[50px] inline-flex items-center gap-2 px-7 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-base transition-colors cursor-pointer"
+                  >
+                    {siteConfig.heroCtaLabel}
+                    <ArrowRight className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenLogin}
+                    className="min-h-[50px] inline-flex items-center gap-2 px-7 py-3 rounded-xl bg-white hover:bg-slate-100 text-slate-950 font-bold text-base transition-colors cursor-pointer"
+                  >
+                    Sign In to Portal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigatePublic('verify')}
+                    className="min-h-[50px] inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/30 font-semibold text-base transition-colors cursor-pointer"
+                  >
+                    <QrCode className="w-5 h-5" />
+                    Verify Report
+                  </button>
                 </div>
               </div>
             </section>
 
-            {/* Core Modules Grid */}
-            <section className="max-w-7xl mx-auto px-4 sm:px-6 py-20">
-              <div className="max-w-2xl mb-12">
-                <p className="text-xs font-semibold uppercase tracking-widest text-blue-700 mb-2">
-                  Institutional Architecture
-                </p>
+            {/* Simple 3-Card Overview */}
+            <section className="max-w-6xl mx-auto px-4 sm:px-6 py-16">
+              <div className="text-center max-w-2xl mx-auto mb-10">
                 <h2 className="text-2xl sm:text-3xl font-bold text-slate-950 tracking-tight">
-                  Built for Complete School Governance & White-Label Flexibility
+                  Everything Your School Needs in One Simple Place
                 </h2>
+                <p className="text-base text-slate-600 mt-2">
+                  Designed so principals, teachers, bursars, parents, and students can find what they need quickly without confusing menus.
+                </p>
               </div>
 
-              <div className="grid md:grid-cols-3 gap-8">
+              <div className="grid md:grid-cols-3 gap-6">
                 {[
                   {
                     icon: Building2,
-                    title: 'Dedicated Campus Duty Portals',
-                    desc: 'Tailored workspaces for Super Admin, Principal, Vice Principal, Bursar, Secretary, HOD, Exam Officer, Academic Coordinator, Discipline Master, Security, Welfare, Librarian, Nurse, Counselor, Storekeeper, Teachers, Staff, Students, and Parents.',
-                  },
-                  {
-                    icon: Layers,
-                    title: 'Configurable Academic Engine',
-                    desc: 'Define Primary, Secondary Forms, Sixth Form, or international divisions alongside Semesters, Trimesters, Terms, and custom subject coefficients.',
+                    title: 'Nursery, Primary & Secondary',
+                    desc: 'All three school levels are linked together. Manage classes, daily attendance, student marks, promotions, and report cards from one screen.',
                   },
                   {
                     icon: CreditCard,
-                    title: 'Auditable Bursary & MoMo/OM Billing',
-                    desc: 'Accept MTN Mobile Money (MoMo) and Orange Money (OM) payments with USSD instructions, receipt tracking, and immutable reversal entries.',
-                  },
-                  {
-                    icon: ShieldCheck,
-                    title: 'Granular RBAC & Safeguarding',
-                    desc: 'Protect confidential medical alerts, staff payroll salaries, and disciplinary investigations through strict server-enforced permission matrices.',
-                  },
-                  {
-                    icon: FileText,
-                    title: 'Cloud Document & Certificate Vault',
-                    desc: 'Store transcripts, staff contracts, and student records in organized private Supabase buckets with time-limited signed access.',
+                    title: 'Fees & Mobile Money Receipts',
+                    desc: 'Record cash, bank, MTN Mobile Money, and Orange Money payments clearly and print numbered receipts that parents can verify anytime.',
                   },
                   {
                     icon: Globe,
-                    title: 'White-Label School Identity',
-                    desc: 'Each subscribing school applies its own crest, seal, colors, typography, custom login screen, and printable official report headers.',
+                    title: 'Live Online Classroom',
+                    desc: 'Teachers start an online lesson with one button and students join right inside the portal — with video, audio, and a full-size whiteboard.',
                   },
                 ].map((feat) => (
                   <div
                     key={feat.title}
-                    className="p-6 rounded-xl border border-slate-200 bg-white hover:border-blue-300 transition-colors"
+                    className="p-7 rounded-2xl border border-slate-200 bg-white space-y-3"
                   >
-                    <feat.icon className="w-6 h-6 text-blue-700 mb-4" />
-                    <h3 className="text-base font-bold text-slate-950 mb-2">{feat.title}</h3>
-                    <p className="text-sm text-slate-600 leading-relaxed">{feat.desc}</p>
+                    <feat.icon className="w-7 h-7 text-blue-700" />
+                    <h3 className="text-lg font-bold text-slate-950">{feat.title}</h3>
+                    <p className="text-[15px] text-slate-600 leading-relaxed">{feat.desc}</p>
                   </div>
                 ))}
+              </div>
+              <div className="text-center mt-8">
+                <button
+                  type="button"
+                  onClick={() => navigatePublic('features')}
+                  className="inline-flex items-center gap-2 text-base font-bold text-blue-700 hover:underline cursor-pointer"
+                >
+                  See all features in plain language <ArrowRight className="w-4 h-4" />
+                </button>
               </div>
             </section>
 
@@ -1288,10 +1364,8 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                 </button>
               </div>
 
-              <AdSenseNoticeSlot slotName="krr_home_editorial_banner" />
-
-              <div className="grid md:grid-cols-2 gap-8">
-                {articles.slice(0, 6).map((art) => (
+              <div className="grid md:grid-cols-2 gap-6">
+                {availableArticles.slice(0, 4).map((art) => (
                   <article
                     key={art.id}
                     className="border border-slate-200 rounded-xl overflow-hidden bg-white flex flex-col sm:flex-row hover:border-slate-300 transition-colors"
@@ -1331,55 +1405,49 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
               </div>
             </section>
 
-            {/* How Schools Run on KRR Global */}
-            <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-20">
-              <div className="rounded-3xl bg-slate-950 text-white p-8 sm:p-12 space-y-10">
-                <div className="max-w-2xl space-y-3">
-                  <p className="text-xs font-semibold uppercase tracking-widest text-blue-400">
-                    End-to-End School Workflow
-                  </p>
-                  <h2 className="text-2xl sm:text-3xl font-bold tracking-tight">
-                    How Campuses Operate Daily on {siteConfig.brandName}
+            {/* Simple 3-Step Guide */}
+            <section className="max-w-6xl mx-auto px-4 sm:px-6 pb-16">
+              <div className="rounded-3xl bg-slate-50 border border-slate-200 p-8 sm:p-10 space-y-8">
+                <div className="max-w-xl space-y-2">
+                  <h2 className="text-2xl sm:text-3xl font-bold text-slate-950 tracking-tight">
+                    How It Works in 3 Simple Steps
                   </h2>
-                  <p className="text-sm text-slate-300 leading-relaxed">
-                    Every academic sequence, fee receipt, and governance audit follows one accountable workflow across leadership, staff, and families.
+                  <p className="text-base text-slate-600">
+                    Clear, step-by-step daily workflows built for real schools and families.
                   </p>
                 </div>
-                <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                <div className="grid md:grid-cols-3 gap-5">
                   {[
                     {
-                      step: '01',
-                      title: 'Configure Structure',
-                      desc: 'Super Admins set branding, academic calendar, bilingual classes, grading scales, fee schedules, and role portals.',
+                      step: '1',
+                      title: 'Set Up Your School',
+                      desc: 'Add your school name, logo, classes (Nursery, Primary, Secondary), subjects, and staff accounts.',
                     },
                     {
-                      step: '02',
-                      title: 'Record Attendance & Marks',
-                      desc: 'Teachers submit daily roll calls and sequence assessments while HODs and Exam Officers moderate coefficients.',
+                      step: '2',
+                      title: 'Teach & Record Progress',
+                      desc: 'Teachers take attendance, enter student marks, and run live online lessons right inside the portal.',
                     },
                     {
-                      step: '03',
-                      title: 'Reconcile Bursary Payments',
-                      desc: 'Bursars verify cash, bank, MTN MoMo, and Orange Money payments and issue sequentially numbered QR receipts.',
-                    },
-                    {
-                      step: '04',
-                      title: 'Release & Verify Documents',
-                      desc: 'Approved bilingual report cards and fee receipts carry live QR verification codes anyone can scan from any device.',
+                      step: '3',
+                      title: 'Share Official Reports',
+                      desc: 'School leaders approve report cards and fee receipts that parents can read and verify anytime.',
                     },
                   ].map((item) => (
-                    <div key={item.step} className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-2.5">
-                      <span className="text-xs font-mono font-bold text-blue-400">{item.step}</span>
-                      <h3 className="text-sm font-bold text-white">{item.title}</h3>
-                      <p className="text-xs text-slate-300 leading-relaxed">{item.desc}</p>
+                    <div key={item.step} className="rounded-2xl border border-slate-200 bg-white p-6 space-y-2">
+                      <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-blue-700 text-white text-sm font-bold">
+                        {item.step}
+                      </span>
+                      <h3 className="text-base font-bold text-slate-950">{item.title}</h3>
+                      <p className="text-[15px] text-slate-600 leading-relaxed">{item.desc}</p>
                     </div>
                   ))}
                 </div>
-                <div className="flex flex-wrap items-center gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
                     onClick={() => navigatePublic('verify')}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+                    className="min-h-[46px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold transition-colors cursor-pointer"
                   >
                     <QrCode className="w-4 h-4" />
                     Verify Report Card or Receipt
@@ -1387,9 +1455,9 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                   <button
                     type="button"
                     onClick={() => navigatePublic('resources')}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-700 hover:bg-slate-800 text-slate-100 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                    className="min-h-[46px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-900 text-sm font-bold transition-colors cursor-pointer"
                   >
-                    Explore All Guides
+                    Read Helpful Guides
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
@@ -1600,6 +1668,75 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                 ))}
               </div>
             </div>
+
+            <div className="pt-8 border-t border-slate-200 space-y-8">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-widest text-blue-700 mb-1">
+                  Built for Real School Work
+                </p>
+                <h2 className="text-2xl font-bold text-slate-950 tracking-tight">
+                  How {siteConfig.brandName} Helps Your School Every Day
+                </h2>
+                <p className="text-sm text-slate-600 mt-2 leading-relaxed max-w-3xl">
+                  From the first day a parent walks in to enroll a child, to the final afternoon when report cards are stamped and handed out, the goal is simple: less paperwork stress, fewer mistakes, and clear records everyone can trust.
+                </p>
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-5">
+                {FEATURES_SEO_SECTIONS.map((sec) => (
+                  <article
+                    key={sec.title}
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-6 space-y-3"
+                  >
+                    {sec.eyebrow && (
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-blue-700">
+                        {sec.eyebrow}
+                      </p>
+                    )}
+                    <h3 className="text-lg font-bold text-slate-950 leading-snug">{sec.title}</h3>
+                    <p className="text-sm text-slate-700 leading-relaxed">{sec.body}</p>
+                    {sec.points && sec.points.length > 0 && (
+                      <ul className="space-y-2 pt-1">
+                        {sec.points.map((pt) => (
+                          <li key={pt} className="flex items-start gap-2 text-sm text-slate-700 leading-relaxed">
+                            <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-1" />
+                            <span>{pt}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </article>
+                ))}
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
+                <h2 className="text-xl font-bold text-slate-950">Common Questions About Our Features</h2>
+                <div className="divide-y divide-slate-100">
+                  {FEATURES_FAQS.map((item) => (
+                    <div key={item.q} className="py-3.5 first:pt-0 last:pb-0 space-y-1.5">
+                      <h3 className="text-sm font-bold text-slate-900">{item.q}</h3>
+                      <p className="text-sm text-slate-600 leading-relaxed">{item.a}</p>
+                    </div>
+                  ))}
+                </div>
+                <div className="pt-3 flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={() => navigatePublic('pricing')}
+                    className="px-5 py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold cursor-pointer"
+                  >
+                    Compare Plans &amp; Pricing
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigatePublic('resources')}
+                    className="px-5 py-2.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-semibold cursor-pointer"
+                  >
+                    Read Practical Guides
+                  </button>
+                </div>
+              </div>
+            </div>
           </section>
         )}
 
@@ -1758,6 +1895,58 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                 ))}
               </div>
             </div>
+
+            {/* Plain-Language Pricing Guide & FAQs */}
+            <div className="grid md:grid-cols-3 gap-6 pt-4">
+              {PRICING_SEO_STEPS.map((item) => (
+                <div key={item.step} className="rounded-xl border border-slate-200 bg-white p-6 space-y-2">
+                  <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-50 text-blue-700 font-bold text-sm">
+                    {item.step}
+                  </span>
+                  <h2 className="text-base font-bold text-slate-950">{item.title}</h2>
+                  <p className="text-sm text-slate-600 leading-relaxed">{item.desc}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-slate-50 p-6 sm:p-7 space-y-4">
+                <h2 className="text-xl font-bold text-slate-950">Included with Every School Plan</h2>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  We believe pricing should be easy to explain at a PTA or board meeting—no surprise add-ons later in the term.
+                </p>
+                <ul className="space-y-3">
+                  {PRICING_INCLUDED.map((item) => (
+                    <li key={item} className="flex items-start gap-2.5 text-sm text-slate-700 leading-relaxed">
+                      <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-1" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-6 sm:p-7 space-y-4">
+                <h2 className="text-xl font-bold text-slate-950">Questions About Billing &amp; Activation</h2>
+                <div className="divide-y divide-slate-100">
+                  {PRICING_FAQS.map((item) => (
+                    <div key={item.q} className="py-3.5 first:pt-0 last:pb-0 space-y-1.5">
+                      <h3 className="text-sm font-bold text-slate-900">{item.q}</h3>
+                      <p className="text-sm text-slate-600 leading-relaxed">{item.a}</p>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-sm text-slate-600 pt-2">
+                  Not sure which plan fits your student count?{' '}
+                  <button
+                    type="button"
+                    onClick={() => navigatePublic('contact')}
+                    className="font-semibold text-blue-700 hover:underline cursor-pointer"
+                  >
+                    Ask our team for a plain recommendation →
+                  </button>
+                </p>
+              </div>
+            </div>
           </section>
         )}
 
@@ -1805,8 +1994,6 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
               </div>
             </div>
 
-            <AdSenseNoticeSlot slotName="krr_resources_top" />
-
             <div className="space-y-6">
               {filteredArticles.length === 0 ? (
                 <div className="p-8 text-center text-sm text-slate-500 bg-slate-50 rounded-xl border border-slate-200">
@@ -1848,6 +2035,37 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                 ))
               )}
             </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-6 sm:p-7 grid md:grid-cols-2 gap-6">
+              <div className="space-y-2">
+                <h2 className="text-lg font-bold text-slate-950">How These Guides Are Written</h2>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  Every article in our resource center is written in plain everyday language around real school-office tasks—checking marks before closing day, reconciling tuition transfers, guiding live online lessons, and protecting family records.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-lg font-bold text-slate-950">Have a Topic You Would Like Covered?</h2>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  If your school office runs into a recurring headache—from nursery progress templates to exam seating checklists—send us a short note and we will gladly prepare a clear guide for other educators too.
+                </p>
+                <div className="flex flex-wrap gap-4 pt-1 text-sm font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => navigatePublic('contact')}
+                    className="text-blue-700 hover:underline cursor-pointer"
+                  >
+                    Suggest a guide →
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigatePublic('legal', 'editorial-policy')}
+                    className="text-slate-700 hover:text-blue-700 hover:underline cursor-pointer"
+                  >
+                    Read our Editorial Policy
+                  </button>
+                </div>
+              </div>
+            </div>
           </section>
         )}
 
@@ -1880,7 +2098,6 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                     className="w-full h-72 object-cover rounded-2xl border border-slate-200"
                   />
                 )}
-                <AdSenseNoticeSlot slotName="krr_article_incontent" />
                 {renderFormattedBody(currentArticle.contentBody)}
 
                 <div className="pt-8 mt-8 border-t border-slate-200 space-y-4">
@@ -1895,7 +2112,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                     </button>
                   </div>
                   <div className="grid sm:grid-cols-2 gap-4">
-                    {articles
+                    {availableArticles
                       .filter((a) => a.slug !== currentArticle.slug)
                       .slice(0, 2)
                       .map((rel) => (
@@ -1937,6 +2154,59 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
               className="w-full h-72 object-cover rounded-2xl border border-slate-200"
             />
             {renderFormattedBody(getPageBySlug('about')?.bodyMarkdown || '')}
+
+            <div className="space-y-6 pt-4">
+              {ABOUT_SECTIONS.map((sec) => (
+                <article key={sec.title} className="space-y-2 border-t border-slate-200 pt-6 first:border-t-0 first:pt-0">
+                  {sec.eyebrow && (
+                    <p className="text-xs font-semibold uppercase tracking-widest text-blue-700">
+                      {sec.eyebrow}
+                    </p>
+                  )}
+                  <h2 className="text-2xl font-bold text-slate-950 tracking-tight">{sec.title}</h2>
+                  <p className="text-[15.5px] text-slate-700 leading-relaxed">{sec.body}</p>
+                </article>
+              ))}
+            </div>
+
+            <div className="space-y-5 pt-6 border-t border-slate-200">
+              <h2 className="text-2xl font-bold text-slate-950 tracking-tight">
+                What We Care About Most
+              </h2>
+              <div className="grid sm:grid-cols-2 gap-5">
+                {ABOUT_VALUES.map((val) => (
+                  <div key={val.title} className="rounded-xl border border-slate-200 bg-slate-50 p-5 space-y-1.5">
+                    <h3 className="text-base font-bold text-slate-950">{val.title}</h3>
+                    <p className="text-sm text-slate-600 leading-relaxed">{val.desc}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1 max-w-xl">
+                <h2 className="text-lg font-bold text-slate-950">Want to see how it fits your school?</h2>
+                <p className="text-sm text-slate-600">
+                  Read our plain-language guides or send us a question about your Nursery, Primary, or Secondary setup.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => navigatePublic('features')}
+                  className="px-4 py-2.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-semibold cursor-pointer"
+                >
+                  Explore Features
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigatePublic('contact')}
+                  className="px-4 py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold cursor-pointer"
+                >
+                  Contact Us
+                </button>
+              </div>
+            </div>
           </section>
         )}
 
@@ -2052,12 +2322,65 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                 </button>
               </form>
             </div>
+
+            <div className="md:col-span-12 pt-8 border-t border-slate-200 space-y-8">
+              <div className="grid md:grid-cols-12 gap-6">
+                <div className="md:col-span-5 rounded-2xl border border-slate-200 bg-slate-50 p-6 space-y-3">
+                  <h2 className="text-lg font-bold text-slate-950">Helpful Details to Include</h2>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    Sharing a few short details in your first message helps us give you a clear answer without going back and forth:
+                  </p>
+                  <ul className="space-y-2.5">
+                    {CONTACT_RESPONSE_TIPS.map((tip) => (
+                      <li key={tip} className="flex items-start gap-2 text-sm text-slate-700 leading-relaxed">
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-1" />
+                        <span>{tip}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="md:col-span-7 space-y-4">
+                  <h2 className="text-xl font-bold text-slate-950">Quick Help Topics</h2>
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    {CONTACT_HELP_TOPICS.map((topic) => (
+                      <div key={topic.title} className="rounded-xl border border-slate-200 bg-white p-4 space-y-1.5">
+                        <h3 className="text-sm font-bold text-slate-950">{topic.title}</h3>
+                        <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed">{topic.answer}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <p className="text-sm text-slate-700">
+                  Looking for self-service help right now? Browse our step-by-step guides or check a report card QR code instantly.
+                </p>
+                <div className="flex flex-wrap gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => navigatePublic('resources')}
+                    className="px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-semibold cursor-pointer"
+                  >
+                    Guides &amp; Articles
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigatePublic('verify')}
+                    className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold cursor-pointer"
+                  >
+                    Verify Report
+                  </button>
+                </div>
+              </div>
+            </div>
           </section>
         )}
 
         {/* VERIFY QR VIEW */}
         {activeView === 'verify' && (
-          <section className="max-w-4xl mx-auto px-4 sm:px-6 py-14 space-y-6">
+          <section className="max-w-4xl mx-auto px-4 sm:px-6 py-14 space-y-10">
             <div className="space-y-2">
               <p className="text-xs font-semibold uppercase tracking-widest text-blue-700">
                 Public Document Authenticity Check
@@ -2076,6 +2399,63 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                   : ''
               }
             />
+
+            <div className="pt-6 border-t border-slate-200 space-y-8">
+              <div>
+                <h2 className="text-2xl font-bold text-slate-950 tracking-tight mb-4">
+                  How Document Verification Works
+                </h2>
+                <div className="grid md:grid-cols-3 gap-5">
+                  {VERIFY_STEPS.map((item) => (
+                    <div key={item.step} className="rounded-xl border border-slate-200 bg-white p-5 space-y-2">
+                      <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-50 text-blue-700 font-bold text-sm">
+                        {item.step}
+                      </span>
+                      <h3 className="text-base font-bold text-slate-950">{item.title}</h3>
+                      <p className="text-sm text-slate-600 leading-relaxed">{item.desc}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid md:grid-cols-2 gap-6">
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-6 space-y-3">
+                  <h2 className="text-lg font-bold text-slate-950">What a Confirmed Check Tells You</h2>
+                  <ul className="space-y-2.5">
+                    {VERIFY_CONFIRMS.map((item) => (
+                      <li key={item} className="flex items-start gap-2.5 text-sm text-slate-700 leading-relaxed">
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-1" />
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-3">
+                  <h2 className="text-lg font-bold text-slate-950">If a Code Does Not Match Right Away</h2>
+                  <div className="space-y-3">
+                    {VERIFY_TROUBLESHOOTING.map((row) => (
+                      <div key={row.issue} className="space-y-0.5">
+                        <h3 className="text-sm font-bold text-slate-900">{row.issue}</h3>
+                        <p className="text-sm text-slate-600 leading-relaxed">{row.fix}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
+                <h2 className="text-xl font-bold text-slate-950">Questions About Verification</h2>
+                <div className="divide-y divide-slate-100">
+                  {VERIFY_FAQS.map((item) => (
+                    <div key={item.q} className="py-3.5 first:pt-0 last:pb-0 space-y-1.5">
+                      <h3 className="text-sm font-bold text-slate-900">{item.q}</h3>
+                      <p className="text-sm text-slate-600 leading-relaxed">{item.a}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
           </section>
         )}
 

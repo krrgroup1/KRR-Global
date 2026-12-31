@@ -107,7 +107,7 @@ export function buildParentServicesRouter(): Router {
   // ==========================================================================
   router.get('/public/parent-portal/policy', async (req, res, next) => {
     try {
-      const schoolId = String(req.query.schoolId || 'sch_oakridge');
+      const schoolId = String(req.query.schoolId || '');
       const [cfg, policy, gov, school, guardianPost] = await Promise.all([
         getOrCreatePortalConfig(schoolId),
         getAuthPolicy(),
@@ -144,7 +144,7 @@ export function buildParentServicesRouter(): Router {
     try {
       const ip = req.ip || req.socket.remoteAddress || '';
       const {
-        schoolId = 'sch_oakridge',
+        schoolId = '',
         fullName,
         email,
         phone,

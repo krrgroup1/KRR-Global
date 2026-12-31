@@ -498,7 +498,7 @@ export async function getTableCounts(): Promise<Record<string, number>> {
   return counts;
 }
 
-export const CORE_SCHEMA_VERSION = '2026-12-30-v12';
+export const CORE_SCHEMA_VERSION = '2026-12-31-v13';
 
 export async function initializeSchemaOnExecutor(
   exec: DbExecutor
@@ -3792,10 +3792,70 @@ async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
     `ALTER TABLE vc_whiteboard_snapshots ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''`,
     `ALTER TABLE vc_whiteboard_snapshots ADD COLUMN IF NOT EXISTS lesson_term TEXT DEFAULT ''`,
     `ALTER TABLE vc_whiteboard_snapshots ADD COLUMN IF NOT EXISTS is_archived INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE vc_sessions ADD COLUMN IF NOT EXISTS room_type TEXT NOT NULL DEFAULT 'teacher_class'`,
   ];
   for (const stmt of vcAlterStatements) {
     await exec.execute(stmt).catch(() => {});
   }
+
+  // Past Examination Questions Library & Student/Teacher AI Study/Prep History
+  await exec.execute(`
+    CREATE TABLE IF NOT EXISTS exam_past_questions (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      subject_id TEXT DEFAULT '',
+      subject_name TEXT DEFAULT '',
+      class_level_id TEXT DEFAULT '',
+      class_level_name TEXT DEFAULT '',
+      education_level_code TEXT NOT NULL DEFAULT 'secondary',
+      exam_year INTEGER NOT NULL DEFAULT 2025,
+      exam_type TEXT NOT NULL DEFAULT 'Mock Exam',
+      term_label TEXT DEFAULT '',
+      file_id TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_size INTEGER NOT NULL DEFAULT 0,
+      uploaded_by_user_id TEXT NOT NULL,
+      uploaded_by_name TEXT NOT NULL DEFAULT '',
+      uploaded_by_role TEXT NOT NULL DEFAULT '',
+      download_count INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_exam_pq_school ON exam_past_questions (school_id, is_active, exam_year DESC);
+    CREATE INDEX IF NOT EXISTS idx_exam_pq_class ON exam_past_questions (school_id, class_level_id, subject_id);
+
+    CREATE TABLE IF NOT EXISTS ai_chat_sessions (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      portal_mode TEXT NOT NULL,
+      tool_mode TEXT NOT NULL DEFAULT 'tutor',
+      title TEXT NOT NULL,
+      subject_name TEXT DEFAULT '',
+      class_level_name TEXT DEFAULT '',
+      past_question_id TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_chat_sessions_user ON ai_chat_sessions (school_id, user_id, portal_mode, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS ai_chat_messages (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      school_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      model TEXT DEFAULT '',
+      latency_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_session ON ai_chat_messages (session_id, created_at ASC);
+  `);
 
   // Stamp schema version so subsequent serverless cold starts complete in 1 single query
   const now = new Date().toISOString();

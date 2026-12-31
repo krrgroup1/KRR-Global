@@ -6,6 +6,7 @@ import { TeacherCommentsBank } from './TeacherCommentsBank';
 import { ConductEvaluationPage } from './ConductEvaluationPage';
 import { ApprovalAndSignatureSection } from './ApprovalAndSignatureSection';
 import { BackCover } from './BackCover';
+import { resolvePresetFromTemplateSnapshot } from './reportCardThemeResolver';
 
 export interface ReportCardDocumentProps {
   reportCard: any;
@@ -40,8 +41,9 @@ export const ReportCardDocument: React.FC<ReportCardDocumentProps> = ({
   if (!reportCard) return null;
 
   const tpl = reportCard.templateSnapshot || reportCard.template_snapshot || {};
-  const primaryColor = tpl.primaryColor || '#1e3a8a';
-  const accentColor = tpl.accentColor || '#0f172a';
+  const designPreset = resolvePresetFromTemplateSnapshot(tpl, reportCard);
+  const primaryColor = tpl.primaryColor || designPreset.primaryColor;
+  const accentColor = tpl.accentColor || designPreset.accentColor;
   const resolvedLang: ReportCardDisplayLang =
     language ||
     (reportCard.language === 'en' || reportCard.language === 'fr' ? reportCard.language : 'bilingual');
@@ -62,10 +64,11 @@ export const ReportCardDocument: React.FC<ReportCardDocumentProps> = ({
     customDict,
     primaryColor,
     accentColor,
+    designPreset,
   };
 
   return (
-    <>
+    <div data-report-design-variant={designPreset.variant} className="space-y-6 print:space-y-0">
       {pageOrder.map((pageId) => {
         if (!includedSet.has(pageId)) return null;
         if (pageId === 'front_cover') {
@@ -82,7 +85,14 @@ export const ReportCardDocument: React.FC<ReportCardDocumentProps> = ({
         }
         if (pageId === 'conduct_and_signatures') {
           return (
-            <section key={pageId} className="report-card-page flex flex-col justify-between">
+            <section
+              key={pageId}
+              className={`report-card-page flex flex-col justify-between ${designPreset.isGoldenTheme ? 'ring-2 ring-amber-400/70 ring-inset' : ''}`}
+              style={{
+                backgroundColor: designPreset.isGoldenTheme ? '#fffdf5' : '#ffffff',
+                borderColor: designPreset.borderColor,
+              }}
+            >
               <ConductEvaluationPage {...sharedProps} />
               <div className="pt-4">
                 <ApprovalAndSignatureSection {...sharedProps} />
@@ -95,6 +105,6 @@ export const ReportCardDocument: React.FC<ReportCardDocumentProps> = ({
         }
         return null;
       })}
-    </>
+    </div>
   );
 };

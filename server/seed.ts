@@ -41,56 +41,26 @@ const HERO_IMG = '/assets/images/krr_hero_campus_1797348959985.jpg';
 const CLASS_IMG = '/assets/images/krr_classroom_analytics_1797348961372.jpg';
 const OFFICE_IMG = '/assets/images/krr_admin_workspace_1797348960186.jpg';
 
-const SEED_SCHOOLS = [
-  {
-    id: 'sch_oakridge',
-    tenantCode: 'OAK-INT',
-    name: 'Oakridge International Academy',
-    shortName: 'Oakridge',
-    schoolId: 'sch_oakridge',
-    motto: 'Excellence in Leadership & Discovery',
-    logoUrl: CREST_IMG,
-    website: 'https://krrglobal.online',
-    email: 'admissions@oakridge.edu',
-    phone: '+237 670 349 880',
-    establishedYear: 1984,
-    status: 'active',
-    createdAt: '2025-01-01T00:00:00Z',
-    updatedAt: '2025-01-01T00:00:00Z',
-  },
-  {
-    id: 'sch_st_augustine',
-    tenantCode: 'STA-COL',
-    name: 'St. Augustine Collegiate',
-    shortName: 'St. Augustine',
-    schoolId: 'sch_st_augustine',
-    motto: 'Veritas, Virtus et Sapientia',
-    logoUrl: CREST_IMG,
-    website: 'https://krrglobal.online',
-    email: 'info@staugustine.edu',
-    phone: '+237 699 460 912',
-    establishedYear: 1872,
-    status: 'active',
-    createdAt: '2025-01-01T00:00:00Z',
-    updatedAt: '2025-01-01T00:00:00Z',
-  },
-  {
-    id: 'sch_horizon_stem',
-    tenantCode: 'HRZ-STEM',
-    name: 'Horizon STEM Institute',
-    shortName: 'Horizon STEM',
-    schoolId: 'sch_horizon_stem',
-    motto: 'Pioneering Tomorrow through Code & Science',
-    logoUrl: CREST_IMG,
-    website: 'https://krrglobal.online',
-    email: 'contact@horizon-stem.org',
-    phone: '+237 677 685 500',
-    establishedYear: 2018,
-    status: 'active',
-    createdAt: '2025-01-01T00:00:00Z',
-    updatedAt: '2025-01-01T00:00:00Z',
-  },
-];
+// No default demo schools are seeded — real tenants are provisioned only upon approved subscription.
+const SEED_SCHOOLS: Array<{
+  id: string;
+  tenantCode: string;
+  name: string;
+  shortName: string;
+  schoolId: string;
+  motto: string;
+  logoUrl: string;
+  website: string;
+  email: string;
+  phone: string;
+  establishedYear: number;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}> = [];
+
+// Legacy demo school IDs purged once during clean-platform migration (never recreated).
+export const DEMO_SCHOOL_IDS = ['sch_oakridge', 'sch_st_augustine', 'sch_horizon_stem'];
 
 export const INITIAL_DEVELOPER_SUPER_ADMINS = [
   { id: 'psa_001', email: 'kreboya603@gmail.com', fullName: 'KRR Lead System Developer', designation: 'Founder & Lead Super Admin' },
@@ -194,7 +164,7 @@ export async function ensurePlatformConfigSeeds() {
     if (!existingUser) {
       await dbExecute(
         `INSERT INTO users (id, school_id, email, username, display_name, password_hash, role, duty_post_code, additional_roles_json, status, must_change_password, email_verified, failed_attempts, locked_until, created_at, updated_at)
-         VALUES (?, 'sch_oakridge', ?, ?, ?, ?, 'super_admin', 'super_admin', '[]', 'active', 0, 1, 0, NULL, ?, ?)
+         VALUES (?, 'platform', ?, ?, ?, ?, 'super_admin', 'super_admin', '[]', 'active', 0, 1, 0, NULL, ?, ?)
          ON CONFLICT DO NOTHING`,
         [`usr_${sa.id}`, cleanEmail, cleanEmail.split('@')[0], sa.fullName, getDefaultHash(), now, now]
       );
@@ -330,35 +300,7 @@ export async function ensurePlatformConfigSeeds() {
     }
   }
 
-  // 4. Sample SaaS Subscriptions (ensure all 3 seeded demo schools start active)
-  const existingSub = await dbQueryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM saas_subscriptions`);
-  if (Number(existingSub?.c || 0) === 0) {
-    await dbExecute(
-      `INSERT INTO saas_subscriptions (id, school_id, school_name, contact_email, contact_phone, plan_id, plan_name, billing_cycle, amount, currency, payment_method_code, payment_method_name, transaction_ref, payer_phone, payer_name, proof_notes, status, verified_by, verified_at, starts_at, expires_at, created_at, updated_at)
-       VALUES ('sub_001', 'sch_oakridge', 'Oakridge International Academy', 'director@oakridge.edu', '+237 670 349 880', 'plan_institutional', 'Institutional Pro', 'annual', 850000, 'XAF', 'momo', 'MTN Mobile Money (MoMo)', 'MOMO-2026-884120', '+237 670 349 880', 'Dr. Evelyn Vance', 'Annual institutional renewal verified by Super Admin', 'active', 'kreboya603@gmail.com', ?, ?, '2027-01-01T00:00:00Z', ?, ?)`,
-      [now, now, now, now]
-    );
-  }
-
-  for (const extraSeed of [
-    { id: 'sub_002', schoolId: 'sch_st_augustine', name: 'St. Augustine Collegiate', email: 'info@staugustine.edu', phone: '+237 699 460 912', ref: 'OM-2026-552901' },
-    { id: 'sub_003', schoolId: 'sch_horizon_stem', name: 'Horizon STEM Institute', email: 'contact@horizon-stem.org', phone: '+237 677 685 500', ref: 'MOMO-2026-773019' },
-  ]) {
-    const schExists = await dbQueryOne<{ id: string }>(`SELECT id FROM schools WHERE id = ?`, [extraSeed.schoolId]);
-    if (schExists) {
-      const hasAnySub = await dbQueryOne<{ id: string }>(
-        `SELECT id FROM saas_subscriptions WHERE school_id = ? LIMIT 1`,
-        [extraSeed.schoolId]
-      );
-      if (!hasAnySub) {
-        await dbExecute(
-          `INSERT INTO saas_subscriptions (id, school_id, school_name, contact_email, contact_phone, plan_id, plan_name, billing_cycle, amount, currency, payment_method_code, payment_method_name, transaction_ref, payer_phone, payer_name, proof_notes, status, verified_by, verified_at, starts_at, expires_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'plan_institutional', 'Institutional Pro', 'annual', 850000, 'XAF', 'momo', 'MTN Mobile Money (MoMo)', ?, ?, ?, 'Seeded active campus subscription', 'active', 'kreboya603@gmail.com', ?, ?, '2027-06-30T00:00:00Z', ?, ?)`,
-          [extraSeed.id, extraSeed.schoolId, extraSeed.name, extraSeed.email, extraSeed.phone, extraSeed.ref, extraSeed.phone, extraSeed.name, now, now, now, now]
-        );
-      }
-    }
-  }
+  // 4. SaaS Subscriptions: none seeded by default — only real tenant subscriptions are stored.
 
   // 5. Public Site Config (SEO, AdSense, Domain)
   const existingPublicCfg = await dbQueryOne<{ id: string }>(`SELECT id FROM public_site_config WHERE id = 'default'`);
@@ -1361,652 +1303,15 @@ export async function ensurePlatformConfigSeeds() {
     }
   }
 
-  // 9. Parent Self-Service Portal Defaults (for seeded schools if present)
-  const oakridgeExists = await dbQueryOne<{ id: string }>(`SELECT id FROM schools WHERE id = 'sch_oakridge'`);
-  if (oakridgeExists) {
-    for (const schId of ['sch_oakridge', 'sch_st_augustine', 'sch_horizon_stem']) {
-      const schRow = await dbQueryOne<{ id: string }>(`SELECT id FROM schools WHERE id = ?`, [schId]);
-      if (!schRow) continue;
-      await dbExecute(
-        `INSERT INTO parent_portal_configs (
-           school_id, is_enabled, allow_self_registration, require_manual_link_approval,
-           allow_partial_installments, allow_report_card_download, require_fee_clearance_for_reports,
-           allow_document_requests, allow_booklet_scan, grace_period_days, reminder_offsets_json,
-           terms_text, privacy_text, updated_by, updated_at
-         ) VALUES (?, 1, 1, 1, 1, 1, 0, 1, 1, 7, ?, ?, ?, 'system', ?)
-         ON CONFLICT (school_id) DO NOTHING`,
-        [
-          schId,
-          JSON.stringify([30, 14, 7, 3, 0, -3]),
-          'Parents and guardians agree to submit accurate mobile money transaction references and abide by institutional fee clearance schedules.',
-          'Student academic and financial records are accessible exclusively to verified guardians in accordance with school privacy governance.',
-          now,
-        ]
-      );
-    }
-
-    // 10. Default Report Card Template (v1)
-    const tplCount = await dbQueryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM report_card_templates WHERE school_id = 'sch_oakridge'`);
-    if (Number(tplCount?.c || 0) === 0) {
-      await dbExecute(
-        `INSERT INTO report_card_templates (
-           id, school_id, version, name, page_size, orientation, primary_color, accent_color,
-           header_text, footer_text, watermark_text, show_logo, show_motto, show_photo, show_qr_code,
-           show_conduct, show_class_position, columns_json, signature_slots_json, is_active, created_by, created_at
-         ) VALUES (
-           'rct_oak_v1', 'sch_oakridge', 1, 'Oakridge Official Terminal Report Card (v1)', 'A4', 'portrait',
-           '#1e3a8a', '#0f172a',
-           'OFFICE OF THE PRINCIPAL & ACADEMIC REGISTRAR — OFFICIAL ACADEMIC TRANSCRIPT',
-           'Verify authenticity electronically via QR code or institutional verification code.',
-           'OFFICIAL ACADEMIC RECORD',
-           1, 1, 1, 1, 1, 1,
-           ?, ?, 1, 'usr_director_01', ?
-         )`,
-        [
-          JSON.stringify(['subject', 'coefficient', 'ca', 'exam', 'total', 'grade', 'remarks']),
-          JSON.stringify(['class_teacher', 'exam_officer', 'vice_principal', 'principal']),
-          now,
-        ]
-      );
-    }
-
-    // 11. Default Authorized Digital Signatories
-    const sigCount = await dbQueryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM signatory_authorities WHERE school_id = 'sch_oakridge'`);
-    if (Number(sigCount?.c || 0) === 0) {
-      const makeSigSvg = (label: string, strokeColor: string) =>
-        `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="220" height="64" viewBox="0 0 220 64"><path d="M14 44 C26 14, 38 14, 42 42 C46 28, 58 24, 66 40 C74 30, 88 26, 98 38 C118 34, 152 30, 198 36" fill="none" stroke="${strokeColor}" stroke-width="2.4" stroke-linecap="round"/><text x="16" y="57" font-family="Georgia,serif" font-size="10" fill="#475569">${label}</text></svg>`)}`;
-
-      const sigs = [
-        ['sig_principal', 'principal', 'usr_principal_01', 'Dr. Arthur Pendelton', 'Principal & Executive Head', makeSigSvg('Dr. A. Pendelton', '#1e3a8a')],
-        ['sig_vp', 'vice_principal', 'usr_vp_01', 'Prof. Nadia Al-Mansoor', 'Vice Principal (Academics)', makeSigSvg('Prof. N. Al-Mansoor', '#0f766e')],
-        ['sig_exam', 'exam_officer', 'usr_exam_01', 'Daniel Morales', 'Chief Examination Officer', makeSigSvg('D. Morales', '#334155')],
-        ['sig_teacher', 'class_teacher', 'usr_teacher_01', 'Dr. Leonard Euler', 'Class Teacher (10-A Honors)', makeSigSvg('Dr. L. Euler', '#1d4ed8')],
-      ];
-      for (const [id, slot, uid, name, title, svg] of sigs) {
-        await dbExecute(
-          `INSERT INTO signatory_authorities (id, school_id, role_slot, signatory_user_id, signatory_name, official_title, signature_data_url, is_authorized, valid_from, valid_until, updated_by, updated_at)
-           VALUES (?, 'sch_oakridge', ?, ?, ?, ?, ?, 1, '2025-09-01', '2027-08-31', 'usr_director_01', ?)`,
-          [id, slot, uid, name, title, svg, now]
-        );
-      }
-    }
-
-    // 12. Sample Installment Plans & Items (on inv_002 & inv_003)
-    const instCount = await dbQueryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM installment_plans WHERE school_id = 'sch_oakridge'`);
-    if (Number(instCount?.c || 0) === 0) {
-      const inv2 = await dbQueryOne<{ id: string }>(`SELECT id FROM invoices WHERE id = 'inv_002'`);
-      const inv3 = await dbQueryOne<{ id: string }>(`SELECT id FROM invoices WHERE id = 'inv_003'`);
-      if (inv2) {
-        await dbExecute(
-          `INSERT INTO installment_plans (id, school_id, invoice_id, student_id, student_name, plan_title, total_amount, currency, installment_count, status, created_by, created_at, updated_at)
-           VALUES ('iplan_002', 'sch_oakridge', 'inv_002', 'stu_002', 'Alexander Chen', 'Grade 10 Three-Installment Tuition Plan', 3750, 'USD', 3, 'active', 'usr_bursar_01', ?, ?)`,
-          [now, now]
-        );
-        await dbExecute(
-          `INSERT INTO installment_items (id, school_id, plan_id, invoice_id, student_id, sequence_number, label, amount_due, amount_paid, due_date, grace_days, status, updated_at)
-           VALUES ('inst_002_1', 'sch_oakridge', 'iplan_002', 'inv_002', 'stu_002', 1, 'Installment 1 — Enrollment Deposit', 1500, 1500, '2025-09-15', 7, 'paid', ?)`,
-          [now]
-        );
-        await dbExecute(
-          `INSERT INTO installment_items (id, school_id, plan_id, invoice_id, student_id, sequence_number, label, amount_due, amount_paid, due_date, grace_days, status, updated_at)
-           VALUES ('inst_002_2', 'sch_oakridge', 'iplan_002', 'inv_002', 'stu_002', 2, 'Installment 2 — Mid-Semester Tuition', 1125, 0, '2026-12-18', 7, 'due_soon', ?)`,
-          [now]
-        );
-        await dbExecute(
-          `INSERT INTO installment_items (id, school_id, plan_id, invoice_id, student_id, sequence_number, label, amount_due, amount_paid, due_date, grace_days, status, updated_at)
-           VALUES ('inst_002_3', 'sch_oakridge', 'iplan_002', 'inv_002', 'stu_002', 3, 'Installment 3 — Final Examination Clearance', 1125, 0, '2027-02-15', 7, 'pending', ?)`,
-          [now]
-        );
-      }
-      if (inv3) {
-        await dbExecute(
-          `INSERT INTO installment_plans (id, school_id, invoice_id, student_id, student_name, plan_title, total_amount, currency, installment_count, status, created_by, created_at, updated_at)
-           VALUES ('iplan_003', 'sch_oakridge', 'inv_003', 'stu_003', 'Liam Montgomery', 'Grade 9 Two-Installment Plan', 3000, 'USD', 2, 'active', 'usr_bursar_01', ?, ?)`,
-          [now, now]
-        );
-        await dbExecute(
-          `INSERT INTO installment_items (id, school_id, plan_id, invoice_id, student_id, sequence_number, label, amount_due, amount_paid, due_date, grace_days, status, updated_at)
-           VALUES ('inst_003_1', 'sch_oakridge', 'iplan_003', 'inv_003', 'stu_003', 1, 'Installment 1 — Semester Start', 1800, 1800, '2025-09-15', 7, 'paid', ?)`,
-          [now]
-        );
-        await dbExecute(
-          `INSERT INTO installment_items (id, school_id, plan_id, invoice_id, student_id, sequence_number, label, amount_due, amount_paid, due_date, grace_days, status, updated_at)
-           VALUES ('inst_003_2', 'sch_oakridge', 'iplan_003', 'inv_003', 'stu_003', 2, 'Installment 2 — Balance Settlement', 1200, 0, '2026-12-20', 7, 'due_soon', ?)`,
-          [now]
-        );
-      }
-    }
-
-    // 13. Sample Immutable Approved Report Card (Sophia Montgomery, stu_001)
-    const rptCount = await dbQueryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM issued_report_cards WHERE school_id = 'sch_oakridge'`);
-    if (Number(rptCount?.c || 0) === 0) {
-      const stu1 = await dbQueryOne<{ id: string }>(`SELECT id FROM students WHERE id = 'stu_001'`);
-      if (stu1) {
-        await dbExecute(
-          `INSERT INTO issued_report_cards (
-             id, school_id, verification_code, student_id, student_name, admission_number,
-             class_level_name, section_name, academic_year_id, period_id, template_id,
-             template_snapshot_json, results_snapshot_json, attendance_snapshot_json,
-             conduct_remark, promotion_decision, next_class_name, weighted_average,
-             class_position_label, class_teacher_comment, principal_remark,
-             signatures_applied_json, workflow_status, approved_by_user_id, approved_by_name,
-             approved_at, version, created_at, updated_at
-           ) VALUES (
-             'irc_001', 'sch_oakridge', 'RPT-2026-OAK-001', 'stu_001', 'Sophia Montgomery', 'OAK-2025-042',
-             'Grade 10 (Sophomore)', '10-A (Honors)', 'ay_2025', 'term_1', 'rct_oak_v1',
-             ?, ?, ?,
-             'Exemplary academic leadership, peer mentoring, and Zero Conduct Infractions.',
-             'Promoted to Next Standing', 'Grade 11 (Junior)', 93.25,
-             '1st of 30 Students',
-             'Sophia consistently leads class derivations and demonstrates remarkable rigor.',
-             'Dean List First Honors — Approved for Official Institutional Publication.',
-             ?, 'approved', 'usr_principal_01', 'Dr. Arthur Pendelton',
-             ?, 1, ?, ?
-           )`,
-          [
-            JSON.stringify({
-              id: 'rct_oak_v1',
-              version: 1,
-              name: 'Oakridge Official Terminal Report Card (v1)',
-              primaryColor: '#1e3a8a',
-              accentColor: '#0f172a',
-              headerText: 'OFFICE OF THE PRINCIPAL & ACADEMIC REGISTRAR — OFFICIAL ACADEMIC TRANSCRIPT',
-              footerText: 'Verify authenticity electronically via QR code or institutional verification code.',
-              watermarkText: 'OFFICIAL ACADEMIC RECORD',
-              showLogo: true,
-              showMotto: true,
-              showPhoto: true,
-              showQrCode: true,
-              showConduct: true,
-              showClassPosition: true,
-            }),
-            JSON.stringify([
-              { subjectCode: 'MTH-201', subjectName: 'Advanced AP Calculus', coefficient: 5, caScore: 38, examScore: 57, totalScore: 95, gradeLetter: 'A', remarks: 'Exceptional mastery of differential calculus and proofs.' },
-              { subjectCode: 'PHY-105', subjectName: 'Physics & Mechanics', coefficient: 4, caScore: 36, examScore: 54, totalScore: 90, gradeLetter: 'A-', remarks: 'Strong analytical skills in dynamics laboratory.' },
-              { subjectCode: 'ENG-301', subjectName: 'World Literature & Rhetoric', coefficient: 3, caScore: 35, examScore: 53, totalScore: 88, gradeLetter: 'B+', remarks: 'Thoughtful textual analysis and prose construction.' },
-              { subjectCode: 'CS-402', subjectName: 'Algorithms & Data Structures', coefficient: 4, caScore: 40, examScore: 58, totalScore: 98, gradeLetter: 'A+', remarks: 'Flawless graph algorithms implementation.' },
-            ]),
-            JSON.stringify({ present: 68, late: 1, absent: 0, attendanceRate: 98.6 }),
-            JSON.stringify([
-              { roleSlot: 'class_teacher', signatoryName: 'Dr. Leonard Euler', officialTitle: 'Class Teacher (10-A Honors)', signedAt: now },
-              { roleSlot: 'exam_officer', signatoryName: 'Daniel Morales', officialTitle: 'Chief Examination Officer', signedAt: now },
-              { roleSlot: 'vice_principal', signatoryName: 'Prof. Nadia Al-Mansoor', officialTitle: 'Vice Principal (Academics)', signedAt: now },
-              { roleSlot: 'principal', signatoryName: 'Dr. Arthur Pendelton', officialTitle: 'Principal & Executive Head', signedAt: now },
-            ]),
-            now,
-            now,
-            now,
-          ]
-        );
-      }
-    }
-
-    // 14. Sample Parent Document Request
-    const drqCount = await dbQueryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM document_requests WHERE school_id = 'sch_oakridge'`);
-    if (Number(drqCount?.c || 0) === 0) {
-      const stu1 = await dbQueryOne<{ id: string }>(`SELECT id FROM students WHERE id = 'stu_001'`);
-      if (stu1) {
-        await dbExecute(
-          `INSERT INTO document_requests (
-             id, school_id, request_number, student_id, student_name, guardian_user_id,
-             guardian_name, document_type, purpose, notes, status, created_at, updated_at
-           ) VALUES (
-             'drq_001', 'sch_oakridge', 'DRQ-2026-001', 'stu_001', 'Sophia Montgomery', 'usr_parent_01',
-             'Eleanor Montgomery', 'Official Enrollment Verification Letter',
-             'National STEM Olympiad Registration',
-             'Please include current Grade 10 Honors enrollment status and signed seal.',
-             'submitted', ?, ?
-           )`,
-          [now, now]
-        );
-      }
-    }
-
-    // Backfill verification_code on existing approved payments if blank
-    await dbExecute(
-      `UPDATE payments SET verification_code = 'VRF-' || receipt_number, approved_at = COALESCE(approved_at, created_at)
-       WHERE (verification_code IS NULL OR verification_code = '') AND approval_status = 'approved'`
-    );
-
-    // 15. Cameroon Anglophone & Francophone Academic Engine + Fee Categories & Receipt Templates
-    await seedCameroonAcademicAndFees(now);
-
-    // 16. Bilingual i18n, Multi-Currency Governance, Grading Scales, Comment Bank & Report Card Assets
-    await ensureReportCardGovernanceSeeds(now);
-  } else {
-    await ensureReportCardGovernanceSeeds(now);
-  }
+  // 9. Global i18n, Multi-Currency Governance, Grading Scales & Comment Bank (no demo schools or fake student records)
+  await dbExecute(
+    `UPDATE payments SET verification_code = 'VRF-' || receipt_number, approved_at = COALESCE(approved_at, created_at)
+     WHERE (verification_code IS NULL OR verification_code = '') AND approval_status = 'approved'`
+  ).catch(() => {});
+  await ensureReportCardGovernanceSeeds(now);
 }
 
-async function seedCameroonAcademicAndFees(now: string) {
-  const sid = 'sch_oakridge';
-
-  // A. Authorized Bursar Digital Signatory (for official receipts)
-  const existingBursarSig = await dbQueryOne<{ id: string }>(
-    `SELECT id FROM signatory_authorities WHERE school_id = ? AND role_slot = 'bursar'`,
-    [sid]
-  );
-  if (!existingBursarSig) {
-    const bursarSvg = `data:image/svg+xml;utf8,${encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="220" height="64" viewBox="0 0 220 64"><path d="M12 42 C24 18, 36 16, 44 40 C54 22, 72 20, 86 38 C102 28, 128 32, 188 34" fill="none" stroke="#0f766e" stroke-width="2.4" stroke-linecap="round"/><text x="14" y="57" font-family="Georgia,serif" font-size="10" fill="#475569">Sarah Jenkins, CPA — Bursar</text></svg>`
-    )}`;
-    await dbExecute(
-      `INSERT INTO signatory_authorities (id, school_id, role_slot, signatory_user_id, signatory_name, official_title, signature_data_url, is_authorized, valid_from, valid_until, updated_by, updated_at)
-       VALUES ('sig_bursar', ?, 'bursar', 'usr_bursar_01', 'Sarah Jenkins, CPA', 'School Bursar & Chief Accountant', ?, 1, '2025-09-01', '2028-08-31', 'usr_director_01', ?)`,
-      [sid, bursarSvg, now]
-    );
-  }
-
-  // B. Backfill existing approved payments with Bursar signatory snapshot if blank
-  const activeBursar = await dbQueryOne<{ signatory_name: string; official_title: string; signature_data_url: string }>(
-    `SELECT signatory_name, official_title, signature_data_url FROM signatory_authorities WHERE school_id = ? AND role_slot = 'bursar' AND is_authorized = 1 LIMIT 1`,
-    [sid]
-  );
-  if (activeBursar) {
-    await dbExecute(
-      `UPDATE payments
-       SET bursar_signatory_name = COALESCE(NULLIF(bursar_signatory_name, ''), ?),
-           bursar_signatory_title = COALESCE(NULLIF(bursar_signatory_title, ''), ?),
-           bursar_signature_data_url = COALESCE(NULLIF(bursar_signature_data_url, ''), ?)
-       WHERE school_id = ? AND approval_status = 'approved' AND (bursar_signature_data_url IS NULL OR bursar_signature_data_url = '')`,
-      [activeBursar.signatory_name, activeBursar.official_title, activeBursar.signature_data_url, sid]
-    );
-  }
-
-  // C. Education Systems, Types, Programmes, Sections, Subsections, Trades & Curriculum
-  const sysCount = await dbQueryOne<{ c: number | string }>(
-    `SELECT CAST(COUNT(*) AS INTEGER) as c FROM education_systems WHERE school_id = ?`,
-    [sid]
-  );
-  if (Number(sysCount?.c || 0) === 0) {
-    const angloScale = JSON.stringify([
-      { min: 80, max: 100, grade: 'A', gpa: 4.0, remark: 'Distinction' },
-      { min: 70, max: 79.99, grade: 'B', gpa: 3.5, remark: 'Very Good' },
-      { min: 60, max: 69.99, grade: 'C', gpa: 3.0, remark: 'Credit' },
-      { min: 50, max: 59.99, grade: 'D', gpa: 2.0, remark: 'Pass' },
-      { min: 40, max: 49.99, grade: 'E', gpa: 1.0, remark: 'Weak Pass' },
-      { min: 0, max: 39.99, grade: 'F', gpa: 0.0, remark: 'Fail' },
-    ]);
-    const francoScale = JSON.stringify([
-      { min: 80, max: 100, grade: 'Très Bien (16-20)', gpa: 4.0, remark: 'Félicitations' },
-      { min: 70, max: 79.99, grade: 'Bien (14-15.9)', gpa: 3.5, remark: 'Tableau d\'Honneur' },
-      { min: 60, max: 69.99, grade: 'Assez Bien (12-13.9)', gpa: 3.0, remark: 'Encouragements' },
-      { min: 50, max: 59.99, grade: 'Passable (10-11.9)', gpa: 2.0, remark: 'Admis' },
-      { min: 0, max: 49.99, grade: 'Insuffisant (<10)', gpa: 0.0, remark: 'Effort Requis' },
-    ]);
-
-    await dbExecute(
-      `INSERT INTO education_systems (id, school_id, code, name, language, description, report_language, promotion_pass_average, grading_scale_json, is_active, sort_order, created_at, updated_at)
-       VALUES ('sys_anglo', ?, 'ANGLO', 'Anglophone Academic System', 'en', 'Cameroon Anglophone General & Technical Education (GCE O/A Level & Technical Trade Pathways)', 'en', 50, ?, 1, 1, ?, ?)`,
-      [sid, angloScale, now, now]
-    );
-    await dbExecute(
-      `INSERT INTO education_systems (id, school_id, code, name, language, description, report_language, promotion_pass_average, grading_scale_json, is_active, sort_order, created_at, updated_at)
-       VALUES ('sys_franco', ?, 'FRANCO', 'Système Éducatif Francophone', 'fr', 'Enseignement Général et Technique Francophone du Cameroun (BEPC, Probatoire, Baccalauréat & CAP/BT)', 'fr', 50, ?, 1, 2, ?, ?)`,
-      [sid, francoScale, now, now]
-    );
-
-    const eduTypes = [
-      ['et_anglo_gen', 'sys_anglo', 'GEN', 'Anglophone General Education', 'Secondary Grammar Forms 1–5 and Sixth Form Science/Arts', 1],
-      ['et_anglo_tech', 'sys_anglo', 'TECH', 'Anglophone Technical Education', 'Technical & Vocational Trade Pathways Years 1–7', 2],
-      ['et_franco_gen', 'sys_franco', 'GEN-FR', 'Enseignement Général Francophone', 'Premier et Second Cycle Général (6ème en Terminale)', 3],
-      ['et_franco_tech', 'sys_franco', 'TECH-FR', 'Enseignement Technique Francophone', 'Filières Techniques et Professionnelles (1ère à 7ème Année)', 4],
-    ];
-    for (const [id, sysId, code, name, desc, ord] of eduTypes) {
-      await dbExecute(
-        `INSERT INTO education_types (id, school_id, education_system_id, code, name, description, is_active, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-        [id, sid, sysId, code, name, desc, ord, now, now]
-      );
-    }
-
-    const programmes = [
-      ['prog_anglo_gen', 'sys_anglo', 'et_anglo_gen', 'ANG-GEN', 'Anglophone General Secondary', 'en', 'anglophone_general', JSON.stringify({ caWeight: 30, examWeight: 70 }), angloScale, 50, 1],
-      ['prog_anglo_tech', 'sys_anglo', 'et_anglo_tech', 'ANG-TECH', 'Anglophone Technical & Vocational', 'en', 'anglophone_technical', JSON.stringify({ theoryWeight: 40, practicalWeight: 40, caWeight: 20 }), angloScale, 50, 2],
-      ['prog_franco_gen', 'sys_franco', 'et_franco_gen', 'FR-GEN', 'Enseignement Général (6ème–Terminale)', 'fr', 'francophone_general', JSON.stringify({ caWeight: 30, examWeight: 70 }), francoScale, 50, 3],
-      ['prog_franco_tech', 'sys_franco', 'et_franco_tech', 'FR-TECH', 'Enseignement Technique (1ère–7ème Année)', 'fr', 'francophone_technical', JSON.stringify({ theoryWeight: 35, practicalWeight: 45, caWeight: 20 }), francoScale, 50, 4],
-    ];
-    for (const p of programmes) {
-      await dbExecute(
-        `INSERT INTO academic_programmes (id, school_id, education_system_id, education_type_id, code, name, language, report_format, assessment_config_json, grading_scale_json, promotion_pass_average, is_active, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-        [p[0], sid, p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], now, now]
-      );
-    }
-
-    // General Sections & Series
-    const sectionsSeed = [
-      ['sec_ang_sci', 'prog_anglo_gen', 'sys_anglo', 'et_anglo_gen', 'SCI', 'Science', 'Physical, Chemical, Mathematical, and Biological Sciences', 1],
-      ['sec_ang_art', 'prog_anglo_gen', 'sys_anglo', 'et_anglo_gen', 'ART', 'Arts', 'Arts, Humanities, Literature, Economics & Commercial tracks', 2],
-      ['sec_fr_sera', 'prog_franco_gen', 'sys_franco', 'et_franco_gen', 'SER-A', 'Série A', 'Lettres, Philosophie et Langues Vivantes', 3],
-      ['sec_fr_serc', 'prog_franco_gen', 'sys_franco', 'et_franco_gen', 'SER-C', 'Série C', 'Mathématiques et Sciences Physiques', 4],
-      ['sec_fr_serd', 'prog_franco_gen', 'sys_franco', 'et_franco_gen', 'SER-D', 'Série D', 'Sciences de la Vie et de la Terre & Mathématiques', 5],
-    ];
-    for (const s of sectionsSeed) {
-      await dbExecute(
-        `INSERT INTO academic_sections (id, school_id, programme_id, education_system_id, education_type_id, code, name, description, is_active, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-        [s[0], sid, s[1], s[2], s[3], s[4], s[5], s[6], s[7], now, now]
-      );
-    }
-
-    // Subsections
-    const subsectionsSeed = [
-      ['subsec_ang_phy', 'sec_ang_sci', 'PHY-SCI', 'Physical Sciences', 'Mathematics, Physics, Chemistry & Further Math track', 1],
-      ['subsec_ang_bio', 'sec_ang_sci', 'BIO-SCI', 'Biological Sciences', 'Biology, Chemistry, Physics & Mathematics track', 2],
-      ['subsec_ang_hum', 'sec_ang_art', 'ART-HUM', 'Arts & Humanities', 'History, Literature, Geography & Religious Studies', 3],
-      ['subsec_ang_com', 'sec_ang_art', 'ART-COM', 'Commercial', 'Economics, Accounting, Commerce & Mathematics', 4],
-    ];
-    for (const sub of subsectionsSeed) {
-      await dbExecute(
-        `INSERT INTO academic_subsections (id, school_id, section_id, code, name, description, is_active, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-        [sub[0], sid, sub[1], sub[2], sub[3], sub[4], sub[5], now, now]
-      );
-    }
-
-    // Technical Trades (Anglophone 7 required trades + Francophone 7 trades)
-    const angloWeights = JSON.stringify({ theory: 35, practical: 45, ca: 20 });
-    const francoWeights = JSON.stringify({ theory: 35, practical: 45, ca: 20 });
-    const tradesSeed = [
-      ['trd_ang_bc', 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', 'BC', 'Building Construction', 'en', 'Masonry, concrete technology, structural drafting, and site surveying', 'Masonry & Civil Workshop', 'Theodolite, Concrete Mixer, Surveying Kit', angloWeights, 1],
-      ['trd_ang_mm', 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', 'MM', 'Moto Mechanics', 'en', 'Internal combustion engines, motorcycle & automotive diagnostics, transmission systems', 'Automotive & Moto Bay', 'Engine Hoist, Diagnostic Scanner, Compression Tester', angloWeights, 2],
-      ['trd_ang_he', 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', 'HE', 'Home Economics', 'en', 'Nutrition, food science, hospitality management, and textile crafts', 'Culinary & Domestic Science Lab', 'Industrial Ovens, Food Lab Stations, Measuring Kits', angloWeights, 3],
-      ['trd_ang_eps', 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', 'EPS', 'Electrical Power System', 'en', 'Electrical installations, power distribution, switchgear, and industrial automation', 'Electrical & Power Lab', 'Oscilloscopes, Multimeters, Three-Phase Panels', angloWeights, 4],
-      ['trd_ang_bt', 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', 'BT', 'Bespoke Tailoring', 'en', 'Pattern drafting, garment construction, fashion fitting, and industrial sewing', 'Apparel & Tailoring Studio', 'Industrial Overlock Machines, Cutting Tables, Mannequins', angloWeights, 5],
-      ['trd_ang_c', 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', 'C', 'Carpentry', 'en', 'Timber joinery, furniture fabrication, cabinetmaking, and CAD woodworking', 'Woodwork & Joinery Workshop', 'Planers, Table Saws, Router Tables, Hand Planes', angloWeights, 6],
-      ['trd_ang_p', 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', 'P', 'Plumbing', 'en', 'Sanitary engineering, pipefitting, hydronic systems, and water supply networks', 'Plumbing & Hydraulics Lab', 'Pipe Threaders, Pressure Testers, Soldering Stations', angloWeights, 7],
-      ['trd_fr_cb', 'sys_franco', 'et_franco_tech', 'prog_franco_tech', 'CB', 'Construction Bâtiment', 'fr', 'Maçonnerie, béton armé, topographie et dessin de bâtiment', 'Atelier Génie Civil', 'Bétonnière, Niveau Optique, Équipement Coffrage', francoWeights, 8],
-      ['trd_fr_mm', 'sys_franco', 'et_franco_tech', 'prog_franco_tech', 'MM-FR', 'Mécanique Moto', 'fr', 'Moteurs thermiques, systèmes d\'allumage et maintenance motocycles', 'Atelier Mécanique', 'Banc d\'Essai Moteur, Multimètres, Outillage Pneumatique', francoWeights, 9],
-      ['trd_fr_esf', 'sys_franco', 'et_franco_tech', 'prog_franco_tech', 'ESF', 'Économie Sociale et Familiale', 'fr', 'Nutrition, hygiène, gestion familiale et arts culinaires', 'Laboratoire ESF', 'Cuisines Pédagogiques, Équipement Diététique', francoWeights, 10],
-      ['trd_fr_esp', 'sys_franco', 'et_franco_tech', 'prog_franco_tech', 'ESP', 'Électricité et Systèmes de Puissance', 'fr', 'Installations électriques, machines tournantes et distribution HT/BT', 'Atelier Électrotechnique', 'Platines Triphasées, Oscilloscopes, Relais Industriels', francoWeights, 11],
-      ['trd_fr_cout', 'sys_franco', 'et_franco_tech', 'prog_franco_tech', 'COUT', 'Couture', 'fr', 'Patronage, coupe, confection sur mesure et finition textile', 'Atelier Couture', 'Surjeteuses Industrielles, Tables de Coupe', francoWeights, 12],
-      ['trd_fr_men', 'sys_franco', 'et_franco_tech', 'prog_franco_tech', 'MEN', 'Menuiserie', 'fr', 'Menuiserie bois, ébénisterie, charpente et finition', 'Atelier Menuiserie', 'Dégauchisseuses, Toupie, Scies à Ruban', francoWeights, 13],
-      ['trd_fr_plb', 'sys_franco', 'et_franco_tech', 'prog_franco_tech', 'PLB', 'Plomberie', 'fr', 'Installations sanitaires, tuyauterie et réseaux hydrauliques', 'Atelier Plomberie', 'Cintreuses, Filières, Testeurs de Pression', francoWeights, 14],
-    ];
-    for (const t of tradesSeed) {
-      await dbExecute(
-        `INSERT INTO technical_trades (id, school_id, education_system_id, education_type_id, programme_id, code, name, language, description, facilities_required, equipment_required, assessment_weights_json, grading_scale_json, status, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'active', ?, ?, ?)`,
-        [t[0], sid, t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11], now, now]
-      );
-    }
-
-    // Class Levels across all 4 Cameroon programmes (do NOT touch lvl_g9..lvl_g12)
-    const camLevels = [
-      ['lvl_ang_f1', 'Form 1', 'F1', 1, 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', null, null],
-      ['lvl_ang_f2', 'Form 2', 'F2', 2, 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', null, null],
-      ['lvl_ang_f3', 'Form 3', 'F3', 3, 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', null, null],
-      ['lvl_ang_f4', 'Form 4', 'F4', 4, 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', null, null],
-      ['lvl_ang_f5', 'Form 5', 'F5', 5, 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', null, null],
-      ['lvl_ang_ls', 'Lower Sixth', 'L6', 6, 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', null, null],
-      ['lvl_ang_us', 'Upper Sixth', 'U6', 7, 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', null, null],
-
-      ['lvl_fr_6e', '6ème', '6E', 1, 'sys_franco', 'et_franco_gen', 'prog_franco_gen', null, null],
-      ['lvl_fr_5e', '5ème', '5E', 2, 'sys_franco', 'et_franco_gen', 'prog_franco_gen', null, null],
-      ['lvl_fr_4e', '4ème', '4E', 3, 'sys_franco', 'et_franco_gen', 'prog_franco_gen', null, null],
-      ['lvl_fr_3e', '3ème', '3E', 4, 'sys_franco', 'et_franco_gen', 'prog_franco_gen', null, null],
-      ['lvl_fr_2nd', 'Seconde', '2ND', 5, 'sys_franco', 'et_franco_gen', 'prog_franco_gen', null, null],
-      ['lvl_fr_1ere', 'Première', '1ERE', 6, 'sys_franco', 'et_franco_gen', 'prog_franco_gen', null, null],
-      ['lvl_fr_tle', 'Terminale', 'TLE', 7, 'sys_franco', 'et_franco_gen', 'prog_franco_gen', null, null],
-
-      ['lvl_ang_y1', 'Year 1', 'Y1', 1, 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', null, null],
-      ['lvl_ang_y2', 'Year 2', 'Y2', 2, 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', null, null],
-      ['lvl_ang_y3', 'Year 3', 'Y3', 3, 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', null, null],
-      ['lvl_ang_y4', 'Year 4', 'Y4', 4, 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', null, null],
-      ['lvl_ang_y5', 'Year 5', 'Y5', 5, 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', null, null],
-      ['lvl_ang_y6', 'Year 6', 'Y6', 6, 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', null, null],
-      ['lvl_ang_y7', 'Year 7', 'Y7', 7, 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', null, null],
-
-      ['lvl_fr_y1', 'Première Année', '1A', 1, 'sys_franco', 'et_franco_tech', 'prog_franco_tech', null, null],
-      ['lvl_fr_y2', 'Deuxième Année', '2A', 2, 'sys_franco', 'et_franco_tech', 'prog_franco_tech', null, null],
-      ['lvl_fr_y3', 'Troisième Année', '3A', 3, 'sys_franco', 'et_franco_tech', 'prog_franco_tech', null, null],
-      ['lvl_fr_y4', 'Quatrième Année', '4A', 4, 'sys_franco', 'et_franco_tech', 'prog_franco_tech', null, null],
-      ['lvl_fr_y5', 'Cinquième Année', '5A', 5, 'sys_franco', 'et_franco_tech', 'prog_franco_tech', null, null],
-      ['lvl_fr_y6', 'Sixième Année', '6A', 6, 'sys_franco', 'et_franco_tech', 'prog_franco_tech', null, null],
-      ['lvl_fr_y7', 'Septième Année', '7A', 7, 'sys_franco', 'et_franco_tech', 'prog_franco_tech', null, null],
-    ];
-    for (const l of camLevels) {
-      await dbExecute(
-        `INSERT INTO class_levels (id, school_id, name, code, numeric_level, education_system_id, education_type_id, programme_id, section_id, trade_id, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
-        [l[0], sid, l[1], l[2], l[3], l[4], l[5], l[6], l[7], l[8]]
-      );
-    }
-
-    // Starter Cameroon Class Sections
-    const camSections = [
-      ['sec_ang_f1a', 'lvl_ang_f1', 'Form 1 A', 'General', 'Block A-101', 40, 45, 'stf_008', 'Dr. Leonard Euler', 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', null, null, null],
-      ['sec_ang_l6s', 'lvl_ang_ls', 'Lower Sixth Science', 'Physical Sciences', 'Science Block S-1', 35, 42, 'stf_009', 'Prof. Rosalind Franklin', 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', 'sec_ang_sci', 'subsec_ang_phy', null],
-      ['sec_ang_l6a', 'lvl_ang_ls', 'Lower Sixth Arts', 'Arts & Humanities', 'Arts Wing A-2', 35, 42, 'stf_002', 'Dr. Arthur Pendelton', 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', 'sec_ang_art', 'subsec_ang_hum', null],
-      ['sec_ang_y1_eps', 'lvl_ang_y1', 'Year 1 Electrical Power System', 'EPS Trade', 'Electrical Lab 1', 30, 35, 'stf_008', 'Dr. Leonard Euler', 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', null, null, 'trd_ang_eps'],
-      ['sec_ang_y1_bc', 'lvl_ang_y1', 'Year 1 Building Construction', 'BC Trade', 'Civil Workshop', 30, 35, 'stf_013', 'Carlos Mendez', 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', null, null, 'trd_ang_bc'],
-      ['sec_fr_6ea', 'lvl_fr_6e', '6ème A', 'Tronc Commun', 'Bâtiment B-101', 40, 45, 'stf_008', 'Dr. Leonard Euler', 'sys_franco', 'et_franco_gen', 'prog_franco_gen', null, null, null],
-      ['sec_fr_tle_c', 'lvl_fr_tle', 'Terminale C', 'Série C', 'Bâtiment B-204', 35, 40, 'stf_009', 'Prof. Rosalind Franklin', 'sys_franco', 'et_franco_gen', 'prog_franco_gen', 'sec_fr_serc', null, null],
-      ['sec_fr_y1_cb', 'lvl_fr_y1', '1ère Année Construction Bâtiment', 'Filière CB', 'Atelier Génie Civil', 30, 35, 'stf_013', 'Carlos Mendez', 'sys_franco', 'et_franco_tech', 'prog_franco_tech', null, null, 'trd_fr_cb'],
-    ];
-    for (const cs of camSections) {
-      await dbExecute(
-        `INSERT INTO class_sections (id, school_id, class_level_id, name, stream_name, room_number, capacity, max_enrollment, class_teacher_id, class_teacher_name, academic_year_id, education_system_id, education_type_id, programme_id, section_id, subsection_id, trade_id, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ay_2025', ?, ?, ?, ?, ?, ?, 'active')`,
-        [cs[0], sid, cs[1], cs[2], cs[3], cs[4], cs[5], cs[6], cs[7], cs[8], cs[9], cs[10], cs[11], cs[12], cs[13], cs[14]]
-      );
-    }
-
-    // Anglophone General, Francophone General & Technical Subjects (including examples with optional code omitted)
-    const camSubjects = [
-      // Anglophone General
-      ['sub_ang_math', 'MTH-ANG', 'Mathematics', 'Mathematics & Computer Science', 'core', 1, 5, 'sys_anglo', 'et_anglo_gen', 'en', 'theory', 5, 160, '36 Weeks'],
-      ['sub_ang_eng', 'ENG-ANG', 'English Language', 'Humanities & Rhetoric', 'core', 1, 5, 'sys_anglo', 'et_anglo_gen', 'en', 'theory', 5, 160, '36 Weeks'],
-      ['sub_ang_fre', 'FRE-ANG', 'French', 'Humanities & Rhetoric', 'core', 1, 3, 'sys_anglo', 'et_anglo_gen', 'en', 'theory', 3, 96, '36 Weeks'],
-      ['sub_ang_phy', 'PHY-ANG', 'Physics', 'Natural & Physical Sciences', 'core', 1, 4, 'sys_anglo', 'et_anglo_gen', 'en', 'both', 4, 128, '36 Weeks'],
-      ['sub_ang_che', 'CHE-ANG', 'Chemistry', 'Natural & Physical Sciences', 'core', 1, 4, 'sys_anglo', 'et_anglo_gen', 'en', 'both', 4, 128, '36 Weeks'],
-      ['sub_ang_bio', 'BIO-ANG', 'Biology', 'Natural & Physical Sciences', 'core', 1, 4, 'sys_anglo', 'et_anglo_gen', 'en', 'both', 4, 128, '36 Weeks'],
-      ['sub_ang_cs', 'CSC-ANG', 'Computer Science', 'Mathematics & Computer Science', 'elective', 0, 4, 'sys_anglo', 'et_anglo_gen', 'en', 'both', 4, 128, '36 Weeks'],
-      ['sub_ang_geo', '', 'Geography', 'Social Studies & Civics', 'elective', 0, 3, 'sys_anglo', 'et_anglo_gen', 'en', 'theory', 3, null, ''],
-      ['sub_ang_his', '', 'History', 'Social Studies & Civics', 'elective', 0, 3, 'sys_anglo', 'et_anglo_gen', 'en', 'theory', 3, null, ''],
-      ['sub_ang_eco', 'ECO-ANG', 'Economics', 'Social Studies & Civics', 'elective', 0, 4, 'sys_anglo', 'et_anglo_gen', 'en', 'theory', 4, 120, '36 Weeks'],
-      ['sub_ang_lit', 'LIT-ANG', 'Literature in English', 'Humanities & Rhetoric', 'elective', 0, 3, 'sys_anglo', 'et_anglo_gen', 'en', 'theory', 3, 96, '36 Weeks'],
-      ['sub_ang_rel', '', 'Religious Studies', 'Humanities & Rhetoric', 'elective', 0, 2, 'sys_anglo', 'et_anglo_gen', 'en', 'theory', null, null, ''],
-      ['sub_ang_fmath', 'FMTH-ANG', 'Further Mathematics', 'Mathematics & Computer Science', 'elective', 0, 5, 'sys_anglo', 'et_anglo_gen', 'en', 'theory', 5, 160, '36 Weeks'],
-
-      // Anglophone Technical
-      ['sub_at_td', 'TD-101', 'Technical Drawing', 'Technical Engineering', 'trade_core', 1, 3, 'sys_anglo', 'et_anglo_tech', 'en', 'both', 4, 128, '36 Weeks'],
-      ['sub_at_wp', 'WP-102', 'Workshop Practice', 'Technical Engineering', 'trade_practical', 1, 5, 'sys_anglo', 'et_anglo_tech', 'en', 'workshop', 6, 192, '36 Weeks'],
-      ['sub_at_tt', 'TT-103', 'Trade Theory & Technology', 'Technical Engineering', 'trade_core', 1, 4, 'sys_anglo', 'et_anglo_tech', 'en', 'theory', 4, 128, '36 Weeks'],
-      ['sub_at_eps', 'EPS-201', 'Power Distribution & Switchgear', 'Technical Engineering', 'trade_practical', 1, 5, 'sys_anglo', 'et_anglo_tech', 'en', 'both', 6, 192, '36 Weeks'],
-      ['sub_at_ent', '', 'Entrepreneurship & Workshop Safety', 'Technical Engineering', 'trade_elective', 0, 2, 'sys_anglo', 'et_anglo_tech', 'en', 'theory', null, null, ''],
-
-      // Francophone General
-      ['sub_fr_math', 'MAT-FR', 'Mathématiques', 'Mathematics & Computer Science', 'core', 1, 5, 'sys_franco', 'et_franco_gen', 'fr', 'theory', 5, 160, '36 Semaines'],
-      ['sub_fr_fra', 'FRA-FR', 'Français', 'Humanities & Rhetoric', 'core', 1, 5, 'sys_franco', 'et_franco_gen', 'fr', 'theory', 5, 160, '36 Semaines'],
-      ['sub_fr_ang', 'ANG-FR', 'Anglais', 'Humanities & Rhetoric', 'core', 1, 3, 'sys_franco', 'et_franco_gen', 'fr', 'theory', 3, 96, '36 Semaines'],
-      ['sub_fr_phy', 'PHY-FR', 'Physique', 'Natural & Physical Sciences', 'core', 1, 4, 'sys_franco', 'et_franco_gen', 'fr', 'both', 4, 128, '36 Semaines'],
-      ['sub_fr_chi', 'CHI-FR', 'Chimie', 'Natural & Physical Sciences', 'core', 1, 3, 'sys_franco', 'et_franco_gen', 'fr', 'both', 3, 96, '36 Semaines'],
-      ['sub_fr_svt', 'SVT-FR', 'Sciences de la Vie et de la Terre (SVT)', 'Natural & Physical Sciences', 'core', 1, 4, 'sys_franco', 'et_franco_gen', 'fr', 'both', 4, 128, '36 Semaines'],
-      ['sub_fr_inf', 'INF-FR', 'Informatique', 'Mathematics & Computer Science', 'elective', 0, 3, 'sys_franco', 'et_franco_gen', 'fr', 'practical', 3, 96, '36 Semaines'],
-      ['sub_fr_hg', 'HG-FR', 'Histoire-Géographie', 'Social Studies & Civics', 'core', 1, 3, 'sys_franco', 'et_franco_gen', 'fr', 'theory', 3, 96, '36 Semaines'],
-      ['sub_fr_phi', '', 'Philosophie', 'Humanities & Rhetoric', 'core', 1, 4, 'sys_franco', 'et_franco_gen', 'fr', 'theory', 4, null, ''],
-      ['sub_fr_eco', 'ECO-FR', 'Économie', 'Social Studies & Civics', 'elective', 0, 3, 'sys_franco', 'et_franco_gen', 'fr', 'theory', 3, 96, '36 Semaines'],
-      ['sub_fr_ecm', '', 'Éducation à la Citoyenneté et à la Morale (ECM)', 'Social Studies & Civics', 'core', 1, 2, 'sys_franco', 'et_franco_gen', 'fr', 'theory', null, null, ''],
-
-      // Francophone Technical
-      ['sub_ft_dt', 'DT-FR', 'Dessin Technique', 'Technical Engineering', 'trade_core', 1, 3, 'sys_franco', 'et_franco_tech', 'fr', 'both', 4, 128, '36 Semaines'],
-      ['sub_ft_tp', 'TP-FR', 'Travaux Pratiques d\'Atelier', 'Technical Engineering', 'trade_practical', 1, 5, 'sys_franco', 'et_franco_tech', 'fr', 'workshop', 6, 192, '36 Semaines'],
-      ['sub_ft_tech', 'TECH-FR', 'Technologie Professionnelle', 'Technical Engineering', 'trade_core', 1, 4, 'sys_franco', 'et_franco_tech', 'fr', 'theory', 4, 128, '36 Semaines'],
-    ];
-
-    for (const s of camSubjects) {
-      await dbExecute(
-        `INSERT INTO subjects (id, school_id, code, name, department, category, is_compulsory, default_coefficient, pass_mark_percentage, education_system_id, education_type_id, language, theory_practical_type, weekly_hours, total_hours, course_duration, is_archived, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 50, ?, ?, ?, ?, ?, ?, ?, 0, 'active')`,
-        [s[0], sid, s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13]]
-      );
-    }
-
-    // Optional Subject Equivalencies (kept independent—never merged)
-    await dbExecute(
-      `INSERT INTO subject_equivalencies (id, school_id, subject_id, equivalent_subject_id, mapping_notes, created_at)
-       VALUES ('eq_math', ?, 'sub_ang_math', 'sub_fr_math', 'Cross-system equivalency: Anglophone Mathematics <-> Francophone Mathématiques (independent student records)', ?)`,
-      [sid, now]
-    );
-    await dbExecute(
-      `INSERT INTO subject_equivalencies (id, school_id, subject_id, equivalent_subject_id, mapping_notes, created_at)
-       VALUES ('eq_phy', ?, 'sub_ang_phy', 'sub_fr_phy', 'Cross-system equivalency: Anglophone Physics <-> Francophone Physique', ?)`,
-      [sid, now]
-    );
-
-    // Class-Specific Subject Allocations & Coefficients (proving different coefficients per class/section)
-    const allocs: Array<[string, string, string, string, string | null, string | null, string | null, string, string | null, string, number, number, string, number, number, number, number, number]> = [
-      // Form 1 (Mathematics coeff 4, English coeff 4, French coeff 3)
-      ['csa_f1_math', 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', null, null, null, 'lvl_ang_f1', 'sec_ang_f1a', 'sub_ang_math', 4, 1, 'ca_exam', 30, 70, 100, 0, 0],
-      ['csa_f1_eng', 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', null, null, null, 'lvl_ang_f1', 'sec_ang_f1a', 'sub_ang_eng', 4, 1, 'ca_exam', 30, 70, 100, 0, 0],
-      ['csa_f1_fre', 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', null, null, null, 'lvl_ang_f1', 'sec_ang_f1a', 'sub_ang_fre', 3, 1, 'ca_exam', 30, 70, 100, 0, 0],
-      ['csa_f1_geo', 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', null, null, null, 'lvl_ang_f1', 'sec_ang_f1a', 'sub_ang_geo', 2, 0, 'ca_exam', 30, 70, 100, 0, 0],
-
-      // Lower Sixth Science (Physics coeff 5, Math coeff 5, Chemistry coeff 5)
-      ['csa_l6s_math', 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', 'sec_ang_sci', 'subsec_ang_phy', null, 'lvl_ang_ls', 'sec_ang_l6s', 'sub_ang_math', 5, 1, 'ca_exam', 30, 70, 100, 0, 0],
-      ['csa_l6s_phy', 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', 'sec_ang_sci', 'subsec_ang_phy', null, 'lvl_ang_ls', 'sec_ang_l6s', 'sub_ang_phy', 5, 1, 'theory_practical', 25, 75, 70, 30, 0],
-      ['csa_l6s_che', 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', 'sec_ang_sci', 'subsec_ang_phy', null, 'lvl_ang_ls', 'sec_ang_l6s', 'sub_ang_che', 5, 1, 'theory_practical', 25, 75, 70, 30, 0],
-
-      // Lower Sixth Arts (Literature coeff 5, History coeff 5, Economics coeff 5)
-      ['csa_l6a_lit', 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', 'sec_ang_art', 'subsec_ang_hum', null, 'lvl_ang_ls', 'sec_ang_l6a', 'sub_ang_lit', 5, 1, 'ca_exam', 30, 70, 100, 0, 0],
-      ['csa_l6a_his', 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', 'sec_ang_art', 'subsec_ang_hum', null, 'lvl_ang_ls', 'sec_ang_l6a', 'sub_ang_his', 5, 1, 'ca_exam', 30, 70, 100, 0, 0],
-      ['csa_l6a_eco', 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', 'sec_ang_art', 'subsec_ang_hum', null, 'lvl_ang_ls', 'sec_ang_l6a', 'sub_ang_eco', 5, 1, 'ca_exam', 30, 70, 100, 0, 0],
-
-      // Technical Year 1 Electrical Power System (EPS)
-      ['csa_y1_eps_main', 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', null, null, 'trd_ang_eps', 'lvl_ang_y1', 'sec_ang_y1_eps', 'sub_at_eps', 6, 1, 'technical_trade', 20, 80, 40, 40, 20],
-      ['csa_y1_eps_wp', 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', null, null, 'trd_ang_eps', 'lvl_ang_y1', 'sec_ang_y1_eps', 'sub_at_wp', 5, 1, 'technical_trade', 20, 80, 20, 40, 40],
-      ['csa_y1_eps_td', 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', null, null, 'trd_ang_eps', 'lvl_ang_y1', 'sec_ang_y1_eps', 'sub_at_td', 3, 1, 'theory_practical', 30, 70, 50, 50, 0],
-
-      // Francophone Terminale C
-      ['csa_tle_math', 'sys_franco', 'et_franco_gen', 'prog_franco_gen', 'sec_fr_serc', null, null, 'lvl_fr_tle', 'sec_fr_tle_c', 'sub_fr_math', 6, 1, 'ca_exam', 30, 70, 100, 0, 0],
-      ['csa_tle_phy', 'sys_franco', 'et_franco_gen', 'prog_franco_gen', 'sec_fr_serc', null, null, 'lvl_fr_tle', 'sec_fr_tle_c', 'sub_fr_phy', 5, 1, 'theory_practical', 30, 70, 75, 25, 0],
-      ['csa_tle_phi', 'sys_franco', 'et_franco_gen', 'prog_franco_gen', 'sec_fr_serc', null, null, 'lvl_fr_tle', 'sec_fr_tle_c', 'sub_fr_phi', 2, 1, 'ca_exam', 30, 70, 100, 0, 0],
-
-      // Francophone 1ère Année Construction Bâtiment
-      ['csa_fr_cb_tp', 'sys_franco', 'et_franco_tech', 'prog_franco_tech', null, null, 'trd_fr_cb', 'lvl_fr_y1', 'sec_fr_y1_cb', 'sub_ft_tp', 5, 1, 'technical_trade', 20, 80, 20, 40, 40],
-      ['csa_fr_cb_dt', 'sys_franco', 'et_franco_tech', 'prog_franco_tech', null, null, 'trd_fr_cb', 'lvl_fr_y1', 'sec_fr_y1_cb', 'sub_ft_dt', 3, 1, 'theory_practical', 30, 70, 50, 50, 0],
-    ];
-
-    for (const a of allocs) {
-      await dbExecute(
-        `INSERT INTO class_subject_allocations (
-           id, school_id, academic_year_id, education_system_id, education_type_id, programme_id,
-           section_id, subsection_id, trade_id, class_level_id, class_section_id, subject_id,
-           coefficient, is_compulsory, assessment_method, ca_weight, exam_weight,
-           theory_weight, practical_weight, workshop_weight, status, created_at, updated_at
-         ) VALUES (?, ?, 'ay_2025', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-        [a[0], sid, a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], now, now]
-      );
-    }
-  }
-
-  // D. Fee Categories
-  const feeCatCount = await dbQueryOne<{ c: number | string }>(
-    `SELECT CAST(COUNT(*) AS INTEGER) as c FROM fee_categories WHERE school_id = ?`,
-    [sid]
-  );
-  if (Number(feeCatCount?.c || 0) === 0) {
-    const cats = [
-      ['fc_adm', 'ADM', 'Admission Application Fee', 'admission', 'One-time entrance screening and admission dossier processing'],
-      ['fc_reg', 'REG', 'New Student Registration Fee', 'registration', 'Initial institutional enrollment, badge, and file registration'],
-      ['fc_rereg', 'REREG', 'Returning Student Re-Registration Fee', 're_registration', 'Annual continuing student seat confirmation and dossier renewal'],
-      ['fc_tuit', 'TUIT', 'Annual Tuition Fee', 'tuition', 'Core annual academic instruction fee'],
-      ['fc_term', 'TERM', 'Termly / Semester Tuition Installment', 'termly', 'Structured period installment schedule'],
-      ['fc_exam', 'EXAM', 'Official Examination & Mock Fee', 'exam', 'Internal mock, GCE/BEPC/Probatoire/Baccalauréat & Trade exam registration'],
-      ['fc_lab', 'LAB', 'Science & ICT Laboratory Fee', 'lab', 'Physics, Chemistry, Biology & Computer Lab consumables'],
-      ['fc_prac', 'PRAC', 'Technical Practical & Workshop Fee', 'workshop', 'Trade workshop tools, safety gear, and consumable materials'],
-      ['fc_dev', 'DEV', 'PTA / Campus Development Levy', 'development', 'Campus maintenance, infrastructure & utilities'],
-      ['fc_lib', 'LIB', 'Library & Digital Resource Fee', 'library', 'Physical library borrowing and digital textbooks'],
-      ['fc_trans', 'TRANS', 'School Transport Fee', 'transport', 'Optional campus shuttle route subscription'],
-      ['fc_late', 'LATE', 'Late Payment Surcharge', 'late_fee', 'Penalty applied after configured installment grace period expires'],
-    ];
-    for (const [id, code, name, type, desc] of cats) {
-      await dbExecute(
-        `INSERT INTO fee_categories (id, school_id, code, name, category_type, description, is_active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-        [id, sid, code, name, type, desc, now, now]
-      );
-    }
-  }
-
-  // E. Published Cameroon Fee Structures (alongside existing fs_g9 & fs_g10)
-  const fsCamCheck = await dbQueryOne<{ id: string }>(`SELECT id FROM fee_structures WHERE id = 'fs_ang_f1'`);
-  if (!fsCamCheck) {
-    const camFees = [
-      ['fs_ang_f1', 'Form 1 Anglophone General Fee Schedule', 'lvl_ang_f1', 'sys_anglo', 'et_anglo_gen', 'prog_anglo_gen', null, null, null, 'fc_tuit', 25000, 15000, 145000, 10000, 10000, 0, 0, 10000, 5000, 0, 0, 'XAF', 3, JSON.stringify([{ label: 'Registration + 1st Installment', percentage: 45, dueDate: '2025-09-15' }, { label: '2nd Installment', percentage: 35, dueDate: '2026-01-10' }, { label: 'Final Clearance', percentage: 20, dueDate: '2026-03-31' }]), '2026-03-31'],
-      ['fs_ang_eps', 'Year 1 Electrical Power System (EPS) Technical Schedule', 'lvl_ang_y1', 'sys_anglo', 'et_anglo_tech', 'prog_anglo_tech', null, null, 'trd_ang_eps', 'fc_prac', 30000, 20000, 175000, 15000, 15000, 25000, 30000, 10000, 5000, 0, 0, 'XAF', 3, JSON.stringify([{ label: 'Registration + Workshop Deposit', percentage: 50, dueDate: '2025-09-15' }, { label: '2nd Installment', percentage: 30, dueDate: '2026-01-15' }, { label: 'Final Trade Clearance', percentage: 20, dueDate: '2026-03-31' }]), '2026-03-31'],
-      ['fs_fr_6e', '6ème Enseignement Général Francophone', 'lvl_fr_6e', 'sys_franco', 'et_franco_gen', 'prog_franco_gen', null, null, null, 'fc_tuit', 25000, 15000, 145000, 10000, 10000, 0, 0, 10000, 5000, 0, 0, 'XAF', 3, JSON.stringify([{ label: 'Inscription + 1ère Tranche', percentage: 45, dueDate: '2025-09-15' }, { label: '2ème Tranche', percentage: 35, dueDate: '2026-01-10' }, { label: '3ème Tranche', percentage: 20, dueDate: '2026-03-31' }]), '2026-03-31'],
-    ];
-    for (const f of camFees) {
-      await dbExecute(
-        `INSERT INTO fee_structures (
-           id, school_id, name, class_level_id, academic_year_id,
-           education_system_id, education_type_id, programme_id, section_id, subsection_id, trade_id, fee_category_id,
-           registration_fee, re_registration_fee, tuition_amount, lab_fee, exam_fee, practical_fee, workshop_fee,
-           development_fee, library_fee, transport_fee, other_fees, currency, installments_allowed,
-           installment_policy_json, grace_period_days, late_fee_amount, due_date, student_category, status, published_at, version, created_at
-         ) VALUES (?, ?, ?, ?, 'ay_2025', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 7, 5000, ?, 'all', 'published', ?, 1, ?)`,
-        [f[0], sid, f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11], f[12], f[13], f[14], f[15], f[16], f[17], f[18], f[19], f[20], f[21], f[22], f[23], f[24], now, now]
-      );
-    }
-  }
-
-  // F. Bilingual Official Receipt Templates (English & French)
-  const rcpTplCount = await dbQueryOne<{ c: number | string }>(
-    `SELECT CAST(COUNT(*) AS INTEGER) as c FROM receipt_templates WHERE school_id = ?`,
-    [sid]
-  );
-  if (Number(rcpTplCount?.c || 0) === 0) {
-    await dbExecute(
-      `INSERT INTO receipt_templates (
-         id, school_id, name, language, receipt_title, number_prefix, page_size,
-         primary_color, accent_color, header_text, footer_text,
-         show_logo, show_motto, show_contacts, show_qr_code, show_signature, is_active, version, created_by, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 1, 1, 1, 1, ?, ?, ?)`,
-      [
-        'rcpt_en_v1',
-        sid,
-        'Official Anglophone Fee Receipt (EN)',
-        'en',
-        'OFFICIAL SCHOOL FEE PAYMENT RECEIPT',
-        'RCP',
-        'A4',
-        '#1e3a8a',
-        '#0f172a',
-        'OFFICE OF THE SCHOOL BURSAR — VERIFIED INSTITUTIONAL PAYMENT RECEIPT',
-        'Official receipt valid only with Bursar digital signature and QR verification code.',
-        'usr_director_01',
-        now,
-        now,
-      ]
-    );
-    await dbExecute(
-      `INSERT INTO receipt_templates (
-         id, school_id, name, language, receipt_title, number_prefix, page_size,
-         primary_color, accent_color, header_text, footer_text,
-         show_logo, show_motto, show_contacts, show_qr_code, show_signature, is_active, version, created_by, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 1, 1, 1, 1, ?, ?, ?)`,
-      [
-        'rcpt_fr_v1',
-        sid,
-        'Reçu Officiel de Paiement Scolaire (FR)',
-        'fr',
-        'REÇU OFFICIEL DE PAIEMENT DES FRAIS SCOLAIRES',
-        'REC',
-        'A4',
-        '#0f766e',
-        '#0f172a',
-        "BUREAU DE L'INTENDANCE — REÇU OFFICIEL CERTIFIÉ PAR L'ÉTABLISSEMENT",
-        "Reçu officiel valable uniquement avec la signature numérique de l'Intendant et le code QR.",
-        'usr_director_01',
-        now,
-        now,
-      ]
-    );
-  }
-}
+// Removed legacy demo seedCameroonAcademicAndFees() — new tenants start clean upon subscription approval.
 
 export async function ensureSchoolGradingAndBankSeeds(schoolId: string, now = new Date().toISOString()) {
   const existingScale = await dbQueryOne<{ id: string }>(
@@ -2294,7 +1599,7 @@ export async function ensureReportCardGovernanceSeeds(now = new Date().toISOStri
   }
 }
 
-export const PLATFORM_SEED_VERSION = '2026-12-29-v10';
+export const PLATFORM_SEED_VERSION = '2026-12-31-v11-clean';
 
 export async function seedWhatsappDefaults(): Promise<void> {
   const now = new Date().toISOString();
@@ -2774,12 +2079,11 @@ export async function seedEducationLevelDefaults(): Promise<void> {
     ).catch(() => {});
   }
 
-  // 4. Assign education levels to existing schools safely (preserve secondary for ALL; enable full trio on Oakridge)
+  // 4. Assign education levels to real tenant schools safely (enable Nursery, Primary & Secondary by default)
   const schools = await dbQueryAll<{ id: string }>(`SELECT id FROM schools`).catch(() => []);
   for (const sch of schools) {
-    const isOakridge = sch.id === 'sch_oakridge';
+    if (DEMO_SCHOOL_IDS.includes(sch.id)) continue;
     for (const lvl of levels) {
-      const enabled = lvl.code === 'secondary' || isOakridge ? 1 : 0;
       await dbExecute(
         `INSERT INTO school_education_levels (
           id, school_id, education_level_id, education_level_code, is_enabled,
@@ -2788,14 +2092,13 @@ export async function seedEducationLevelDefaults(): Promise<void> {
           attendance_config_json, timetable_config_json, fee_policy_json,
           student_portal_enabled, parent_portal_enabled, module_flags_json,
           updated_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'bilingual', '{}', ?, ?, ?, ?, ?, '{}', ?, 1, '{}', 'system_seed', ?, ?)
+        ) VALUES (?, ?, ?, ?, 1, ?, 'bilingual', '{}', ?, ?, ?, ?, ?, '{}', ?, 1, '{}', 'system_seed', ?, ?)
         ON CONFLICT (school_id, education_level_code) DO NOTHING`,
         [
           `sel_${sch.id}_${lvl.code}`,
           sch.id,
           lvl.id,
           lvl.code,
-          enabled,
           lvl.naming,
           JSON.stringify(lvl.gradingPolicy),
           JSON.stringify(lvl.promotionPolicy),
@@ -2807,86 +2110,6 @@ export async function seedEducationLevelDefaults(): Promise<void> {
           now,
         ]
       ).catch(() => {});
-    }
-
-    // Seed default Nursery/Primary classes & Primary subjects on sch_oakridge ONLY if none exist for that level
-    if (isOakridge) {
-      const existingNur = await dbQueryOne<{ c: number | string }>(
-        `SELECT CAST(COUNT(*) AS INTEGER) as c FROM class_levels WHERE school_id = ? AND education_level_code = 'nursery'`,
-        [sch.id]
-      ).catch(() => ({ c: 0 }));
-      if (Number(existingNur?.c || 0) === 0) {
-        const nurClasses = [
-          { id: 'cl_nur_1', name: 'Nursery 1', code: 'NUR-1', level: 1, min: 3, max: 4 },
-          { id: 'cl_nur_2', name: 'Nursery 2', code: 'NUR-2', level: 2, min: 4, max: 5 },
-          { id: 'cl_nur_3', name: 'Nursery 3', code: 'NUR-3', level: 3, min: 5, max: 6 },
-        ];
-        for (const c of nurClasses) {
-          await dbExecute(
-            `INSERT INTO class_levels (id, school_id, name, code, numeric_level, education_level_code, age_min, age_max, naming_convention, sort_order, is_archived, status)
-             VALUES (?, ?, ?, ?, ?, 'nursery', ?, ?, 'Nursery 1–3', ?, 0, 'active')
-             ON CONFLICT (id) DO NOTHING`,
-            [c.id, sch.id, c.name, c.code, c.level, c.min, c.max, c.level]
-          ).catch(() => {});
-          await dbExecute(
-            `INSERT INTO class_sections (id, school_id, class_level_id, name, stream_name, room_number, capacity, max_enrollment, status)
-             VALUES (?, ?, ?, ?, 'A', ?, 25, 30, 'active')
-             ON CONFLICT (id) DO NOTHING`,
-            [`sec_${c.id}_a`, sch.id, c.id, `${c.name} A`, `N-${c.level}01`]
-          ).catch(() => {});
-        }
-      }
-
-      const existingPri = await dbQueryOne<{ c: number | string }>(
-        `SELECT CAST(COUNT(*) AS INTEGER) as c FROM class_levels WHERE school_id = ? AND education_level_code = 'primary'`,
-        [sch.id]
-      ).catch(() => ({ c: 0 }));
-      if (Number(existingPri?.c || 0) === 0) {
-        for (let i = 1; i <= 6; i++) {
-          const cid = `cl_pri_${i}`;
-          await dbExecute(
-            `INSERT INTO class_levels (id, school_id, name, code, numeric_level, education_level_code, age_min, age_max, naming_convention, sort_order, is_archived, status)
-             VALUES (?, ?, ?, ?, ?, 'primary', ?, ?, 'Class 1–6', ?, 0, 'active')
-             ON CONFLICT (id) DO NOTHING`,
-            [cid, sch.id, `Class ${i}`, `CLS-${i}`, i, 5 + i, 6 + i, i]
-          ).catch(() => {});
-          for (const st of ['A', 'B']) {
-            await dbExecute(
-              `INSERT INTO class_sections (id, school_id, class_level_id, name, stream_name, room_number, capacity, max_enrollment, status)
-               VALUES (?, ?, ?, ?, ?, ?, 35, 45, 'active')
-               ON CONFLICT (id) DO NOTHING`,
-              [`sec_${cid}_${st.toLowerCase()}`, sch.id, cid, `Class ${i} ${st}`, st, `P-${i}${st}`]
-            ).catch(() => {});
-          }
-        }
-      }
-
-      // Seed all 22 bilingual Primary subjects idempotently on sch_oakridge
-      for (const s of RECOMMENDED_PRIMARY_SUBJECTS) {
-        await dbExecute(
-          `INSERT INTO subjects (
-            id, school_id, code, name, name_fr, description, department, category, subject_group,
-            is_compulsory, is_exam_subject, default_coefficient, pass_mark_percentage,
-            weekly_hours, education_level_code, language, theory_practical_type, is_archived, status
-          ) VALUES (?, ?, ?, ?, ?, ?, 'Primary', ?, ?, ?, ?, ?, ?, ?, 'primary', 'bilingual', 'theory', 0, 'active')
-          ON CONFLICT (id) DO NOTHING`,
-          [
-            `sub_${sch.id}_${s.code.toLowerCase()}`,
-            sch.id,
-            s.code,
-            s.name,
-            s.nameFr,
-            s.description,
-            s.isCompulsory ? 'core' : 'elective',
-            s.subjectGroup,
-            s.isCompulsory ? 1 : 0,
-            s.isExamSubject ? 1 : 0,
-            s.defaultCoefficient,
-            s.passMarkPercentage,
-            s.weeklyHours,
-          ]
-        ).catch(() => {});
-      }
     }
 
     // 5. Add new configurable education-level roles safely (non-destructive)
@@ -2977,7 +2200,7 @@ async function ensureCriticalExistingDbSeeds(): Promise<void> {
     dbQueryOne<{ id: string }>(`SELECT id FROM schools ORDER BY created_at ASC LIMIT 1`).catch(() => null),
   ]);
 
-  const targetSchoolId = defaultSchool?.id || 'sch_oakridge';
+  const targetSchoolId = defaultSchool?.id && !DEMO_SCHOOL_IDS.includes(defaultSchool.id) ? defaultSchool.id : 'platform';
   const psaByEmail = new Map<string, any>();
   for (const r of psaRows) psaByEmail.set(String(r.email || '').toLowerCase(), r);
   const userByEmail = new Map<string, any>();
@@ -3411,6 +2634,337 @@ async function ensureCriticalExistingDbSeeds(): Promise<void> {
   await seedEducationLevelDefaults();
 }
 
+const CLEAN_DUTY_POSTS: Array<[string, string, string, string, string, string, number]> = [
+  ['super_admin', 'Super Administrator', 'Platform and institutional master authority', 'all', 'portal_super_admin', 'portal_super_admin', 1],
+  ['principal', 'Principal', 'Executive head of school operations, academic approvals, and oversight', 'all', 'portal_principal', 'portal_admin', 1],
+  ['vice_principal', 'Vice Principal', 'Daily operations, teacher/student attendance, timetable, report card exports, and exam coordination', 'academic', 'portal_vice_principal', 'portal_admin', 1],
+  ['bursar', 'Bursar', 'Financial management, tuition billing, receipts, reversals, and cashbook', 'finance', 'portal_bursar', 'portal_admin', 1],
+  ['school_secretary', 'School Secretary', 'Admissions intake, correspondence, document registry, transfers, certificates, and report card exports', 'registry', 'portal_secretary', 'portal_admin', 1],
+  ['discipline_master', 'Discipline Master', 'Confidential disciplinary records, hearings, warnings, and suspension recommendations', 'welfare', 'portal_discipline', 'portal_admin', 1],
+  ['security_supervisor', 'Security Supervisor', 'Campus gates, visitor badges, vehicle logs, student pickup authorization, patrols', 'security', 'portal_security', 'portal_admin', 1],
+  ['hod', 'Head of Department', 'Departmental curriculum, lesson plan verification, teacher supervision, and report card exports', 'academic', 'portal_hod', 'portal_admin', 1],
+  ['exam_officer', 'Examination Officer', 'Examination schedules, hall seating, mark verification, broadsheets, and report card exports', 'academic', 'portal_exam_officer', 'portal_admin', 1],
+  ['academic_coordinator', 'Academic Coordinator', 'Timetable coordination, syllabus tracking, academic interventions, and report card exports', 'academic', 'portal_academic_coordinator', 'portal_admin', 1],
+  ['school_admin', 'School Administrator', 'General institutional administration and office coordination', 'all', 'portal_admin', 'portal_admin', 1],
+  ['teacher', 'Teacher / Faculty', 'Classroom instruction, roll call, lesson plans, assignments, mark entry', 'academic', 'portal_teacher', 'portal_teacher', 1],
+  ['staff', 'Support & Technical Staff', 'Non-teaching staff workspace, attendance, leave requests, and announcements', 'operations', 'portal_staff', 'portal_staff', 1],
+  ['student', 'Student Scholar', 'Student academic portal, timetable, results, fee statement, library', 'student', 'portal_student', 'portal_student', 1],
+  ['guardian', 'Parent / Guardian', 'Multi-child family portal, grades, attendance, balances, receipts, messages', 'guardian', 'portal_parent', 'portal_parent', 1],
+  ['student_welfare_officer', 'Student Welfare Officer', 'Dedicated student welfare cases, attendance follow-ups, support notices, and parent liaison', 'welfare', 'portal_welfare', 'portal_admin', 1],
+  ['librarian', 'School Librarian', 'Book catalogue, student & staff loans, overdue tracking, and reading room inventory', 'library', 'portal_librarian', 'portal_staff', 1],
+  ['school_nurse', 'School Nurse / Clinic', 'Student infirmary visits, basic health alerts, triage notes, and guardian pickup coordination', 'health', 'portal_clinic', 'portal_staff', 1],
+  ['guidance_counselor', 'Guidance Counselor', 'Student guidance referrals, academic mentoring, career advice, and confidential check-ins', 'welfare', 'portal_counselor', 'portal_staff', 1],
+  ['storekeeper', 'Storekeeper / Assets', 'Stock register, classroom & lab consumables, equipment loans, and replenishment requisitions', 'operations', 'portal_storekeeper', 'portal_staff', 1],
+  ['lab_technician', 'Lab Technician', 'Science & technical workshop readiness, apparatus inventory, practical scheduling, and lab safety logs', 'operations', 'portal_lab_technician', 'portal_staff', 1],
+  ['boarding_master', 'Boarding Master / Matron', 'Hostel roll calls, exeat approvals, dormitory welfare follow-ups, and evening supervision logs', 'welfare', 'portal_boarding_master', 'portal_staff', 1],
+  ['sports_master', 'Sports Master / Coordinator', 'Inter-house athletics, team fixture timetables, sports gear inventory, and student participation', 'operations', 'portal_sports_master', 'portal_staff', 1],
+  ['transport_officer', 'Transport Officer', 'School bus routes, pickup rosters, vehicle inspection tracking, and daily rider attendance', 'operations', 'portal_transport_officer', 'portal_staff', 1],
+  ['cafeteria_manager', 'Cafeteria / Dining Manager', 'Kitchen dry-goods stock, weekly meal planning, student dining counts, and hygiene logs', 'operations', 'portal_cafeteria_manager', 'portal_staff', 1],
+  ['ict_admin', 'ICT Officer / Lab Admin', 'Computer lab maintenance, device register, digital backups, staff portal support, and IT reports', 'operations', 'portal_ict_admin', 'portal_staff', 1],
+];
+
+const CLEAN_ROLE_PERMS: Record<string, Record<string, string[]>> = {
+  principal: {
+    executive: ['view', 'approve', 'reject', 'export', 'print', 'manage'],
+    administration: ['view', 'create', 'edit', 'approve', 'reject', 'assign', 'manage'],
+    staff: ['view', 'edit', 'approve', 'assign', 'export'],
+    teachers: ['view', 'edit', 'approve', 'assign', 'export'],
+    students: ['view', 'create', 'edit', 'approve', 'export', 'print'],
+    guardians: ['view', 'create', 'edit', 'export'],
+    academic: ['view', 'create', 'edit', 'configure', 'approve', 'export'],
+    timetable: ['view', 'create', 'edit', 'approve', 'print'],
+    attendance: ['view', 'create', 'edit', 'export', 'verify'],
+    examinations: ['view', 'create', 'edit', 'approve', 'export', 'print'],
+    results: ['view', 'create', 'edit', 'approve', 'reject', 'export', 'print', 'verify'],
+    admissions: ['view', 'create', 'edit', 'approve', 'reject', 'export'],
+    finance: ['view', 'export'],
+    bursary: ['view', 'approve', 'export'],
+    discipline: ['view', 'approve', 'reject', 'audit'],
+    documents: ['view', 'create', 'approve', 'download', 'print'],
+    certificates: ['view', 'approve', 'print'],
+    communication: ['view', 'create', 'manage'],
+    meetings: ['view', 'create', 'edit', 'manage'],
+    hr_leave: ['view', 'approve', 'reject'],
+    reports: ['view', 'export', 'print'],
+    audit: ['view', 'export'],
+    users: ['view', 'create', 'edit', 'manage'],
+    settings: ['view', 'edit'],
+  },
+  vice_principal: {
+    administration: ['view', 'create', 'edit', 'assign'],
+    staff: ['view', 'assign'],
+    teachers: ['view', 'assign', 'verify'],
+    students: ['view', 'edit', 'export'],
+    academic: ['view', 'edit'],
+    timetable: ['view', 'create', 'edit', 'print'],
+    attendance: ['view', 'create', 'edit', 'export'],
+    examinations: ['view', 'create', 'edit', 'print'],
+    results: ['view', 'verify', 'approve', 'export', 'print'],
+    communication: ['view', 'create'],
+    reports: ['view', 'export', 'print'],
+  },
+  bursar: {
+    students: ['view'],
+    finance: ['view', 'create', 'edit', 'approve', 'export', 'print'],
+    bursary: ['view', 'create', 'edit', 'approve', 'export', 'print'],
+    reports: ['view', 'export', 'print'],
+    communication: ['view', 'create'],
+  },
+  school_secretary: {
+    students: ['view', 'create', 'edit', 'export', 'print'],
+    guardians: ['view', 'create', 'edit'],
+    admissions: ['view', 'create', 'edit', 'export', 'print'],
+    documents: ['view', 'create', 'edit', 'upload', 'download', 'print'],
+    certificates: ['view', 'create', 'print'],
+    results: ['view', 'export', 'print'],
+    communication: ['view', 'create'],
+  },
+  exam_officer: {
+    students: ['view'],
+    examinations: ['view', 'create', 'edit', 'verify', 'export', 'print'],
+    results: ['view', 'verify', 'export', 'print'],
+    reports: ['view', 'export', 'print'],
+  },
+  teacher: {
+    students: ['view'],
+    attendance: ['view', 'create', 'edit'],
+    assignments: ['view', 'create', 'edit'],
+    results: ['view', 'create', 'edit', 'print'],
+    timetable: ['view'],
+    communication: ['view', 'create'],
+  },
+  hod: {
+    students: ['view'],
+    teachers: ['view'],
+    academic: ['view', 'edit'],
+    results: ['view', 'verify', 'export', 'print'],
+    assignments: ['view'],
+    communication: ['view', 'create'],
+  },
+  academic_coordinator: {
+    students: ['view'],
+    academic: ['view', 'edit'],
+    timetable: ['view', 'create', 'edit', 'print'],
+    results: ['view', 'verify', 'export', 'print'],
+    communication: ['view', 'create'],
+  },
+  school_admin: {
+    administration: ['view', 'create', 'edit', 'assign'],
+    users: ['view', 'create', 'edit'],
+    staff: ['view', 'create', 'edit'],
+    teachers: ['view', 'create', 'edit'],
+    students: ['view', 'create', 'edit', 'export', 'print'],
+    guardians: ['view', 'create', 'edit'],
+    academic: ['view', 'create', 'edit', 'configure'],
+    admissions: ['view', 'create', 'edit', 'approve'],
+    attendance: ['view', 'create', 'edit', 'export'],
+    examinations: ['view', 'create', 'edit', 'export'],
+    results: ['view', 'create', 'edit', 'export', 'print'],
+    finance: ['view', 'create', 'edit', 'export'],
+    documents: ['view', 'create', 'upload', 'download', 'print'],
+    communication: ['view', 'create'],
+    reports: ['view', 'export', 'print'],
+  },
+  staff: {
+    documents: ['view', 'create', 'upload', 'download'],
+    communication: ['view', 'create'],
+    hr_leave: ['view', 'create'],
+  },
+};
+
+/**
+ * Provisions a brand-new real tenant school with structural defaults ONLY (0 fake students, 0 invoices, 0 results).
+ */
+export async function provisionNewSchoolDefaults(schoolId: string, now = new Date().toISOString()): Promise<void> {
+  if (!schoolId || DEMO_SCHOOL_IDS.includes(schoolId) || schoolId === 'platform') return;
+
+  // 1. Structural Duty Posts
+  for (const [code, name, desc, scope, target, fallback, isSys] of CLEAN_DUTY_POSTS) {
+    const slugMeta = DEFAULT_DUTY_POST_ROUTE_SLUGS[code];
+    await dbExecute(
+      `INSERT INTO duty_posts (id, school_id, code, name, description, department_scope, target_portal, fallback_portal, route_slug, sort_order, is_system, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+       ON CONFLICT (school_id, code) DO NOTHING`,
+      [`dp_${schoolId}_${code}`, schoolId, code, name, desc, scope, target, fallback, slugMeta?.slug || `/${code}`, slugMeta?.sortOrder || 30, isSys, now, now]
+    ).catch(() => {});
+  }
+
+  // 2. Structural Roles & RBAC Matrix
+  await dbExecute(
+    `INSERT INTO roles (id, school_id, code, name, description, duty_post_code, hierarchy_level, is_system, status, created_at, updated_at)
+     VALUES (?, ?, 'super_admin', 'Super Administrator', 'Full unrestricted institutional authority', 'super_admin', 100, 1, 'active', ?, ?)
+     ON CONFLICT (school_id, code) DO NOTHING`,
+    [`role_${schoolId}_super_admin`, schoolId, now, now]
+  ).catch(() => {});
+
+  for (const [roleCode, mods] of Object.entries(CLEAN_ROLE_PERMS)) {
+    const roleId = `role_${schoolId}_${roleCode}`;
+    const dp = CLEAN_DUTY_POSTS.find((d) => d[0] === roleCode);
+    await dbExecute(
+      `INSERT INTO roles (id, school_id, code, name, description, duty_post_code, hierarchy_level, is_system, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'active', ?, ?)
+       ON CONFLICT (school_id, code) DO NOTHING`,
+      [roleId, schoolId, roleCode, dp ? String(dp[1]) : roleCode, dp ? String(dp[2]) : '', roleCode, roleCode === 'principal' ? 90 : 60, now, now]
+    ).catch(() => {});
+    for (const [modKey, actions] of Object.entries(mods)) {
+      await dbExecute(
+        `INSERT INTO role_permissions (id, school_id, role_id, module_key, actions_json)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (role_id, module_key) DO NOTHING`,
+        [`rp_${roleId}_${modKey}`, schoolId, roleId, modKey, JSON.stringify(actions)]
+      ).catch(() => {});
+    }
+  }
+
+  // 3. Parent Portal Config
+  await dbExecute(
+    `INSERT INTO parent_portal_configs (
+       school_id, is_enabled, allow_self_registration, require_manual_link_approval,
+       allow_partial_installments, allow_report_card_download, require_fee_clearance_for_reports,
+       allow_document_requests, allow_booklet_scan, grace_period_days, reminder_offsets_json,
+       terms_text, privacy_text, updated_by, updated_at
+     ) VALUES (?, 1, 1, 1, 1, 1, 0, 1, 1, 7, ?, ?, ?, 'system', ?)
+     ON CONFLICT (school_id) DO NOTHING`,
+    [
+      schoolId,
+      JSON.stringify([30, 14, 7, 3, 0, -3]),
+      'Parents and guardians agree to submit accurate mobile money transaction references and abide by institutional fee clearance schedules.',
+      'Student academic and financial records are accessible exclusively to verified guardians in accordance with school privacy governance.',
+      now,
+    ]
+  ).catch(() => {});
+
+  // 4. Default Official Report Card Template (supports Nursery, Primary, Secondary Technical Golden & Secondary General)
+  const tplCount = await dbQueryOne<{ c: number | string }>(
+    `SELECT CAST(COUNT(*) AS INTEGER) as c FROM report_card_templates WHERE school_id = ?`,
+    [schoolId]
+  ).catch(() => ({ c: 0 }));
+  if (Number(tplCount?.c || 0) === 0) {
+    await dbExecute(
+      `INSERT INTO report_card_templates (
+         id, school_id, version, name, page_size, orientation, primary_color, accent_color,
+         header_text, footer_text, watermark_text, show_logo, show_motto, show_photo, show_qr_code,
+         show_conduct, show_class_position, columns_json, signature_slots_json, is_active, created_by, created_at
+       ) VALUES (
+         ?, ?, 1, 'Official Bilingual Terminal Report Card (v1)', 'A4', 'portrait',
+         '#1e3a8a', '#0f172a',
+         'OFFICE OF THE PRINCIPAL & ACADEMIC REGISTRAR — OFFICIAL ACADEMIC REPORT',
+         'Verify authenticity electronically via QR code or institutional verification code.',
+         'OFFICIAL ACADEMIC RECORD',
+         1, 1, 1, 1, 1, 1,
+         ?, ?, 1, 'system', ?
+       )`,
+      [
+        `rct_${schoolId}_v1`,
+        schoolId,
+        JSON.stringify(['subject', 'coefficient', 'ca', 'exam', 'total', 'grade', 'remarks']),
+        JSON.stringify(['class_teacher', 'exam_officer', 'vice_principal', 'principal']),
+        now,
+      ]
+    ).catch(() => {});
+  }
+
+  // 5. Grading scales, comment bank & education levels (Nursery, Primary, Secondary enabled)
+  await ensureSchoolGradingAndBankSeeds(schoolId, now).catch(() => {});
+  await seedEducationLevelDefaults().catch(() => {});
+}
+
+/**
+ * One-time safe purge removing ONLY the 3 legacy demo schools and their child rows.
+ * Preserves ALL real tenant schools and ALL Platform Super Admin users (reassigned to 'platform').
+ */
+export async function purgeDemoSchoolsIfPresent(): Promise<void> {
+  const placeholders = DEMO_SCHOOL_IDS.map(() => '?').join(', ');
+  // First protect Platform Super Admin users so they are never deleted or locked out
+  await dbExecute(
+    `UPDATE users
+     SET school_id = 'platform', updated_at = ?
+     WHERE school_id IN (${placeholders})
+       AND LOWER(email) IN (SELECT LOWER(email) FROM platform_super_admins WHERE status = 'active')`,
+    [new Date().toISOString(), ...DEMO_SCHOOL_IDS]
+  ).catch(() => {});
+
+  // Delete child rows across tenant tables using parameterized school_id filters
+  const tablesToPurge = [
+    'issued_report_cards',
+    'nursery_report_cards',
+    'nursery_assessments',
+    'primary_report_cards',
+    'primary_assessments',
+    'student_results',
+    'examinations',
+    'assignments',
+    'lesson_plans',
+    'student_attendance',
+    'staff_attendance',
+    'timetables',
+    'admissions',
+    'installment_items',
+    'installment_plans',
+    'payments',
+    'invoices',
+    'fee_structures',
+    'document_requests',
+    'disciplinary_cases',
+    'security_rosters',
+    'visitor_logs',
+    'pickup_authorizations',
+    'security_incidents',
+    'library_loans',
+    'library_books',
+    'purchase_requests',
+    'inventory_items',
+    'transport_routes',
+    'certificates',
+    'documents',
+    'approvals',
+    'announcements',
+    'meetings',
+    'tasks',
+    'staff_leave_requests',
+    'student_guardians',
+    'students',
+    'guardians',
+    'class_sections',
+    'class_levels',
+    'subjects',
+    'departments',
+    'academic_periods',
+    'academic_years',
+    'staff',
+    'signatory_authorities',
+    'report_card_templates',
+    'parent_portal_configs',
+    'school_education_levels',
+    'role_permissions',
+    'roles',
+    'duty_posts',
+    'school_configs',
+    'saas_subscriptions',
+    'sessions',
+    'users',
+    'schools',
+  ];
+
+  for (const tbl of tablesToPurge) {
+    if (tbl === 'schools') {
+      await dbExecute(`DELETE FROM schools WHERE id IN (${placeholders})`, DEMO_SCHOOL_IDS).catch(() => {});
+    } else if (tbl === 'sessions') {
+      await dbExecute(
+        `DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE school_id IN (${placeholders}))`,
+        DEMO_SCHOOL_IDS
+      ).catch(() => {});
+    } else if (tbl === 'saas_subscriptions') {
+      await dbExecute(
+        `DELETE FROM saas_subscriptions WHERE school_id IN (${placeholders}) OR id IN ('sub_001', 'sub_002', 'sub_003')`,
+        DEMO_SCHOOL_IDS
+      ).catch(() => {});
+    } else {
+      await dbExecute(`DELETE FROM ${tbl} WHERE school_id IN (${placeholders})`, DEMO_SCHOOL_IDS).catch(() => {});
+    }
+  }
+}
+
 export async function seedDatabaseIfEmpty() {
   // Fast-path: 1 single query check skips all seed queries & scrypt hashing on serverless cold starts
   try {
@@ -3421,597 +2975,22 @@ export async function seedDatabaseIfEmpty() {
       return;
     }
   } catch {
-    // Proceed to standard check if meta table not yet queried
+    // Proceed if meta table not yet queried
   }
+
+  // One-time cleanup: purge any legacy demo schools while keeping real tenant schools & Platform Super Admins
+  await purgeDemoSchoolsIfPresent();
 
   const row = await dbQueryOne<{ cnt: number | string }>('SELECT CAST(COUNT(*) AS INTEGER) as cnt FROM schools');
   if (Number(row?.cnt || 0) > 0) {
-    // Existing live DB: run lightweight (<300ms) critical backfill instead of 150+ sequential seed round-trips
     await ensureCriticalExistingDbSeeds();
-    await dbExecute(
-      `INSERT INTO _krr_schema_meta (id, version, updated_at)
-       VALUES ('seed', ?, ?)
-       ON CONFLICT (id) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at`,
-      [PLATFORM_SEED_VERSION, new Date().toISOString()]
-    ).catch(() => {});
-    return;
+  } else {
+    // Clean platform bootstrap: Super Admin allowlist, SaaS plans, payment methods, public site config, i18n, global education defaults — 0 schools & 0 students.
+    await ensurePlatformConfigSeeds();
+    await seedWhatsappDefaults();
+    await seedEducationLevelDefaults();
   }
 
-  const now = new Date().toISOString();
-
-  // 1. Seed Schools & Configs
-  for (const sch of SEED_SCHOOLS) {
-    await dbExecute(
-      `INSERT INTO schools (id, tenant_code, name, short_name, motto, email, phone, website, status, established_year, payload_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        sch.id,
-        sch.tenantCode,
-        sch.name,
-        sch.shortName,
-        sch.motto,
-        sch.email,
-        sch.phone,
-        sch.website || '',
-        sch.status,
-        sch.establishedYear,
-        JSON.stringify(sch),
-        sch.createdAt,
-        sch.updatedAt,
-      ]
-    );
-
-    const completeCfg = { schoolId: sch.id, version: 1, modules: { enabledModules: DEFAULT_MODULES } };
-    await dbExecute(
-      `INSERT INTO school_configs (school_id, version, modules_json, complete_config_json, updated_at)
-       VALUES (?, ?, ?, ?, ?)`,
-      [sch.id, 1, JSON.stringify(DEFAULT_MODULES), JSON.stringify(completeCfg), now]
-    );
-  }
-
-  const sid = 'sch_oakridge';
-
-  // 2. Duty Posts
-  const dutyPosts = [
-    ['super_admin', 'Super Administrator', 'Platform and institutional master authority', 'all', 'portal_super_admin', 'portal_super_admin', 1],
-    ['principal', 'Principal', 'Executive head of school operations, academic approvals, and oversight', 'all', 'portal_principal', 'portal_admin', 1],
-    ['vice_principal', 'Vice Principal', 'Daily operations, teacher/student attendance, timetable, report card exports, and exam coordination', 'academic', 'portal_vice_principal', 'portal_admin', 1],
-    ['bursar', 'Bursar', 'Financial management, tuition billing, receipts, reversals, and cashbook', 'finance', 'portal_bursar', 'portal_admin', 1],
-    ['school_secretary', 'School Secretary', 'Admissions intake, correspondence, document registry, transfers, certificates, and report card exports', 'registry', 'portal_secretary', 'portal_admin', 1],
-    ['discipline_master', 'Discipline Master', 'Confidential disciplinary records, hearings, warnings, and suspension recommendations', 'welfare', 'portal_discipline', 'portal_admin', 1],
-    ['security_supervisor', 'Security Supervisor', 'Campus gates, visitor badges, vehicle logs, student pickup authorization, patrols', 'security', 'portal_security', 'portal_admin', 1],
-    ['hod', 'Head of Department', 'Departmental curriculum, lesson plan verification, teacher supervision, and report card exports', 'academic', 'portal_hod', 'portal_admin', 1],
-    ['exam_officer', 'Examination Officer', 'Examination schedules, hall seating, mark verification, broadsheets, and report card exports', 'academic', 'portal_exam_officer', 'portal_admin', 1],
-    ['academic_coordinator', 'Academic Coordinator', 'Timetable coordination, syllabus tracking, academic interventions, and report card exports', 'academic', 'portal_academic_coordinator', 'portal_admin', 1],
-    ['school_admin', 'School Administrator', 'General institutional administration and office coordination', 'all', 'portal_admin', 'portal_admin', 1],
-    ['teacher', 'Teacher / Faculty', 'Classroom instruction, roll call, lesson plans, assignments, mark entry', 'academic', 'portal_teacher', 'portal_teacher', 1],
-    ['staff', 'Support & Technical Staff', 'Non-teaching staff workspace, attendance, leave requests, and announcements', 'operations', 'portal_staff', 'portal_staff', 1],
-    ['student', 'Student Scholar', 'Student academic portal, timetable, results, fee statement, library', 'student', 'portal_student', 'portal_student', 1],
-    ['guardian', 'Parent / Guardian', 'Multi-child family portal, grades, attendance, balances, receipts, messages', 'guardian', 'portal_parent', 'portal_parent', 1],
-    ['student_welfare_officer', 'Student Welfare Officer', 'Dedicated student welfare cases, attendance follow-ups, support notices, and parent liaison', 'welfare', 'portal_welfare', 'portal_admin', 1],
-    ['librarian', 'School Librarian', 'Book catalogue, student & staff loans, overdue tracking, and reading room inventory', 'library', 'portal_librarian', 'portal_staff', 1],
-    ['school_nurse', 'School Nurse / Clinic', 'Student infirmary visits, basic health alerts, triage notes, and guardian pickup coordination', 'health', 'portal_clinic', 'portal_staff', 1],
-    ['guidance_counselor', 'Guidance Counselor', 'Student guidance referrals, academic mentoring, career advice, and confidential check-ins', 'welfare', 'portal_counselor', 'portal_staff', 1],
-    ['storekeeper', 'Storekeeper / Assets', 'Stock register, classroom & lab consumables, equipment loans, and replenishment requisitions', 'operations', 'portal_storekeeper', 'portal_staff', 1],
-    ['lab_technician', 'Lab Technician', 'Science & technical workshop readiness, apparatus inventory, practical scheduling, and lab safety logs', 'operations', 'portal_lab_technician', 'portal_staff', 1],
-    ['boarding_master', 'Boarding Master / Matron', 'Hostel roll calls, exeat approvals, dormitory welfare follow-ups, and evening supervision logs', 'welfare', 'portal_boarding_master', 'portal_staff', 1],
-    ['sports_master', 'Sports Master / Coordinator', 'Inter-house athletics, team fixture timetables, sports gear inventory, and student participation', 'operations', 'portal_sports_master', 'portal_staff', 1],
-    ['transport_officer', 'Transport Officer', 'School bus routes, pickup rosters, vehicle inspection tracking, and daily rider attendance', 'operations', 'portal_transport_officer', 'portal_staff', 1],
-    ['cafeteria_manager', 'Cafeteria / Dining Manager', 'Kitchen dry-goods stock, weekly meal planning, student dining counts, and hygiene logs', 'operations', 'portal_cafeteria_manager', 'portal_staff', 1],
-    ['ict_admin', 'ICT Officer / Lab Admin', 'Computer lab maintenance, device register, digital backups, staff portal support, and IT reports', 'operations', 'portal_ict_admin', 'portal_staff', 1],
-  ];
-
-  for (const sch of SEED_SCHOOLS) {
-    for (const [code, name, desc, scope, target, fallback, isSys] of dutyPosts) {
-      await dbExecute(
-        `INSERT INTO duty_posts (id, school_id, code, name, description, department_scope, target_portal, fallback_portal, is_system, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-        [`dp_${sch.id}_${code}`, sch.id, code, name, desc, scope, target, fallback, isSys, now, now]
-      );
-    }
-  }
-
-  // 3. Roles & Granular Permissions
-  const rolePermPresets: Record<string, Record<string, string[]>> = {
-    principal: {
-      executive: ['view', 'approve', 'reject', 'export', 'print', 'manage'],
-      administration: ['view', 'create', 'edit', 'approve', 'reject', 'assign', 'manage'],
-      staff: ['view', 'edit', 'approve', 'assign', 'export'],
-      teachers: ['view', 'edit', 'approve', 'assign', 'export'],
-      students: ['view', 'edit', 'approve', 'export', 'print'],
-      guardians: ['view', 'export'],
-      academic: ['view', 'configure', 'approve', 'export'],
-      timetable: ['view', 'approve', 'print'],
-      attendance: ['view', 'export', 'verify'],
-      examinations: ['view', 'approve', 'export', 'print'],
-      results: ['view', 'approve', 'reject', 'export', 'print', 'verify'],
-      admissions: ['view', 'approve', 'reject', 'export'],
-      finance: ['view', 'export'],
-      bursary: ['view', 'approve', 'export'],
-      discipline: ['view', 'approve', 'reject', 'audit'],
-      documents: ['view', 'approve', 'download', 'print'],
-      certificates: ['view', 'approve', 'print'],
-      communication: ['view', 'create', 'manage'],
-      meetings: ['view', 'create', 'edit', 'manage'],
-      hr_leave: ['view', 'approve', 'reject'],
-      reports: ['view', 'export', 'print'],
-      audit: ['view', 'export'],
-    },
-    vice_principal: {
-      administration: ['view', 'create', 'edit', 'assign'],
-      staff: ['view', 'assign'],
-      teachers: ['view', 'assign', 'verify'],
-      students: ['view', 'edit', 'export'],
-      academic: ['view', 'edit'],
-      timetable: ['view', 'create', 'edit', 'assign', 'print'],
-      attendance: ['view', 'create', 'edit', 'verify', 'export'],
-      examinations: ['view', 'create', 'edit', 'assign', 'print'],
-      results: ['view', 'verify', 'export', 'print'],
-      lesson_plans: ['view', 'approve', 'reject', 'verify'],
-      discipline: ['view', 'create'],
-      communication: ['view', 'create'],
-      meetings: ['view', 'create', 'edit'],
-      hr_leave: ['view', 'verify'],
-      reports: ['view', 'export', 'print'],
-    },
-    bursar: {
-      finance: ['view', 'create', 'edit', 'approve', 'export', 'print', 'manage', 'configure', 'verify'],
-      bursary: ['view', 'create', 'edit', 'approve', 'export', 'print', 'manage', 'verify'],
-      staff: ['view'],
-      students: ['view'],
-      guardians: ['view'],
-      payroll: ['view', 'create', 'edit', 'approve', 'export', 'print', 'manage'],
-      inventory: ['view', 'approve'],
-      documents: ['view', 'upload', 'download'],
-      communication: ['view', 'create'],
-      reports: ['view', 'export', 'print'],
-    },
-    school_secretary: {
-      administration: ['view', 'create', 'edit'],
-      students: ['view', 'create', 'edit', 'export', 'print'],
-      guardians: ['view', 'create', 'edit', 'export'],
-      admissions: ['view', 'create', 'edit', 'verify', 'export', 'print'],
-      results: ['view', 'export', 'print'],
-      documents: ['view', 'create', 'edit', 'upload', 'download', 'print', 'manage'],
-      certificates: ['view', 'create', 'edit', 'print'],
-      meetings: ['view', 'create', 'edit'],
-      communication: ['view', 'create'],
-      staff: ['view'],
-      reports: ['view', 'export', 'print'],
-    },
-    discipline_master: {
-      discipline: ['view', 'create', 'edit', 'approve', 'export', 'print', 'manage'],
-      students: ['view'],
-      guardians: ['view'],
-      attendance: ['view'],
-      communication: ['view', 'create'],
-      documents: ['view', 'upload', 'download'],
-      reports: ['view', 'export', 'print'],
-    },
-    security_supervisor: {
-      security: ['view', 'create', 'edit', 'verify', 'export', 'print', 'manage'],
-      visitors: ['view', 'create', 'edit', 'verify', 'print'],
-      staff: ['view'],
-      students: ['view'],
-      attendance: ['view', 'create'],
-      communication: ['view', 'create'],
-      reports: ['view', 'export'],
-    },
-    hod: {
-      administration: ['view', 'create'],
-      teachers: ['view', 'assign'],
-      students: ['view'],
-      academic: ['view', 'edit'],
-      lesson_plans: ['view', 'approve', 'reject'],
-      examinations: ['view', 'create', 'verify'],
-      results: ['view', 'verify', 'export', 'print'],
-      timetable: ['view'],
-      communication: ['view', 'create'],
-      reports: ['view', 'export', 'print'],
-    },
-    exam_officer: {
-      administration: ['view'],
-      students: ['view'],
-      academic: ['view'],
-      examinations: ['view', 'create', 'edit', 'manage', 'print', 'export'],
-      results: ['view', 'verify', 'export', 'print'],
-      timetable: ['view', 'create', 'edit'],
-      reports: ['view', 'export', 'print'],
-    },
-    academic_coordinator: {
-      administration: ['view'],
-      teachers: ['view', 'assign'],
-      students: ['view'],
-      academic: ['view', 'edit'],
-      timetable: ['view', 'create', 'edit', 'assign'],
-      lesson_plans: ['view', 'verify'],
-      attendance: ['view', 'export'],
-      results: ['view', 'verify', 'export', 'print'],
-      communication: ['view', 'create'],
-      reports: ['view', 'export', 'print'],
-    },
-    school_admin: {
-      administration: ['view', 'create', 'edit', 'manage'],
-      staff: ['view', 'create', 'edit'],
-      teachers: ['view', 'create', 'edit'],
-      students: ['view', 'create', 'edit', 'export'],
-      guardians: ['view', 'create', 'edit'],
-      academic: ['view', 'create', 'edit'],
-      timetable: ['view', 'create', 'edit'],
-      attendance: ['view', 'export'],
-      admissions: ['view', 'create', 'edit', 'approve'],
-      library: ['view', 'create', 'edit', 'manage'],
-      inventory: ['view', 'create', 'edit', 'manage'],
-      transport: ['view', 'create', 'edit', 'manage'],
-      documents: ['view', 'create', 'upload', 'download'],
-      communication: ['view', 'create', 'manage'],
-      meetings: ['view', 'create', 'edit'],
-      reports: ['view', 'export', 'print'],
-    },
-    teacher: {
-      staff: ['view'],
-      teachers: ['view'],
-      students: ['view'],
-      academic: ['view'],
-      timetable: ['view'],
-      attendance: ['view', 'create', 'edit'],
-      lesson_plans: ['view', 'create', 'edit'],
-      assignments: ['view', 'create', 'edit', 'manage'],
-      examinations: ['view'],
-      results: ['view', 'create', 'edit'],
-      library: ['view'],
-      communication: ['view', 'create'],
-      hr_leave: ['view', 'create'],
-      documents: ['view', 'download'],
-    },
-    staff: {
-      staff: ['view'],
-      attendance: ['view'],
-      communication: ['view'],
-      hr_leave: ['view', 'create'],
-      documents: ['view', 'download'],
-      inventory: ['view', 'create'],
-    },
-    student: {
-      students: ['view'],
-      timetable: ['view'],
-      attendance: ['view'],
-      results: ['view', 'print'],
-      finance: ['view', 'print'],
-      assignments: ['view', 'upload'],
-      library: ['view'],
-      certificates: ['view', 'print'],
-      communication: ['view'],
-    },
-    guardian: {
-      guardians: ['view'],
-      students: ['view'],
-      timetable: ['view'],
-      attendance: ['view'],
-      results: ['view', 'print'],
-      finance: ['view', 'print'],
-      communication: ['view', 'create'],
-      meetings: ['view', 'create'],
-      documents: ['view', 'download'],
-    },
-    student_welfare_officer: {
-      administration: ['view'],
-      students: ['view'],
-      attendance: ['view'],
-      discipline: ['view', 'create'],
-      communication: ['view', 'create'],
-      meetings: ['view', 'create'],
-    },
-    librarian: {
-      library: ['view', 'create', 'edit', 'manage', 'export'],
-      students: ['view'],
-      communication: ['view', 'create'],
-      hr_leave: ['view', 'create'],
-    },
-    school_nurse: {
-      students: ['view'],
-      attendance: ['view', 'create'],
-      discipline: ['view'],
-      communication: ['view', 'create'],
-      meetings: ['view', 'create'],
-      hr_leave: ['view', 'create'],
-    },
-    guidance_counselor: {
-      students: ['view'],
-      attendance: ['view'],
-      results: ['view'],
-      discipline: ['view', 'create'],
-      communication: ['view', 'create'],
-      meetings: ['view', 'create'],
-      hr_leave: ['view', 'create'],
-    },
-    storekeeper: {
-      inventory: ['view', 'create', 'edit', 'manage', 'export'],
-      communication: ['view', 'create'],
-      hr_leave: ['view', 'create'],
-    },
-    lab_technician: {
-      inventory: ['view', 'create', 'edit', 'export'],
-      timetable: ['view'],
-      students: ['view'],
-      communication: ['view', 'create'],
-      hr_leave: ['view', 'create'],
-    },
-    boarding_master: {
-      students: ['view'],
-      attendance: ['view', 'create', 'edit'],
-      discipline: ['view', 'create'],
-      communication: ['view', 'create'],
-      meetings: ['view', 'create'],
-      hr_leave: ['view', 'create'],
-    },
-    sports_master: {
-      timetable: ['view', 'create'],
-      inventory: ['view', 'create'],
-      students: ['view'],
-      communication: ['view', 'create'],
-      hr_leave: ['view', 'create'],
-    },
-    transport_officer: {
-      transport: ['view', 'create', 'edit', 'manage', 'export'],
-      attendance: ['view', 'create'],
-      students: ['view'],
-      communication: ['view', 'create'],
-      hr_leave: ['view', 'create'],
-    },
-    cafeteria_manager: {
-      inventory: ['view', 'create', 'edit', 'export'],
-      attendance: ['view'],
-      communication: ['view', 'create'],
-      hr_leave: ['view', 'create'],
-    },
-    ict_admin: {
-      timetable: ['view', 'edit'],
-      inventory: ['view', 'create', 'edit'],
-      documents: ['view', 'create', 'upload', 'download'],
-      communication: ['view', 'create'],
-      hr_leave: ['view', 'create'],
-      reports: ['view', 'export'],
-    },
-  };
-
-  for (const sch of SEED_SCHOOLS) {
-    const superRoleId = `role_${sch.id}_super_admin`;
-    await dbExecute(
-      `INSERT INTO roles (id, school_id, code, name, description, duty_post_code, hierarchy_level, is_system, status, created_at, updated_at)
-       VALUES (?, ?, 'super_admin', 'Super Administrator', 'Full unrestricted institutional authority', 'super_admin', 100, 1, 'active', ?, ?)`,
-      [superRoleId, sch.id, now, now]
-    );
-
-    for (const [roleCode, mods] of Object.entries(rolePermPresets)) {
-      const roleId = `role_${sch.id}_${roleCode}`;
-      const dp = dutyPosts.find((d) => d[0] === roleCode);
-      await dbExecute(
-        `INSERT INTO roles (id, school_id, code, name, description, duty_post_code, hierarchy_level, is_system, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-        [roleId, sch.id, roleCode, dp ? String(dp[1]) : roleCode, dp ? String(dp[2]) : '', roleCode, roleCode === 'principal' ? 90 : 60, 1, now, now]
-      );
-
-      for (const [modKey, actions] of Object.entries(mods)) {
-        await dbExecute(
-          `INSERT INTO role_permissions (id, school_id, role_id, module_key, actions_json)
-           VALUES (?, ?, ?, ?, ?)`,
-          [`rp_${roleId}_${modKey}`, sch.id, roleId, modKey, JSON.stringify(actions)]
-        );
-      }
-    }
-  }
-
-  // 4. Staff Records
-  const staffRows = [
-    ['stf_001', 'EMP-1001', 'Dr. Evelyn Vance', 'director@oakridge.edu', '+237 670 349 880', 'administrative', 'super_admin', 'Executive Directorate', 'Ph.D. Educational Leadership', 'full_time', '2018-08-01', 12500, '**** 4401', '[]', '[]'],
-    ['stf_002', 'EMP-1002', 'Dr. Arthur Pendelton', 'principal@oakridge.edu', '+237 670 349 881', 'administrative', 'principal', 'Executive Directorate', 'Ed.D. Curriculum & Instruction', 'full_time', '2019-09-01', 11200, '**** 4402', '[]', '[]'],
-    ['stf_003', 'EMP-1003', 'Prof. Nadia Al-Mansoor', 'vp@oakridge.edu', '+237 670 349 882', 'administrative', 'vice_principal', 'Academic Operations', 'M.Ed. School Administration', 'full_time', '2020-08-15', 9400, '**** 4403', '[]', '[]'],
-    ['stf_004', 'EMP-1004', 'Sarah Jenkins, CPA', 'bursar@oakridge.edu', '+237 670 349 883', 'finance', 'bursar', 'Bursary & Accounts', 'CPA, M.Sc. Finance', 'full_time', '2020-02-01', 8800, '**** 4404', '[]', '[]'],
-    ['stf_005', 'EMP-1005', 'Claire Bennett', 'secretary@oakridge.edu', '+237 670 349 884', 'administrative', 'school_secretary', 'Admissions & Registry', 'B.A. Public Administration', 'full_time', '2021-06-01', 5900, '**** 4405', '[]', '[]'],
-    ['stf_006', 'EMP-1006', 'Capt. Marcus Vance', 'discipline@oakridge.edu', '+237 670 349 885', 'administrative', 'discipline_master', 'Student Welfare & Conduct', 'M.A. Behavioral Counseling', 'full_time', '2021-08-10', 6700, '**** 4406', '[]', '[]'],
-    ['stf_007', 'EMP-1007', 'Chief Samuel Okafor', 'security@oakridge.edu', '+237 670 349 886', 'security', 'security_supervisor', 'Campus Security', 'Certified Campus Protection Lead', 'full_time', '2021-10-01', 5400, '**** 4407', '[]', '[]'],
-    ['stf_008', 'EMP-1008', 'Dr. Leonard Euler', 'euler@oakridge.edu', '+237 670 349 887', 'teaching', 'teacher', 'Mathematics & Computer Science', 'Ph.D. Applied Mathematics', 'full_time', '2019-09-01', 7900, '**** 4408', '["sec_10a","sec_10b"]', '["sub_math","sub_cs"]'],
-    ['stf_009', 'EMP-1009', 'Prof. Rosalind Franklin', 'franklin@oakridge.edu', '+237 670 349 888', 'teaching', 'hod', 'Natural & Physical Sciences', 'Ph.D. Biophysics', 'full_time', '2020-09-01', 8200, '**** 4409', '["sec_10a"]', '["sub_phys"]'],
-    ['stf_010', 'EMP-1010', 'Daniel Morales', 'exams@oakridge.edu', '+237 670 349 889', 'administrative', 'exam_officer', 'Assessment Office', 'M.Sc. Educational Measurement', 'full_time', '2022-01-15', 6900, '**** 4410', '[]', '[]'],
-    ['stf_011', 'EMP-1011', 'Hannah Osei', 'welfare@oakridge.edu', '+237 670 349 890', 'support', 'student_welfare_officer', 'Student Support', 'M.S.W. Child Welfare', 'full_time', '2023-03-01', 5600, '**** 4411', '[]', '[]'],
-    ['stf_012', 'EMP-1012', 'Victor Karanja', 'it@oakridge.edu', '+237 670 349 891', 'technical', 'staff', 'ICT Infrastructure', 'B.Sc. Network Engineering', 'full_time', '2022-07-01', 6100, '**** 4412', '[]', '[]'],
-    ['stf_013', 'EMP-1013', 'Carlos Mendez', 'facilities@oakridge.edu', '+237 670 349 892', 'maintenance', 'staff', 'Campus Facilities', 'Facility Operations Cert.', 'full_time', '2020-11-01', 4500, '**** 4413', '[]', '[]'],
-  ];
-
-  for (const row of staffRows) {
-    await dbExecute(
-      `INSERT INTO staff (id, school_id, employee_code, full_name, email, phone, category, duty_post_code, department, qualification, contract_type, hire_date, salary_amount, salary_currency, bank_account_masked, assigned_classes_json, assigned_subjects_json, status, is_archived, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'USD', ?, ?, ?, 'active', 0, ?, ?)`,
-      [row[0], sid, row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10], row[11], row[12], row[13], row[14], now, now]
-    );
-  }
-
-  // 5. Academic Structure
-  await dbExecute(`INSERT INTO academic_years (id, school_id, name, start_date, end_date, is_current, status) VALUES (?, ?, '2025-2026', '2025-09-01', '2026-06-30', 1, 'current')`, ['ay_2025', sid]);
-  await dbExecute(`INSERT INTO academic_years (id, school_id, name, start_date, end_date, is_current, status) VALUES (?, ?, '2024-2025', '2024-09-01', '2025-06-30', 0, 'archived')`, ['ay_2024', sid]);
-
-  await dbExecute(`INSERT INTO academic_periods (id, school_id, academic_year_id, name, period_type, sequence_order, start_date, end_date, is_current, status, weight_percentage) VALUES (?, ?, 'ay_2025', 'First Semester', 'semester', 1, '2025-09-01', '2026-01-20', 1, 'current', 50)`, ['term_1', sid]);
-  await dbExecute(`INSERT INTO academic_periods (id, school_id, academic_year_id, name, period_type, sequence_order, start_date, end_date, is_current, status, weight_percentage) VALUES (?, ?, 'ay_2025', 'Second Semester', 'semester', 2, '2026-02-01', '2026-06-30', 0, 'upcoming', 50)`, ['term_2', sid]);
-
-  for (const [id, name, code, head] of [
-    ['dept_math', 'Mathematics & Computer Science', 'MATH-CS', 'Dr. Leonard Euler'],
-    ['dept_sci', 'Natural & Physical Sciences', 'SCI', 'Prof. Rosalind Franklin'],
-    ['dept_hum', 'Humanities & Rhetoric', 'HUM', 'Dr. Evelyn Vance'],
-    ['dept_soc', 'Social Studies & Civics', 'SOC', 'Capt. Marcus Vance'],
-  ]) {
-    await dbExecute(`INSERT INTO departments (id, school_id, name, code, head_name, status) VALUES (?, ?, ?, ?, ?, 'active')`, [id, sid, name, code, head]);
-  }
-
-  for (const [id, name, code, lvl] of [
-    ['lvl_g9', 'Grade 9 (Freshman)', 'G9', 9],
-    ['lvl_g10', 'Grade 10 (Sophomore)', 'G10', 10],
-    ['lvl_g11', 'Grade 11 (Junior)', 'G11', 11],
-    ['lvl_g12', 'Grade 12 (Senior)', 'G12', 12],
-  ]) {
-    await dbExecute(`INSERT INTO class_levels (id, school_id, name, code, numeric_level, status) VALUES (?, ?, ?, ?, ?, 'active')`, [id, sid, name, code, lvl]);
-  }
-
-  await dbExecute(`INSERT INTO class_sections (id, school_id, class_level_id, name, stream_name, room_number, capacity, class_teacher_id, class_teacher_name, academic_year_id, status) VALUES ('sec_10a', ?, 'lvl_g10', '10-A (Honors)', 'AP Honors', 'Science Wing B-204', 30, 'stf_008', 'Dr. Leonard Euler', 'ay_2025', 'active')`, [sid]);
-  await dbExecute(`INSERT INTO class_sections (id, school_id, class_level_id, name, stream_name, room_number, capacity, class_teacher_id, class_teacher_name, academic_year_id, status) VALUES ('sec_10b', ?, 'lvl_g10', '10-B (Standard)', 'College Prep', 'Main Building 102', 30, 'stf_006', 'Capt. Marcus Vance', 'ay_2025', 'active')`, [sid]);
-  await dbExecute(`INSERT INTO class_sections (id, school_id, class_level_id, name, stream_name, room_number, capacity, class_teacher_id, class_teacher_name, academic_year_id, status) VALUES ('sec_9a', ?, 'lvl_g9', '9-A (STEM)', 'STEM Track', 'Main Building 105', 32, 'stf_009', 'Prof. Rosalind Franklin', 'ay_2025', 'active')`, [sid]);
-
-  for (const [id, code, name, dept, cat, comp, coeff, pass] of [
-    ['sub_math', 'MTH-201', 'Advanced AP Calculus', 'Mathematics & Computer Science', 'core', 1, 5, 60],
-    ['sub_phys', 'PHY-105', 'Physics & Mechanics', 'Natural & Physical Sciences', 'core', 1, 4, 55],
-    ['sub_eng', 'ENG-301', 'World Literature & Rhetoric', 'Humanities & Rhetoric', 'core', 1, 3, 50],
-    ['sub_cs', 'CS-402', 'Algorithms & Data Structures', 'Mathematics & Computer Science', 'elective', 0, 4, 60],
-    ['sub_hist', 'HST-110', 'Global Modern History', 'Social Studies & Civics', 'core', 1, 3, 50],
-  ]) {
-    await dbExecute(`INSERT INTO subjects (id, school_id, code, name, department, category, is_compulsory, default_coefficient, pass_mark_percentage, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`, [id, sid, code, name, dept, cat, comp, coeff, pass]);
-  }
-
-  // 6. Guardians & Students
-  await dbExecute(`INSERT INTO guardians (id, school_id, full_name, relationship, email, phone, occupation, address, user_id, created_at) VALUES ('grd_001', ?, 'Eleanor Montgomery', 'mother', 'eleanor.montgomery@example.com', '+237 677 492 331', 'Chief Medical Officer', '88 Beacon Hill', 'usr_parent_01', ?)`, [sid, now]);
-  await dbExecute(`INSERT INTO guardians (id, school_id, full_name, relationship, email, phone, occupation, address, user_id, created_at) VALUES ('grd_002', ?, 'David Chen', 'father', 'david.chen@example.com', '+237 677 891 220', 'Software Architect', '19 Commonwealth Ave', NULL, ?)`, [sid, now]);
-
-  const studentRows = [
-    ['stu_001', 'OAK-2025-042', 'Sophia', 'Claire', 'Montgomery', 'female', '2009-04-14', 'sophia.montgomery@oakridge.edu', '+237 677 492 339', '88 Beacon Hill', 'A+', 'Mild peanut allergy (EpiPen on file in Infirmary)', 'Eleanor Montgomery +237 677 492 331', '2023-09-01', 'lvl_g10', 'sec_10a', 'ay_2025', 'enrolled', 'active', CREST_IMG, 'usr_student_01'],
-    ['stu_002', 'OAK-2025-089', 'Alexander', 'James', 'Chen', 'male', '2009-11-22', 'alex.chen@oakridge.edu', '+237 677 891 229', '19 Commonwealth Ave', 'O+', 'No known allergies', 'David Chen +237 677 891 220', '2023-09-01', 'lvl_g10', 'sec_10a', 'ay_2025', 'enrolled', 'active', CREST_IMG, null],
-    ['stu_003', 'OAK-2025-114', 'Liam', 'Thomas', 'Montgomery', 'male', '2011-02-08', 'liam.montgomery@oakridge.edu', '+237 677 492 332', '88 Beacon Hill', 'A+', 'Asthma inhaler carried', 'Eleanor Montgomery +237 677 492 331', '2025-09-01', 'lvl_g9', 'sec_9a', 'ay_2025', 'enrolled', 'active', CREST_IMG, null],
-  ];
-
-  for (const s of studentRows) {
-    await dbExecute(
-      `INSERT INTO students (id, school_id, admission_number, first_name, middle_name, last_name, gender, date_of_birth, email, phone, address, blood_group, medical_notes, emergency_contact, enrollment_date, current_class_level_id, current_section_id, current_academic_year_id, lifecycle_stage, status, photo_url, user_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [s[0], sid, s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15], s[16], s[17], s[18], s[19], s[20], now, now]
-    );
-  }
-
-  await dbExecute(`INSERT INTO student_guardians (id, school_id, student_id, guardian_id, relationship, is_primary) VALUES ('sg_1', ?, 'stu_001', 'grd_001', 'mother', 1)`, [sid]);
-  await dbExecute(`INSERT INTO student_guardians (id, school_id, student_id, guardian_id, relationship, is_primary) VALUES ('sg_2', ?, 'stu_003', 'grd_001', 'mother', 1)`, [sid]);
-  await dbExecute(`INSERT INTO student_guardians (id, school_id, student_id, guardian_id, relationship, is_primary) VALUES ('sg_3', ?, 'stu_002', 'grd_002', 'father', 1)`, [sid]);
-
-  // 7. Provisioned User Accounts (scrypt hashed)
-  const defaultDemoPass = process.env.DEFAULT_SEED_PASSWORD || 'KrrSchool#2026';
-  const defaultHash = hashPassword(defaultDemoPass);
-
-  const userRows = [
-    ['usr_director_01', 'director@oakridge.edu', 'director', 'Dr. Evelyn Vance', 'school_admin', 'school_admin', '[]', 'active', 0, 'stf_001', null, null],
-    ['usr_principal_01', 'principal@oakridge.edu', 'principal', 'Dr. Arthur Pendelton', 'principal', 'principal', '[]', 'active', 0, 'stf_002', null, null],
-    ['usr_vp_01', 'vp@oakridge.edu', 'viceprincipal', 'Prof. Nadia Al-Mansoor', 'vice_principal', 'vice_principal', '[]', 'active', 0, 'stf_003', null, null],
-    ['usr_bursar_01', 'bursar@oakridge.edu', 'bursar', 'Sarah Jenkins, CPA', 'bursar', 'bursar', '[]', 'active', 0, 'stf_004', null, null],
-    ['usr_secretary_01', 'secretary@oakridge.edu', 'secretary', 'Claire Bennett', 'school_secretary', 'school_secretary', '[]', 'active', 0, 'stf_005', null, null],
-    ['usr_discipline_01', 'discipline@oakridge.edu', 'discipline', 'Capt. Marcus Vance', 'discipline_master', 'discipline_master', '[]', 'active', 0, 'stf_006', null, null],
-    ['usr_security_01', 'security@oakridge.edu', 'security', 'Chief Samuel Okafor', 'security_supervisor', 'security_supervisor', '[]', 'active', 0, 'stf_007', null, null],
-    ['usr_teacher_01', 'euler@oakridge.edu', 'euler', 'Dr. Leonard Euler', 'teacher', 'teacher', '[]', 'active', 0, 'stf_008', null, null],
-    ['usr_hod_01', 'franklin@oakridge.edu', 'franklin', 'Prof. Rosalind Franklin', 'hod', 'hod', '["teacher"]', 'active', 0, 'stf_009', null, null],
-    ['usr_exam_01', 'exams@oakridge.edu', 'examofficer', 'Daniel Morales', 'exam_officer', 'exam_officer', '[]', 'active', 0, 'stf_010', null, null],
-    ['usr_welfare_01', 'welfare@oakridge.edu', 'welfare', 'Hannah Osei', 'student_welfare_officer', 'student_welfare_officer', '[]', 'active', 0, 'stf_011', null, null],
-    ['usr_student_01', 'sophia.montgomery@oakridge.edu', 'sophia.m', 'Sophia Montgomery', 'student', 'student', '[]', 'active', 0, null, 'stu_001', null],
-    ['usr_parent_01', 'eleanor.montgomery@example.com', 'eleanor.m', 'Eleanor Montgomery', 'guardian', 'guardian', '[]', 'active', 0, null, null, 'grd_001'],
-  ];
-
-  for (const u of userRows) {
-    await dbExecute(
-      `INSERT INTO users (id, school_id, email, username, display_name, password_hash, role, duty_post_code, additional_roles_json, status, must_change_password, email_verified, linked_staff_id, linked_student_id, linked_guardian_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
-      [u[0], sid, u[1], u[2], u[3], defaultHash, u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], now, now]
-    );
-  }
-
-  // 8. Admissions, Timetables, Attendance, Lesson Plans, Assignments, Exams, Results
-  await dbExecute(`INSERT INTO admissions (id, school_id, application_number, applicant_name, date_of_birth, gender, target_class_level_id, guardian_name, guardian_email, guardian_phone, entrance_score, stage, notes, created_at, updated_at) VALUES ('adm_001', ?, 'APP-2026-011', 'Amara Diallo', '2010-06-18', 'female', 'lvl_g10', 'Moussa Diallo', 'moussa.diallo@example.com', '+237 670 701 224', 91, 'interview', 'Strong STEM entrance performance', ?, ?)`, [sid, now, now]);
-  await dbExecute(`INSERT INTO admissions (id, school_id, application_number, applicant_name, date_of_birth, gender, target_class_level_id, guardian_name, guardian_email, guardian_phone, entrance_score, stage, notes, created_at, updated_at) VALUES ('adm_002', ?, 'APP-2026-012', 'Noah Brooks', '2011-01-09', 'male', 'lvl_g9', 'Claire Brooks', 'claire.brooks@example.com', '+237 670 701 339', 84, 'document_review', 'Awaiting transfer certificate', ?, ?)`, [sid, now, now]);
-
-  const timetableSeeds = [
-    ['tt_1', 'sec_10a', 'Monday', 1, '08:00', '09:00', 'sub_math', 'stf_008', 'B-204'],
-    ['tt_2', 'sec_10a', 'Monday', 2, '09:05', '10:05', 'sub_phys', 'stf_009', 'Lab 1'],
-    ['tt_3', 'sec_10a', 'Tuesday', 1, '08:00', '09:00', 'sub_cs', 'stf_008', 'ICT Lab'],
-    ['tt_4', 'sec_10a', 'Wednesday', 1, '08:00', '09:00', 'sub_eng', 'stf_002', 'Room 102'],
-    ['tt_5', 'sec_9a', 'Monday', 1, '08:00', '09:00', 'sub_phys', 'stf_009', 'Room 105'],
-  ];
-  for (const t of timetableSeeds) {
-    await dbExecute(`INSERT INTO timetables (id, school_id, class_section_id, day_of_week, period_number, start_time, end_time, subject_id, teacher_staff_id, room_number, academic_year_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ay_2025')`, [t[0], sid, t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8]]);
-  }
-
-  const today = new Date().toISOString().slice(0, 10);
-  await dbExecute(`INSERT INTO student_attendance (id, school_id, student_id, class_section_id, attendance_date, status, remarks, recorded_by, created_at) VALUES ('satt_1', ?, 'stu_001', 'sec_10a', ?, 'present', 'On time', 'usr_teacher_01', ?)`, [sid, today, now]);
-  await dbExecute(`INSERT INTO student_attendance (id, school_id, student_id, class_section_id, attendance_date, status, remarks, recorded_by, created_at) VALUES ('satt_2', ?, 'stu_002', 'sec_10a', ?, 'present', '', 'usr_teacher_01', ?)`, [sid, today, now]);
-  await dbExecute(`INSERT INTO student_attendance (id, school_id, student_id, class_section_id, attendance_date, status, remarks, recorded_by, created_at) VALUES ('satt_3', ?, 'stu_003', 'sec_9a', ?, 'late', 'Traffic delay (parent called)', 'usr_vp_01', ?)`, [sid, today, now]);
-
-  await dbExecute(`INSERT INTO staff_attendance (id, school_id, staff_id, attendance_date, check_in_time, status, recorded_by, notes, created_at) VALUES ('statt_1', ?, 'stf_008', ?, '07:42', 'present', 'usr_vp_01', 'Gate A verified', ?)`, [sid, today, now]);
-  await dbExecute(`INSERT INTO staff_attendance (id, school_id, staff_id, attendance_date, check_in_time, status, recorded_by, notes, created_at) VALUES ('statt_2', ?, 'stf_009', ?, '07:50', 'present', 'usr_vp_01', 'Lab preparation', ?)`, [sid, today, now]);
-
-  await dbExecute(`INSERT INTO lesson_plans (id, school_id, teacher_staff_id, teacher_name, class_section_id, subject_id, title, week_label, objectives, content_summary, status, created_at) VALUES ('lp_001', ?, 'stf_008', 'Dr. Leonard Euler', 'sec_10a', 'sub_math', 'Chain Rule & Implicit Differentiation', 'Week 6', 'Derive composite functions and solve related rates problems', 'Interactive board derivations + 15 practice exercises', 'approved', ?)`, [sid, now]);
-  await dbExecute(`INSERT INTO lesson_plans (id, school_id, teacher_staff_id, teacher_name, class_section_id, subject_id, title, week_label, objectives, content_summary, status, created_at) VALUES ('lp_002', ?, 'stf_008', 'Dr. Leonard Euler', 'sec_10a', 'sub_cs', 'Dijkstra Shortest Path & Graph Traversal', 'Week 6', 'Implement priority-queue shortest paths in TypeScript', 'Lab session on adjacency lists and complexity proofs', 'submitted', ?)`, [sid, now]);
-
-  await dbExecute(`INSERT INTO assignments (id, school_id, title, subject_id, class_section_id, teacher_staff_id, due_date, max_score, description, status, created_at) VALUES ('asg_001', ?, 'Differential Calculus Problem Set 4', 'sub_math', 'sec_10a', 'stf_008', '2026-12-22', 40, 'Complete questions 1-12 showing full step-by-step derivations.', 'published', ?)`, [sid, now]);
-  await dbExecute(`INSERT INTO assignments (id, school_id, title, subject_id, class_section_id, teacher_staff_id, due_date, max_score, description, status, created_at) VALUES ('asg_002', ?, 'Newtonian Mechanics Lab Report', 'sub_phys', 'sec_9a', 'stf_009', '2026-12-24', 50, 'Submit data tables, error bars, and force vector analysis.', 'published', ?)`, [sid, now]);
-
-  await dbExecute(`INSERT INTO examinations (id, school_id, name, academic_year_id, period_id, subject_id, class_level_id, exam_date, start_time, hall_name, invigilator_name, status) VALUES ('exm_001', ?, 'First Semester Final Examination - Calculus', 'ay_2025', 'term_1', 'sub_math', 'lvl_g10', '2026-01-12', '09:00', 'Main Auditorium Hall A', 'Dr. Leonard Euler', 'completed')`, [sid]);
-  await dbExecute(`INSERT INTO examinations (id, school_id, name, academic_year_id, period_id, subject_id, class_level_id, exam_date, start_time, hall_name, invigilator_name, status) VALUES ('exm_002', ?, 'First Semester Final Examination - Physics', 'ay_2025', 'term_1', 'sub_phys', 'lvl_g10', '2026-01-14', '09:00', 'Science Wing B-204', 'Prof. Rosalind Franklin', 'completed')`, [sid]);
-
-  const resultSeeds = [
-    ['res_001', 'stu_001', 'sub_math', 'sec_10a', 'ay_2025', 'term_1', 38, 57, 95, 5, 'A', 4.0, 'Exceptional mastery of differential calculus and proofs.', 'published'],
-    ['res_002', 'stu_001', 'sub_phys', 'sec_10a', 'ay_2025', 'term_1', 36, 54, 90, 4, 'A-', 3.7, 'Strong analytical skills in dynamics laboratory.', 'published'],
-    ['res_003', 'stu_001', 'sub_eng', 'sec_10a', 'ay_2025', 'term_1', 35, 53, 88, 3, 'B+', 3.3, 'Thoughtful textual analysis and prose construction.', 'published'],
-    ['res_004', 'stu_001', 'sub_cs', 'sec_10a', 'ay_2025', 'term_1', 40, 58, 98, 4, 'A+', 4.0, 'Flawless graph algorithms implementation.', 'published'],
-    ['res_005', 'stu_002', 'sub_math', 'sec_10a', 'ay_2025', 'term_1', 34, 49, 83, 5, 'B', 3.0, 'Solid grasp of core concepts; review integration techniques.', 'submitted'],
-    ['res_006', 'stu_003', 'sub_phys', 'sec_9a', 'ay_2025', 'term_1', 35, 51, 86, 4, 'B', 3.0, 'Active laboratory participation and accurate measurements.', 'published'],
-  ];
-  for (const r of resultSeeds) {
-    await dbExecute(`INSERT INTO student_results (id, school_id, student_id, subject_id, class_section_id, academic_year_id, period_id, ca_score, exam_score, total_score, coefficient, grade_letter, gpa_point, teacher_remarks, status, submitted_by, approved_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'usr_teacher_01', 'usr_principal_01', ?)`, [r[0], sid, r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], now]);
-  }
-
-  // 9. Finance: Fee Structures, Invoices, Immutable Payments (using MoMo & OM)
-  await dbExecute(`INSERT INTO fee_structures (id, school_id, name, class_level_id, academic_year_id, tuition_amount, lab_fee, other_fees, currency, installments_allowed, created_at) VALUES ('fs_g10', ?, 'Grade 10 Honors Annual Tuition Schedule', 'lvl_g10', 'ay_2025', 3200, 350, 200, 'USD', 1, ?)`, [sid, now]);
-  await dbExecute(`INSERT INTO fee_structures (id, school_id, name, class_level_id, academic_year_id, tuition_amount, lab_fee, other_fees, currency, installments_allowed, created_at) VALUES ('fs_g9', ?, 'Grade 9 STEM Annual Tuition Schedule', 'lvl_g9', 'ay_2025', 2900, 300, 150, 'USD', 1, ?)`, [sid, now]);
-
-  await dbExecute(`INSERT INTO invoices (id, school_id, invoice_number, student_id, academic_year_id, period_id, description, items_json, subtotal, discount_total, total_amount, paid_amount, balance_amount, currency, due_date, status, created_at, updated_at) VALUES ('inv_001', ?, 'INV-2025-0842', 'stu_001', 'ay_2025', 'term_1', 'First Semester Tuition & STEM Lab', ?, 3750, 1600, 2150, 2150, 0, 'USD', '2025-09-15', 'paid', ?, ?)`, [sid, JSON.stringify([{ name: 'Upper School Tuition', amount: 3200, discount: 1600, netAmount: 1600 }, { name: 'STEM Lab Fee', amount: 350, discount: 0, netAmount: 350 }, { name: 'Tech License', amount: 200, discount: 0, netAmount: 200 }]), now, now]);
-  await dbExecute(`INSERT INTO invoices (id, school_id, invoice_number, student_id, academic_year_id, period_id, description, items_json, subtotal, discount_total, total_amount, paid_amount, balance_amount, currency, due_date, status, created_at, updated_at) VALUES ('inv_002', ?, 'INV-2025-0843', 'stu_002', 'ay_2025', 'term_1', 'First Semester Tuition & STEM Lab', ?, 3750, 0, 3750, 1500, 2250, 'USD', '2025-09-15', 'partially_paid', ?, ?)`, [sid, JSON.stringify([{ name: 'Upper School Tuition', amount: 3200, discount: 0, netAmount: 3200 }, { name: 'STEM Lab Fee', amount: 350, discount: 0, netAmount: 350 }, { name: 'Tech License', amount: 200, discount: 0, netAmount: 200 }]), now, now]);
-  await dbExecute(`INSERT INTO invoices (id, school_id, invoice_number, student_id, academic_year_id, period_id, description, items_json, subtotal, discount_total, total_amount, paid_amount, balance_amount, currency, due_date, status, created_at, updated_at) VALUES ('inv_003', ?, 'INV-2025-0844', 'stu_003', 'ay_2025', 'term_1', 'Grade 9 STEM Tuition Schedule', ?, 3350, 350, 3000, 1800, 1200, 'USD', '2025-09-15', 'partially_paid', ?, ?)`, [sid, JSON.stringify([{ name: 'Grade 9 Tuition', amount: 2900, discount: 350, netAmount: 2550 }, { name: 'Lab & Tech Fee', amount: 450, discount: 0, netAmount: 450 }]), now, now]);
-
-  await dbExecute(`INSERT INTO payments (id, school_id, receipt_number, invoice_id, student_id, entry_type, parent_payment_id, amount, currency, payment_method, reference_code, notes, recorded_by_user_id, recorded_by_name, verified_by_user_id, approval_status, provider_status, verification_code, approved_at, created_at) VALUES ('pay_001', ?, 'RCP-2025-001', 'inv_001', 'stu_001', 'payment', NULL, 2150, 'USD', 'momo', 'MOMO-884920', 'Full semester settlement via MTN MoMo', 'usr_bursar_01', 'Sarah Jenkins, CPA', 'usr_bursar_01', 'approved', 'confirmed', 'VRF-RCP-2025-001', ?, ?)`, [sid, now, now]);
-  await dbExecute(`INSERT INTO payments (id, school_id, receipt_number, invoice_id, student_id, entry_type, parent_payment_id, amount, currency, payment_method, reference_code, notes, recorded_by_user_id, recorded_by_name, verified_by_user_id, approval_status, provider_status, verification_code, approved_at, created_at) VALUES ('pay_002', ?, 'RCP-2025-002', 'inv_002', 'stu_002', 'payment', NULL, 1500, 'USD', 'om', 'OM-00192', 'First installment deposit via Orange Money', 'usr_bursar_01', 'Sarah Jenkins, CPA', 'usr_bursar_01', 'approved', 'confirmed', 'VRF-RCP-2025-002', ?, ?)`, [sid, now, now]);
-  await dbExecute(`INSERT INTO payments (id, school_id, receipt_number, invoice_id, student_id, entry_type, parent_payment_id, amount, currency, payment_method, reference_code, notes, recorded_by_user_id, recorded_by_name, verified_by_user_id, approval_status, provider_status, verification_code, approved_at, created_at) VALUES ('pay_003', ?, 'RCP-2025-003', 'inv_003', 'stu_003', 'payment', NULL, 1800, 'USD', 'momo', 'MOMO-992014', 'MTN MoMo installment #1', 'usr_bursar_01', 'Sarah Jenkins, CPA', 'usr_bursar_01', 'approved', 'confirmed', 'VRF-RCP-2025-003', ?, ?)`, [sid, now, now]);
-
-  // 10. Disciplinary Cases
-  await dbExecute(`INSERT INTO disciplinary_cases (id, school_id, case_number, student_id, student_name, incident_date, category, severity, description, investigation_notes, hearing_date, sanction, suspension_recommended, parent_notified, confidentiality, status, reported_by, handled_by, created_at, updated_at) VALUES ('disc_001', ?, 'DSC-2026-001', 'stu_002', 'Alexander Chen', ?, 'Repeated Lateness', 'minor', 'Arrived 25 minutes late to morning homeroom assembly three times this month.', 'Discussed transit schedule with student; advised earlier departure.', NULL, 'Written Warning & 1-Hour Study Detention', 0, 1, 'restricted', 'under_review', 'Prof. Nadia Al-Mansoor', 'Capt. Marcus Vance', ?, ?)`, [sid, today, now, now]);
-
-  // 11. Security Operations
-  await dbExecute(`INSERT INTO security_rosters (id, school_id, staff_name, post_location, shift_name, shift_date, start_time, end_time, status) VALUES ('rost_001', ?, 'Officer J. Mensah', 'Main North Gate', 'Morning Shift', ?, '06:30', '14:30', 'active')`, [sid, today]);
-  await dbExecute(`INSERT INTO security_rosters (id, school_id, staff_name, post_location, shift_name, shift_date, start_time, end_time, status) VALUES ('rost_002', ?, 'Officer R. Patel', 'Science Wing & Labs', 'Afternoon Shift', ?, '12:00', '20:00', 'scheduled')`, [sid, today]);
-
-  await dbExecute(`INSERT INTO visitor_logs (id, school_id, badge_number, visitor_name, id_type, id_number_masked, phone, purpose, host_name, vehicle_plate, check_in_at, status, recorded_by) VALUES ('vis_001', ?, 'VIS-042', 'Dr. Helena Wright', 'National ID', '**** 9281', '+237 670 210 883', 'Accreditation Audit Inspection', 'Dr. Arthur Pendelton', 'LT-842-KX', ?, 'checked_in', 'Chief Samuel Okafor')`, [sid, now]);
-
-  await dbExecute(`INSERT INTO pickup_authorizations (id, school_id, student_id, student_name, authorized_person_name, relationship, id_verified, departure_reason, departure_time, approved_by, gate_verified_by, status) VALUES ('pk_001', ?, 'stu_003', 'Liam Montgomery', 'Eleanor Montgomery', 'Mother', 1, 'Scheduled Orthodontist Appointment', '14:15', 'Claire Bennett', 'Chief Samuel Okafor', 'approved')`, [sid]);
-
-  await dbExecute(`INSERT INTO security_incidents (id, school_id, incident_type, title, location, severity, details, reported_by, status, created_at) VALUES ('sec_001', ?, 'patrol', 'Perimeter & Lab Lock Inspection', 'West Perimeter & Chemistry Lab', 'low', 'All perimeter gates secured; lab chemical storage verified locked.', 'Chief Samuel Okafor', 'closed', ?)`, [sid, now]);
-
-  // 12. Library, Inventory, Transport, Documents, Certificates, Approvals, Meetings, Announcements, Leave, Payroll
-  await dbExecute(`INSERT INTO library_books (id, school_id, isbn, title, author, category, total_copies, available_copies, shelf_location) VALUES ('bk_001', ?, '978-0-321-57351-3', 'Algorithms (4th Edition)', 'Robert Sedgewick', 'Computer Science', 6, 5, 'CS-A12')`, [sid]);
-  await dbExecute(`INSERT INTO library_books (id, school_id, isbn, title, author, category, total_copies, available_copies, shelf_location) VALUES ('bk_002', ?, '978-1-118-23071-8', 'Fundamentals of Physics', 'Halliday & Resnick', 'Physics', 8, 8, 'PHY-B04')`, [sid]);
-  await dbExecute(`INSERT INTO library_loans (id, school_id, book_id, book_title, borrower_id, borrower_name, borrower_type, loan_date, due_date, fine_amount, status) VALUES ('ln_001', ?, 'bk_001', 'Algorithms (4th Edition)', 'stu_001', 'Sophia Montgomery', 'student', '2026-12-01', '2026-12-20', 0, 'active')`, [sid]);
-
-  await dbExecute(`INSERT INTO inventory_items (id, school_id, item_code, name, category, quantity, reorder_threshold, unit_cost, location, condition_status, updated_at) VALUES ('invt_001', ?, 'LAB-MIC-01', 'Binocular Optical Microscope', 'Science Labs', 8, 10, 420, 'Biology Lab A', 'good', ?)`, [sid, now]);
-  await dbExecute(`INSERT INTO inventory_items (id, school_id, item_code, name, category, quantity, reorder_threshold, unit_cost, location, condition_status, updated_at) VALUES ('invt_002', ?, 'IT-WRK-45', 'OptiPlex Lab Workstation', 'IT Hardware', 42, 15, 780, 'Computer Lab 1', 'good', ?)`, [sid, now]);
-  await dbExecute(`INSERT INTO purchase_requests (id, school_id, item_name, quantity, estimated_cost, department, requested_by, status, created_at) VALUES ('pr_001', ?, 'Optical Microscopes (1000x)', 6, 2520, 'Natural & Physical Sciences', 'Prof. Rosalind Franklin', 'pending', ?)`, [sid, now]);
-
-  await dbExecute(`INSERT INTO transport_routes (id, school_id, route_code, route_name, vehicle_number, driver_name, driver_phone, capacity, assigned_students, stops_json, status) VALUES ('tr_001', ?, 'RT-14', 'Beacon Hill & North Suburbs', 'BUS-OAK-14', 'Robert Martinez', '+237 670 839 221', 36, 24, ?, 'active')`, [sid, JSON.stringify(['Beacon Hill Square', 'Charles St', 'Oakridge Main Gate'])]);
-
-  await dbExecute(`INSERT INTO documents (id, school_id, registry_number, title, category, access_level, version, file_name, mime_type, file_size, approval_status, uploaded_by, approved_by, created_at) VALUES ('doc_001', ?, 'DOC-2026-001', '2025-2026 Institutional Academic Policy Handbook', 'Policy', 'staff', 1, 'academic_policy_2026.pdf', 'application/pdf', 245120, 'approved', 'Claire Bennett', 'Dr. Arthur Pendelton', ?)`, [sid, now]);
-  await dbExecute(`INSERT INTO certificates (id, school_id, certificate_number, student_id, student_name, certificate_type, issue_date, issued_by, authorized_by, status, remarks) VALUES ('cert_001', ?, 'CERT-2026-001', 'stu_001', 'Sophia Montgomery', 'Certificate of Academic Excellence', ?, 'Claire Bennett', 'Dr. Arthur Pendelton', 'issued', 'Top Honors Dean List')`, [sid, today]);
-
-  await dbExecute(`INSERT INTO approvals (id, school_id, approval_type, entity_id, title, description, requested_by, target_role, status, created_at) VALUES ('apr_001', ?, 'procurement', 'pr_001', 'Purchase Request: Optical Microscopes (x6)', 'Biology Lab A stock is below reorder threshold (8/10). Total $2,520.', 'Prof. Rosalind Franklin', 'principal', 'pending', ?)`, [sid, now]);
-  await dbExecute(`INSERT INTO approvals (id, school_id, approval_type, entity_id, title, description, requested_by, target_role, status, created_at) VALUES ('apr_002', ?, 'result_publication', 'res_005', 'Publish Calculus Result: Alexander Chen', 'Submitted marks (83%, Grade B) awaiting Principal publication authorization.', 'Dr. Leonard Euler', 'principal', 'pending', ?)`, [sid, now]);
-
-  await dbExecute(`INSERT INTO announcements (id, school_id, title, content, audience, priority, published_by, created_at) VALUES ('ann_001', ?, 'First Semester Final Examination Timetable Published', 'All students and faculty should review examination hall assignments and invigilation rosters ahead of January finals.', 'all', 'high', 'Dr. Arthur Pendelton', ?)`, [sid, now]);
-  await dbExecute(`INSERT INTO announcements (id, school_id, title, content, audience, priority, published_by, created_at) VALUES ('ann_002', ?, 'STEM Research Symposium & Parent Showcase', 'Parents and guardians are invited to attend the Annual STEM Showcase in the Main Auditorium this Friday at 14:00.', 'guardian', 'normal', 'Prof. Nadia Al-Mansoor', ?)`, [sid, now]);
-
-  await dbExecute(`INSERT INTO meetings (id, school_id, title, meeting_date, start_time, location, organizer_name, attendees_summary, agenda, status) VALUES ('mtg_001', ?, 'Executive Leadership & HOD Curriculum Review', ?, '14:00', 'Boardroom A', 'Dr. Arthur Pendelton', 'Principal, Vice Principal, Bursar, HODs', 'Review term assessment averages, lab equipment procurement, and attendance targets.', 'scheduled')`, [sid, today]);
-  await dbExecute(`INSERT INTO tasks (id, school_id, title, assigned_to_role, assigned_by, due_date, priority, status, created_at) VALUES ('tsk_001', ?, 'Finalize Invigilation Seating Charts for Hall A', 'exam_officer', 'Dr. Arthur Pendelton', '2026-12-20', 'high', 'in_progress', ?)`, [sid, now]);
-  await dbExecute(`INSERT INTO staff_leave_requests (id, school_id, staff_id, staff_name, leave_type, start_date, end_date, reason, status, created_at, updated_at) VALUES ('lv_001', ?, 'stf_008', 'Dr. Leonard Euler', 'Academic Conference', '2026-12-28', '2026-12-30', 'Keynote presentation at International Mathematics Symposium', 'pending', ?, ?)`, [sid, now, now]);
-
-  await ensurePlatformConfigSeeds();
-  await seedWhatsappDefaults();
-  await seedEducationLevelDefaults();
   await dbExecute(
     `INSERT INTO _krr_schema_meta (id, version, updated_at)
      VALUES ('seed', ?, ?)

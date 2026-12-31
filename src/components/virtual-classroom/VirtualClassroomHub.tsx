@@ -23,6 +23,7 @@ import { useAuth } from '../../context/AuthContext.tsx';
 import { PreJoinDeviceCheck, type PreJoinSettings } from './PreJoinDeviceCheck.tsx';
 import { LiveClassroomRoom } from './LiveClassroomRoom.tsx';
 import { LocalDeviceRecorder } from './LocalDeviceRecorder.tsx';
+import { InterrelatedClassPicker } from '../common/InterrelatedClassPicker.tsx';
 import {
   VC_LABELS,
   getLevelTheme,
@@ -55,11 +56,14 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
 
   // Pre-join & Active live classroom
   const [preJoinSession, setPreJoinSession] = useState<VcSession | null>(null);
+  const [instantDraftId, setInstantDraftId] = useState<string | null>(null);
   const [activeRoom, setActiveRoom] = useState<{ sessionId: string; preJoin: PreJoinSettings } | null>(null);
 
   // Attendance & Local Recorder drawers
   const [attendanceModal, setAttendanceModal] = useState<{ session: VcSession; rows: any[] } | null>(null);
   const [recordingSession, setRecordingSession] = useState<VcSession | null>(null);
+  const [editingBoardId, setEditingBoardId] = useState<string | null>(null);
+  const [editingBoardTitle, setEditingBoardTitle] = useState('');
 
   // Schedule / instant form state
   const [formTitle, setFormTitle] = useState('');
@@ -102,6 +106,8 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
   }, [mode, currentUser?.role]);
 
   const isTeacherOrAdmin = effectiveRole === 'teacher' || effectiveRole === 'admin';
+  const isStudentMode = effectiveRole === 'student';
+  const canCreateRooms = isTeacherOrAdmin || isStudentMode;
   const isAdmin = effectiveRole === 'admin' || Boolean(ctx?.isAdmin);
 
   const loadAll = useCallback(async () => {
@@ -120,7 +126,7 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
         setSessions(sessRes.sessions || []);
       }
 
-      if (isTeacherOrAdmin) {
+      if (canCreateRooms) {
         apiClient.get('/vc/whiteboard/snapshots').then((r) => setSavedBoards(r.snapshots || [])).catch(() => {});
       }
       if (contextRes?.isAdmin || effectiveRole === 'admin') {
@@ -131,11 +137,35 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
     } finally {
       setLoading(false);
     }
-  }, [effectiveRole, isTeacherOrAdmin]);
+  }, [effectiveRole, canCreateRooms]);
+
+  const refreshSessionsQuietly = useCallback(async () => {
+    try {
+      if (effectiveRole === 'parent') {
+        const pRes = await apiClient.get('/vc/parent/overview');
+        setParentData(pRes);
+        setSessions(pRes.sessions || []);
+      } else {
+        const sessRes = await apiClient.get('/vc/sessions');
+        setSessions(sessRes.sessions || []);
+      }
+    } catch {
+      // Ignore background poll failures
+    }
+  }, [effectiveRole]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  // Keep live vs ended statuses strictly accurate across all open teacher/student/parent tabs
+  useEffect(() => {
+    if (activeRoom) return;
+    const timer = window.setInterval(() => {
+      void refreshSessionsQuietly();
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [activeRoom, refreshSessionsQuietly]);
 
   const liveSessions = useMemo(() => sessions.filter((s) => s.status === 'live' || s.status === 'paused'), [sessions]);
   const upcomingSessions = useMemo(() => sessions.filter((s) => s.status === 'scheduled'), [sessions]);
@@ -161,28 +191,34 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
       const now = new Date();
       const end = new Date(now.getTime() + 45 * 60_000);
       const res = await apiClient.post('/vc/sessions', {
-        title: formTitle.trim() || `Live Lesson (${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`,
+        title:
+          formTitle.trim() ||
+          `${isStudentMode ? 'Student Study Room' : 'Live Lesson'} (${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`,
+        roomType: isStudentMode ? 'student_study' : 'teacher_class',
         educationLevelCode: formLevel,
         classLevelId: formClassId || undefined,
         classSectionId: formSectionId || undefined,
         subjectId: formSubjectId || undefined,
         scheduledStart: now.toISOString(),
         scheduledEnd: end.toISOString(),
+        startNow: true,
         startImmediately: true,
         bandwidthMode: schoolPolicy?.defaultBandwidthMode || 'low',
-        waitingRoomEnabled: Boolean(schoolPolicy?.defaultWaitingRoom ?? true),
+        waitingRoomEnabled: isStudentMode ? false : Boolean(schoolPolicy?.defaultWaitingRoom ?? true),
         chatEnabled: true,
-        studentMicAllowed: false,
+        studentMicAllowed: isStudentMode ? true : false,
         studentCamAllowed: true,
+        studentScreenShareAllowed: isStudentMode ? true : false,
         languageMode: lang === 'fr' ? 'fr' : 'bilingual',
       });
       const created = res.sessions?.[0] || res.session;
       if (created) {
+        setInstantDraftId(created.id);
         setPreJoinSession(created);
         loadAll();
       }
     } catch (err: any) {
-      setBanner({ type: 'err', text: err?.message || 'Unable to start instant class.' });
+      setBanner({ type: 'err', text: err?.message || 'Unable to start instant classroom.' });
     } finally {
       setSubmitting(false);
     }
@@ -201,6 +237,7 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
       const endDate = new Date(startDate.getTime() + formDuration * 60_000);
       const payload = {
         title: formTitle.trim(),
+        roomType: editingSession ? (editingSession.roomType || (isStudentMode ? 'student_study' : 'teacher_class')) : (isStudentMode ? 'student_study' : 'teacher_class'),
         educationLevelCode: formLevel,
         classLevelId: formClassId || undefined,
         classSectionId: formSectionId || undefined,
@@ -211,22 +248,30 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
         recurrenceWeeks: formRecurrence === 'weekly' ? formWeeks : 1,
         objectives: formObjectives.trim(),
         bandwidthMode: formBandwidth,
-        waitingRoomEnabled: formWaiting,
+        waitingRoomEnabled: isStudentMode ? false : formWaiting,
         chatEnabled: formChat,
-        studentMicAllowed: formStudentMic,
-        studentCamAllowed: formStudentCam,
+        studentMicAllowed: isStudentMode ? true : formStudentMic,
+        studentCamAllowed: isStudentMode ? true : formStudentCam,
+        studentScreenShareAllowed: isStudentMode ? true : undefined,
         recordingEnabled: formRecording,
         maxParticipants: formMaxPart,
         minAttendanceMinutes: formMinAtt,
         languageMode: formLangMode,
-        sendEmailReminder: formNotifyEmail,
+        sendEmailReminder: isStudentMode ? false : formNotifyEmail,
       };
       if (editingSession) {
         await apiClient.patch(`/vc/sessions/${editingSession.id}`, payload);
-        setBanner({ type: 'ok', text: 'Class rescheduled and updated.' });
+        setBanner({ type: 'ok', text: isStudentMode ? 'Study room updated.' : 'Class rescheduled and updated.' });
       } else {
         await apiClient.post('/vc/sessions', payload);
-        setBanner({ type: 'ok', text: formRecurrence === 'weekly' ? `Scheduled ${formWeeks} weekly sessions.` : 'Class scheduled successfully.' });
+        setBanner({
+          type: 'ok',
+          text: isStudentMode
+            ? 'Study room scheduled! Classmates can now see and join it.'
+            : formRecurrence === 'weekly'
+            ? `Scheduled ${formWeeks} weekly sessions.`
+            : 'Class scheduled successfully.',
+        });
       }
       setShowSchedule(false);
       setEditingSession(null);
@@ -246,11 +291,41 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
       if (action === 'start' || action === 'resume') {
         setPreJoinSession({ ...session, status: 'live' });
       } else {
-        setBanner({ type: 'ok', text: `Lesson ${action}ed.` });
+        const nextStatus = action === 'end' ? 'ended' : action === 'cancel' ? 'canceled' : 'paused';
+        setSessions((prev) =>
+          prev.map((row) =>
+            row.id === session.id ? { ...row, status: nextStatus, onlineCount: action === 'end' || action === 'cancel' ? 0 : row.onlineCount } : row
+          )
+        );
+        setBanner({ type: 'ok', text: `Lesson ${action === 'end' ? 'ended' : action === 'cancel' ? 'canceled' : 'paused'}.` });
       }
-      loadAll();
+      void refreshSessionsQuietly();
     } catch (err: any) {
       setBanner({ type: 'err', text: err?.message || `Action "${action}" failed.` });
+    }
+  };
+
+  const handleDeleteBoard = async (boardId: string) => {
+    try {
+      await apiClient.delete(`/vc/whiteboard/snapshots/${boardId}`);
+      setSavedBoards((prev) => prev.filter((b) => b.id !== boardId));
+      setBanner({ type: 'ok', text: 'Saved whiteboard deleted.' });
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'Could not delete whiteboard.' });
+    }
+  };
+
+  const handleRenameBoard = async (boardId: string) => {
+    const clean = editingBoardTitle.trim();
+    if (!clean) return;
+    try {
+      await apiClient.patch(`/vc/whiteboard/snapshots/${boardId}`, { title: clean });
+      setSavedBoards((prev) => prev.map((b) => (b.id === boardId ? { ...b, title: clean } : b)));
+      setEditingBoardId(null);
+      setEditingBoardTitle('');
+      setBanner({ type: 'ok', text: 'Whiteboard renamed.' });
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'Could not rename whiteboard.' });
     }
   };
 
@@ -322,6 +397,16 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
     setFormClassId(s.classLevelId || '');
     setFormSectionId(s.classSectionId || '');
     setFormSubjectId(s.subjectId || '');
+    if (s.scheduledStart) {
+      const sd = new Date(s.scheduledStart);
+      if (!Number.isNaN(sd.getTime())) {
+        setFormStart(new Date(sd.getTime() - sd.getTimezoneOffset() * 60_000).toISOString().slice(0, 16));
+      }
+    }
+    if (s.scheduledStart && s.scheduledEnd) {
+      const mins = Math.round((new Date(s.scheduledEnd).getTime() - new Date(s.scheduledStart).getTime()) / 60_000);
+      if (Number.isFinite(mins) && mins >= 10 && mins <= 240) setFormDuration(mins);
+    }
     setFormObjectives(s.objectives || '');
     setFormBandwidth(s.bandwidthMode || 'low');
     setFormWaiting(s.waitingRoomEnabled);
@@ -355,6 +440,9 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
     const theme = getLevelTheme(s.educationLevelCode);
     const isLive = s.status === 'live';
     const isPaused = s.status === 'paused';
+    const isStudyRoom = s.roomType === 'student_study';
+    const canHostThisSession =
+      isTeacherOrAdmin || s.myRoleInRoom === 'host' || s.myRoleInRoom === 'co_teacher' || s.teacherUserId === currentUser?.id;
     return (
       <div key={s.id} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm hover:shadow-md transition-shadow flex flex-col gap-3">
         <div className="flex items-start justify-between gap-2">
@@ -362,6 +450,15 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
             <div className="flex flex-wrap items-center gap-1.5">
               <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${theme.badge}`}>
                 {lang === 'fr' ? theme.labelFr : theme.labelEn}
+              </span>
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                  isStudyRoom
+                    ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                }`}
+              >
+                {isStudyRoom ? 'Student Study Room' : 'Official Class'}
               </span>
               <span
                 className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
@@ -417,22 +514,22 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
               <span>{t.joinClass}</span>
             </button>
           )}
-          {s.status === 'scheduled' && isTeacherOrAdmin && (
+          {s.status === 'scheduled' && canHostThisSession && (
             <button
               type="button"
               onClick={() => handleLifecycle(s, 'start')}
               className={`inline-flex items-center gap-1.5 rounded-xl text-white font-bold shadow cursor-pointer ${theme.btnSize} ${theme.accent}`}
             >
               <Video className="w-4 h-4" />
-              <span>Start Class</span>
+              <span>{isStudyRoom ? 'Start Study Room' : 'Start Class'}</span>
             </button>
           )}
-          {s.status === 'scheduled' && !isTeacherOrAdmin && (
+          {s.status === 'scheduled' && !canHostThisSession && (
             <span className="text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-3 py-2 rounded-xl">
-              Waiting for teacher to start
+              {isStudyRoom ? 'Waiting for host to start' : 'Waiting for teacher to start'}
             </span>
           )}
-          {isTeacherOrAdmin && s.status === 'scheduled' && (
+          {canHostThisSession && s.status === 'scheduled' && (
             <button
               type="button"
               onClick={() => openEditSchedule(s)}
@@ -441,7 +538,7 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
               Reschedule
             </button>
           )}
-          {isTeacherOrAdmin && (s.status === 'ended' || isLive || isPaused) && (
+          {canHostThisSession && (s.status === 'ended' || isLive || isPaused) && (
             <button
               type="button"
               onClick={() => handleOpenAttendance(s)}
@@ -450,17 +547,26 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
               Attendance
             </button>
           )}
-          {isTeacherOrAdmin && s.status !== 'canceled' && (
+          {canHostThisSession && s.status !== 'canceled' && (
             <button
               type="button"
               onClick={() => setRecordingSession(s)}
               className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
-              title="Record video/audio to your device and send to absent students"
+              title="Record video/audio to your device and share with classmates"
             >
               <HardDrive className="w-3.5 h-3.5" /> Record & Share
             </button>
           )}
-          {isTeacherOrAdmin && s.status === 'scheduled' && (
+          {canHostThisSession && (isLive || isPaused) && (
+            <button
+              type="button"
+              onClick={() => handleLifecycle(s, 'end')}
+              className="px-3 py-2 rounded-xl border border-rose-300 bg-rose-50 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+            >
+              {isStudyRoom ? 'End Study Room' : 'End Class'}
+            </button>
+          )}
+          {canHostThisSession && s.status === 'scheduled' && (
             <button
               type="button"
               onClick={() => handleLifecycle(s, 'cancel')}
@@ -506,6 +612,8 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
           <p className="text-sm text-slate-600">
             {effectiveRole === 'parent'
               ? 'View your children’s live & scheduled online classes, attendance, homework deadlines, and guardian consent.'
+              : isStudentMode
+              ? 'Join official teacher classes or start your own live peer study rooms with video, audio, screen sharing, and the full collaborative whiteboard.'
               : 'Live video lessons, collaborative whiteboard, polls, breakout rooms, materials, and attendance built directly into your portal.'}
           </p>
         </div>
@@ -526,18 +634,23 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
           >
             <RefreshCw className="w-4 h-4" />
           </button>
-          {isTeacherOrAdmin && (
+          {canCreateRooms && (
             <>
               <button
                 type="button"
                 onClick={() => {
                   setEditingSession(null);
+                  if (isStudentMode) {
+                    setFormWaiting(false);
+                    setFormStudentMic(true);
+                    setFormStudentCam(true);
+                  }
                   setShowSchedule(true);
                 }}
                 className="min-h-[44px] inline-flex items-center gap-1.5 px-4 rounded-xl border border-slate-300 bg-white text-slate-800 text-sm font-bold hover:bg-slate-50 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                <span>{t.scheduleClass}</span>
+                <span>{isStudentMode ? 'Schedule Study Room' : t.scheduleClass}</span>
               </button>
               <button
                 type="button"
@@ -546,7 +659,7 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
                 className="min-h-[44px] inline-flex items-center gap-1.5 px-5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold shadow cursor-pointer disabled:opacity-50"
               >
                 <Video className="w-4 h-4" />
-                <span>{t.startInstant}</span>
+                <span>{isStudentMode ? 'Start Study Room' : t.startInstant}</span>
               </button>
             </>
           )}
@@ -570,7 +683,7 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
           ['live', `Live Now (${liveSessions.length})`],
           ['upcoming', `Scheduled (${upcomingSessions.length})`],
           ['past', `Past (${pastSessions.length})`],
-          ...(isTeacherOrAdmin ? ([['boards', 'Saved Whiteboards']] as const) : []),
+          ...(canCreateRooms ? ([['boards', 'Saved Whiteboards']] as const) : []),
           ...(isAdmin ? ([['analytics', 'Analytics'], ['policy', 'School Policy']] as const) : []),
         ] as Array<[typeof tab, string]>).map(([id, label]) => (
           <button
@@ -594,22 +707,71 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
             <p className="text-sm text-slate-500 col-span-full py-8 text-center">No saved whiteboard snapshots yet.</p>
           ) : (
             savedBoards.map((b) => (
-              <div key={b.id} className="bg-white rounded-xl border border-slate-200 p-4 space-y-1">
-                <div className="flex items-center gap-2 font-bold text-slate-900">
-                  <FolderOpen className="w-4 h-4 text-blue-700" /> {b.title}
-                </div>
+              <div key={b.id} className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5">
+                {editingBoardId === b.id ? (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={editingBoardTitle}
+                      onChange={(e) => setEditingBoardTitle(e.target.value)}
+                      className="flex-1 min-w-0 border border-slate-300 rounded-lg px-2 py-1 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleRenameBoard(b.id)}
+                      className="px-2.5 py-1 rounded-lg bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingBoardId(null)}
+                      className="px-2 py-1 rounded-lg border border-slate-300 text-xs cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-bold text-slate-900 min-w-0">
+                      <FolderOpen className="w-4 h-4 text-blue-700 shrink-0" />
+                      <span className="truncate">{b.title}</span>
+                    </div>
+                  </div>
+                )}
                 <div className="text-xs text-slate-500">Saved {String(b.created_at || '').slice(0, 16).replace('T', ' ')}</div>
+                <div className="flex items-center gap-2 pt-1 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingBoardId(b.id);
+                      setEditingBoardTitle(b.title || '');
+                    }}
+                    className="px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Rename
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteBoard(b.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 text-xs font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" /> Delete
+                  </button>
+                </div>
               </div>
             ))
           )}
         </div>
       ) : tab === 'analytics' && isAdmin ? (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
           {[
-            ['Total Sessions', analytics?.totals?.totalSessions ?? 0],
-            ['Live Now', analytics?.totals?.liveSessions ?? 0],
-            ['Total Participant Joins', analytics?.attendance?.totalJoins ?? 0],
-            ['Avg Duration (min)', analytics?.attendance?.avgDurationMinutes ?? 0],
+            ['Total Sessions', analytics?.summary?.totalSessions ?? analytics?.totals?.totalSessions ?? 0],
+            ['Live Now', analytics?.summary?.liveSessions ?? analytics?.totals?.liveSessions ?? 0],
+            ['Scheduled', analytics?.summary?.scheduledSessions ?? 0],
+            ['Ended Lessons', analytics?.summary?.endedSessions ?? 0],
+            ['Submissions', analytics?.summary?.totalSubmissions ?? 0],
+            ['Recordings', analytics?.summary?.totalRecordings ?? 0],
           ].map(([label, value]) => (
             <div key={String(label)} className="bg-white rounded-xl border border-slate-200 p-4">
               <div className="text-xs font-semibold text-slate-500">{label}</div>
@@ -746,29 +908,26 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
                 Lesson Title
                 <input required type="text" value={formTitle} onChange={(e) => setFormTitle(e.target.value)} placeholder="e.g. Algebra – Linear Equations" className="w-full mt-1 border border-slate-300 rounded-lg px-3 py-2 text-sm" />
               </label>
-              <label className="font-semibold text-slate-700">
-                Education Level
-                <select value={formLevel} onChange={(e) => setFormLevel(e.target.value as VcEducationLevel)} className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2 bg-white">
-                  <option value="nursery">Nursery / Maternelle</option>
-                  <option value="primary">Primary / Primaire</option>
-                  <option value="secondary">Secondary / Secondaire</option>
-                </select>
-              </label>
-              <label className="font-semibold text-slate-700">
-                Class
-                <select value={formClassId} onChange={(e) => setFormClassId(e.target.value)} className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2 bg-white">
-                  <option value="">All Classes</option>
-                  {filteredClasses.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select>
-              </label>
-              <label className="font-semibold text-slate-700">
-                Section / Stream
-                <select value={formSectionId} onChange={(e) => setFormSectionId(e.target.value)} className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2 bg-white">
-                  <option value="">All Sections</option>
-                  {filteredSections.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                </select>
-              </label>
-              <label className="font-semibold text-slate-700">
+              <div className="sm:col-span-2">
+                <InterrelatedClassPicker
+                  classLevels={ctx?.classLevels || []}
+                  sections={ctx?.sections || []}
+                  selectedLevel={formLevel}
+                  selectedClassId={formClassId}
+                  selectedSectionId={formSectionId}
+                  allowAllClassesOption={true}
+                  label="Class, Stream & Level (Nursery / Primary / Secondary)"
+                  onSelect={(sel) => {
+                    setFormLevel(sel.educationLevelCode);
+                    setFormClassId(sel.classLevelId);
+                    setFormSectionId(sel.classSectionId);
+                    if (sel.educationLevelCode !== formLevel) {
+                      setFormSubjectId('');
+                    }
+                  }}
+                />
+              </div>
+              <label className="sm:col-span-2 font-semibold text-slate-700">
                 Subject
                 <select value={formSubjectId} onChange={(e) => setFormSubjectId(e.target.value)} className="w-full mt-1 border border-slate-300 rounded-lg px-2 py-2 bg-white">
                   <option value="">General</option>
@@ -913,10 +1072,21 @@ export const VirtualClassroomHub: React.FC<VirtualClassroomHubProps> = ({ mode =
           session={preJoinSession}
           lang={lang}
           requireGuardianConsent={Boolean(ctx?.settings?.requireGuardianConsent && preJoinSession.recordingEnabled)}
-          onCancel={() => setPreJoinSession(null)}
+          onCancel={() => {
+            const canceledDraft = instantDraftId && instantDraftId === preJoinSession.id ? instantDraftId : null;
+            setPreJoinSession(null);
+            setInstantDraftId(null);
+            if (canceledDraft) {
+              apiClient
+                .post(`/vc/sessions/${canceledDraft}/cancel`, {})
+                .then(() => refreshSessionsQuietly())
+                .catch(() => {});
+            }
+          }}
           onConfirmJoin={(settings) => {
             const targetId = preJoinSession.id;
             setPreJoinSession(null);
+            setInstantDraftId(null);
             setActiveRoom({ sessionId: targetId, preJoin: settings });
           }}
         />

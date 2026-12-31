@@ -404,7 +404,7 @@ export function buildCoreRouter(): Router {
       const school = requestedSchoolId
         ? await dbQueryOne<any>(`SELECT * FROM schools WHERE id = ?`, [requestedSchoolId])
         : await dbQueryOne<any>(`SELECT * FROM schools ORDER BY created_at ASC LIMIT 1`);
-      const targetSchoolId = school?.id || 'sch_oakridge';
+      const targetSchoolId = school?.id || 'platform';
 
       const [policy, gov, bootstrapState, parentCfg, posts, siteCfg] = await Promise.all([
         getAuthPolicy(),
@@ -548,7 +548,7 @@ export function buildCoreRouter(): Router {
       }
 
       const defaultSchool = await dbQueryOne<{ id: string }>(`SELECT id FROM schools ORDER BY created_at ASC LIMIT 1`);
-      const targetSchoolId = req.body?.schoolId || existingUser?.school_id || defaultSchool?.id || 'sch_oakridge';
+      const targetSchoolId = req.body?.schoolId || existingUser?.school_id || defaultSchool?.id || 'platform';
       const now = new Date().toISOString();
       const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
       const rawToken = generateOpaqueToken(24);
@@ -736,7 +736,7 @@ export function buildCoreRouter(): Router {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               `lgh_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-              schId || 'sch_oakridge',
+              schId || 'platform',
               uid,
               loginId,
               success ? 1 : 0,
@@ -752,7 +752,7 @@ export function buildCoreRouter(): Router {
       };
 
       if (!userRow) {
-        await recordAttempt(null, schoolId || 'sch_oakridge', false, 'Invalid credentials');
+        await recordAttempt(null, schoolId || 'platform', false, 'Invalid credentials');
         return res.status(401).json({ error: 'Invalid credentials.' });
       }
 
@@ -989,7 +989,7 @@ export function buildCoreRouter(): Router {
       const verifyToken = generateOpaqueToken(24);
       const verifyHash = hashToken(verifyToken);
       const now = new Date().toISOString();
-      const targetSchoolId = schoolId || 'sch_oakridge';
+      const targetSchoolId = schoolId || 'platform';
       const userId = `usr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
       const status = policy.requireEmailVerification
         ? 'pending_verification'

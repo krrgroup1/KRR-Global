@@ -109,10 +109,117 @@ export function isValidLivekitUrl(raw: string): boolean {
 }
 
 function toHttpUrlFromWs(rawUrl: string): string {
-  const s = String(rawUrl || '').trim();
+  const s = String(rawUrl || '').trim().replace(/\/+$/, '');
   if (s.startsWith('wss://')) return `https://${s.slice(6)}`;
   if (s.startsWith('ws://')) return `http://${s.slice(5)}`;
   return s;
+}
+
+let envSyncAttempted = false;
+
+/**
+ * If LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET are configured in process.env,
+ * permanently persist them (with secret encrypted via AES-256-GCM) into the live
+ * Neon PostgreSQL infrastructure_settings table so settings survive restarts and
+ * work identically across both environment and admin UI.
+ */
+export async function syncEnvLivekitToDbIfPresent(opts?: {
+  force?: boolean;
+  actorEmail?: string;
+}): Promise<{ synced: boolean; reason: string; config: VcPlatformConfig }> {
+  const envUrl = String(process.env.LIVEKIT_URL || '').trim().replace(/\/+$/, '');
+  const envKey = String(process.env.LIVEKIT_API_KEY || '').trim();
+  const envSecret = String(process.env.LIVEKIT_API_SECRET || '').trim();
+  const envTurnUrl = String(process.env.TURN_URL || '').trim();
+  const envTurnUser = String(process.env.TURN_USERNAME || '').trim();
+  const envTurnCred = String(process.env.TURN_CREDENTIAL || '').trim();
+
+  if (!envUrl && !envKey && !envSecret && !envTurnUrl) {
+    const cfg = await loadVcPlatformConfig(true);
+    return {
+      synced: false,
+      reason: 'No LiveKit or TURN environment variables were found on the server.',
+      config: cfg,
+    };
+  }
+
+  try {
+    const row = await dbQueryOne<{ value_json: string }>(
+      `SELECT value_json FROM infrastructure_settings WHERE key = 'virtual_classroom'`
+    ).catch(() => null);
+    const base = safeJsonParse<Record<string, any>>(row?.value_json, {});
+    const decSecret = decryptSecretWithStatus(base.encryptedLivekitApiSecret);
+    const decTurn = decryptSecretWithStatus(base.encryptedTurnCredential);
+
+    const needsUrl = Boolean(envUrl && (opts?.force || !String(base.livekitUrl || '').trim()));
+    const needsKey = Boolean(envKey && (opts?.force || !String(base.livekitApiKey || '').trim()));
+    const needsSecret = Boolean(envSecret && (opts?.force || !decSecret.value));
+    const needsTurnUrl = Boolean(envTurnUrl && (opts?.force || !String(base.turnUrl || '').trim()));
+    const needsTurnUser = Boolean(envTurnUser && (opts?.force || !String(base.turnUsername || '').trim()));
+    const needsTurnCred = Boolean(envTurnCred && (opts?.force || !decTurn.value));
+    const willHaveCompleteLivekit = Boolean(
+      (envUrl || base.livekitUrl) && (envKey || base.livekitApiKey) && (envSecret || decSecret.value)
+    );
+    const needsProviderSwitch = willHaveCompleteLivekit && base.provider !== 'livekit' && !base.forceDirectWebrtc;
+
+    if (
+      !needsUrl &&
+      !needsKey &&
+      !needsSecret &&
+      !needsTurnUrl &&
+      !needsTurnUser &&
+      !needsTurnCred &&
+      !needsProviderSwitch
+    ) {
+      const cfg = await loadVcPlatformConfig(true);
+      return {
+        synced: false,
+        reason: 'LiveKit settings are already saved in the database.',
+        config: cfg,
+      };
+    }
+
+    const next: Record<string, any> = { ...base };
+    if (needsUrl) {
+      if (!isValidLivekitUrl(envUrl)) {
+        const cfg = await loadVcPlatformConfig(true);
+        return {
+          synced: false,
+          reason: 'LIVEKIT_URL in environment variables is not a valid wss:// or https:// public URL.',
+          config: cfg,
+        };
+      }
+      next.livekitUrl = envUrl;
+    }
+    if (needsKey) next.livekitApiKey = envKey;
+    if (needsSecret) next.encryptedLivekitApiSecret = encryptSecret(envSecret);
+    if (needsTurnUrl) next.turnUrl = envTurnUrl;
+    if (needsTurnUser) next.turnUsername = envTurnUser;
+    if (needsTurnCred) next.encryptedTurnCredential = encryptSecret(envTurnCred);
+    if (needsProviderSwitch) next.provider = 'livekit';
+
+    const now = new Date().toISOString();
+    await dbExecute(
+      `INSERT INTO infrastructure_settings (key, value_json, updated_at, updated_by)
+       VALUES ('virtual_classroom', ?, ?, ?)
+       ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+      [JSON.stringify(next), now, opts?.actorEmail || 'env-auto-sync']
+    );
+    cachedVcPlatformRaw = next;
+    const cfg = await loadVcPlatformConfig(true);
+    return {
+      synced: true,
+      reason: 'LiveKit credentials from environment variables are now encrypted and permanently saved to Neon PostgreSQL.',
+      config: cfg,
+    };
+  } catch (err: any) {
+    const cfg = await loadVcPlatformConfig(false);
+    return {
+      synced: false,
+      reason: err?.message || 'Unable to persist environment credentials to the database.',
+      config: cfg,
+    };
+  }
 }
 
 let cachedVcPlatformRaw: Record<string, any> | null = null;
@@ -126,8 +233,8 @@ export async function loadVcPlatformConfig(forceRefresh = false): Promise<VcPlat
   }
   const dbVal = cachedVcPlatformRaw || {};
 
-  const dbUrl = String(dbVal.livekitUrl || '').trim();
-  const envUrl = String(process.env.LIVEKIT_URL || '').trim();
+  const dbUrl = String(dbVal.livekitUrl || '').trim().replace(/\/+$/, '');
+  const envUrl = String(process.env.LIVEKIT_URL || '').trim().replace(/\/+$/, '');
   const livekitUrl = dbUrl || envUrl;
 
   const dbKey = String(dbVal.livekitApiKey || '').trim();
@@ -147,9 +254,17 @@ export async function loadVcPlatformConfig(forceRefresh = false): Promise<VcPlat
   const source: VcPlatformConfig['source'] =
     hasDb && hasEnv ? 'mixed' : hasDb ? 'database' : hasEnv ? 'environment' : 'none';
 
+  // Auto-persist env LiveKit credentials once into Neon DB so they remain permanently saved
+  if (!envSyncAttempted && envUrl && envKey && envSecret && (!dbUrl || !dbKey || !decSecret.value)) {
+    envSyncAttempted = true;
+    void syncEnvLivekitToDbIfPresent({ actorEmail: 'env-auto-sync' }).catch(() => {});
+  }
+
   const hasLivekitReady = Boolean(livekitUrl && livekitApiKey && livekitApiSecret);
   const requestedProvider: VcProviderMode =
-    dbVal.provider === 'direct_webrtc'
+    hasLivekitReady && !dbVal.forceDirectWebrtc
+      ? 'livekit'
+      : dbVal.provider === 'direct_webrtc'
       ? 'direct_webrtc'
       : hasLivekitReady
       ? 'livekit'
@@ -226,6 +341,11 @@ export function sanitizeVcPlatformConfigForClient(cfg: VcPlatformConfig) {
     whiteboardEnabledGlobal: cfg.whiteboardEnabledGlobal,
     breakoutEnabledGlobal: cfg.breakoutEnabledGlobal,
     source: cfg.source,
+    envLivekitDetected: Boolean(
+      String(process.env.LIVEKIT_URL || '').trim() &&
+        String(process.env.LIVEKIT_API_KEY || '').trim() &&
+        String(process.env.LIVEKIT_API_SECRET || '').trim()
+    ),
   };
 }
 
@@ -287,6 +407,7 @@ export async function saveVcPlatformConfig(
   }
   if (payload.provider === 'livekit' || payload.provider === 'direct_webrtc') {
     next.provider = payload.provider;
+    next.forceDirectWebrtc = payload.provider === 'direct_webrtc';
   }
   if (payload.defaultMaxParticipants !== undefined) {
     next.defaultMaxParticipants = Math.max(2, Math.min(500, Number(payload.defaultMaxParticipants) || 100));
@@ -637,6 +758,24 @@ export async function livekitRemoveParticipant(roomName: string, identity: strin
   }
 }
 
+export async function livekitDeleteRoom(roomName: string): Promise<boolean> {
+  const cfg = await loadVcPlatformConfig();
+  if (!cfg.livekitUrl || !cfg.livekitApiKey || !cfg.livekitApiSecret || !roomName) {
+    return false;
+  }
+  try {
+    const client = new RoomServiceClient(
+      toHttpUrlFromWs(cfg.livekitUrl),
+      cfg.livekitApiKey,
+      cfg.livekitApiSecret
+    );
+    await client.deleteRoom(roomName);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function livekitStartRecording(roomName: string): Promise<{ egressId?: string; error?: string }> {
   const cfg = await loadVcPlatformConfig();
   if (!cfg.livekitUrl || !cfg.livekitApiKey || !cfg.livekitApiSecret || cfg.provider !== 'livekit') {
@@ -813,6 +952,7 @@ export async function getSessionAuthorizedRole(
   const myStudentIds = await resolveUserStudentIds(schoolId, user);
 
   if (role === 'student') {
+    if (session.room_type === 'student_study') return 'student';
     if (invitedStudents.length === 0) return 'student';
     if (invitedStudents.includes(user.id) || myStudentIds.some((id) => invitedStudents.includes(id))) {
       return 'student';

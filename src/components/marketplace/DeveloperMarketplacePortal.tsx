@@ -125,7 +125,7 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
 
   // Interactive Gateway Tester
   const [testerApiKey, setTesterApiKey] = useState('');
-  const [testerEndpoint, setTesterEndpoint] = useState('/gateway/v1/schools/sch_oakridge/structure');
+  const [testerEndpoint, setTesterEndpoint] = useState('/gateway/v1/schools/{schoolId}/structure');
   const [testerMethod, setTesterMethod] = useState<'GET' | 'POST'>('GET');
   const [testerBody, setTesterBody] = useState(
     '{\n  "applicantName": "Amina Bello",\n  "targetClassLevelId": "cl_form3",\n  "guardianName": "Moussa Bello",\n  "guardianPhone": "+237677001122"\n}'
@@ -644,7 +644,7 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
                       onClick={() => {
                         const demoPath = String(ep)
                           .replace(/^\/api/, '')
-                          .replace(':schoolId', 'sch_oakridge')
+                          .replace(':schoolId', '{schoolId}')
                           .replace(':code', 'KRR-RC-DEMO');
                         setTesterMethod(httpMethod === 'POST' ? 'POST' : 'GET');
                         setTesterEndpoint(demoPath);

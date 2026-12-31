@@ -18,7 +18,7 @@ import {
   writeAuditLog,
   checkRateLimit,
 } from './security.ts';
-import { ensureSchoolGradingAndBankSeeds } from './seed.ts';
+import { provisionNewSchoolDefaults } from './seed.ts';
 import {
   testSupabaseConnection,
   ensureSupabaseBuckets,
@@ -511,7 +511,7 @@ export function buildInfrastructureRouter(): Router {
       // Notify Super Admin in primary workspace
       await dbExecute(
         `INSERT INTO notifications (id, school_id, target_user_id, target_role, title, message, category, is_read, created_at)
-         VALUES (?, 'sch_oakridge', NULL, 'super_admin', ?, ?, 'saas_billing', 0, ?)`,
+         VALUES (?, 'platform', NULL, 'super_admin', ?, ?, 'saas_billing', 0, ?)`,
         [
           `ntf_sub_${Date.now()}`,
           `New SaaS Payment Submitted: ${schoolName}`,
@@ -1322,7 +1322,7 @@ export function buildInfrastructureRouter(): Router {
   // ============================================================================
   router.get('/admin/institution/governance', async (req, res, next) => {
     try {
-      const schoolId = String(req.query.schoolId || req.auth!.schoolId || 'sch_oakridge');
+      const schoolId = String(req.query.schoolId || req.auth!.schoolId || 'platform');
       const [gov, authPolicy, parentCfg, schools] = await Promise.all([
         getInstitutionalGovernance(schoolId),
         getAuthPolicy(),
@@ -1342,7 +1342,7 @@ export function buildInfrastructureRouter(): Router {
 
   router.put('/admin/institution/governance', async (req, res, next) => {
     try {
-      const schoolId = String(req.body?.schoolId || req.auth!.schoolId || 'sch_oakridge');
+      const schoolId = String(req.body?.schoolId || req.auth!.schoolId || 'platform');
       const now = new Date().toISOString();
       const b = req.body || {};
 
@@ -1454,7 +1454,7 @@ export function buildInfrastructureRouter(): Router {
 
   router.post('/admin/institution/initialize', async (req, res, next) => {
     try {
-      const schoolId = String(req.body?.schoolId || req.auth!.schoolId || 'sch_oakridge');
+      const schoolId = String(req.body?.schoolId || req.auth!.schoolId || 'platform');
       const enablePortals = Boolean(req.body?.enableStandardPortals);
       const now = new Date().toISOString();
 
@@ -1960,7 +1960,7 @@ export function buildInfrastructureRouter(): Router {
       });
 
       if (newlyCreatedSchool && provisionedSchoolId) {
-        await ensureSchoolGradingAndBankSeeds(provisionedSchoolId, now).catch(() => {});
+        await provisionNewSchoolDefaults(provisionedSchoolId, now).catch(() => {});
       }
 
       let emailDelivered = false;
