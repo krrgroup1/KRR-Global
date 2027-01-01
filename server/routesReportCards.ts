@@ -1483,6 +1483,7 @@ export function buildReportCardsRouter(): Router {
                                  stu.date_of_birth as student_dob, stu.place_of_birth as student_pob,
                                  stu.gender as student_gender, stu.is_repeater as student_repeater,
                                  stu.unique_identifier as student_unique_id,
+                                 COALESCE(stu.education_level_code, 'secondary') as education_level_code,
                                  COALESCE((SELECT g.full_name FROM guardians g JOIN student_guardians sgu ON sgu.guardian_id = g.id WHERE sgu.student_id = stu.id ORDER BY sgu.is_primary DESC LIMIT 1), stu.emergency_contact, '') as guardian_name,
                                  COALESCE((SELECT g.phone FROM guardians g JOIN student_guardians sgu ON sgu.guardian_id = g.id WHERE sgu.student_id = stu.id ORDER BY sgu.is_primary DESC LIMIT 1), stu.phone, '') as guardian_phone
                           FROM issued_report_cards irc
@@ -1606,7 +1607,48 @@ export function buildReportCardsRouter(): Router {
       let totalCoeff = 0;
       let resultsSnapshot: any[] = [];
 
-      if (educationLevelCode === 'nursery') {
+      // Always use the full Secondary student_results engine FIRST for Nursery, Primary, and Secondary
+      const marks = await dbQueryAll<any>(
+        `SELECT r.*,
+                COALESCE(sub.code, nla.code, 'SUB') as subject_code,
+                COALESCE(sub.name, nla.name, r.subject_id) as subject_name,
+                COALESCE(sub.name_fr, nla.name_fr, '') as subject_name_fr
+         FROM student_results r
+         LEFT JOIN subjects sub ON sub.id = r.subject_id
+         LEFT JOIN nursery_learning_areas nla ON nla.id = r.subject_id
+         WHERE r.school_id = ? AND r.student_id = ? AND r.academic_year_id = ? AND r.period_id = ?
+         ORDER BY subject_name ASC`,
+        [sid, studentId, academicYearId, periodId]
+      );
+
+      if (marks.length > 0) {
+        resultsSnapshot = marks.map((m) => {
+          const coeff = Math.max(1, Number(m.coefficient || 1));
+          const rawMax = Number(m.max_score || 100);
+          const total = Number(m.total_score || 0);
+          const evaluated = evaluateMarkAgainstScale(total, rawMax, gradingScale);
+          totalWeighted += evaluated.normalizedMark * coeff;
+          totalCoeff += coeff;
+          return {
+            subjectCode: m.subject_code,
+            subjectName: resolvedLang === 'fr' ? (m.subject_name_fr || m.subject_name) : m.subject_name,
+            subjectNameFr: m.subject_name_fr || '',
+            coefficient: coeff,
+            maxScore: rawMax,
+            caScore: Number(m.ca_score || 0),
+            examScore: Number(m.exam_score || 0),
+            theoryScore: m.theory_score ?? null,
+            practicalScore: m.practical_score ?? null,
+            workshopScore: m.workshop_score ?? null,
+            totalScore: total,
+            normalizedMark: evaluated.normalizedMark,
+            percentage: evaluated.percentage,
+            gradeLetter: m.manual_grade_override ? m.grade_letter : evaluated.gradeLetter,
+            competencyRemark: m.competency_remark || evaluated.competencyCode,
+            remarks: m.teacher_remarks || (resolvedLang === 'fr' ? evaluated.frRemark : evaluated.enRemark),
+          };
+        });
+      } else if (educationLevelCode === 'nursery') {
         const nurRows = await dbQueryAll<any>(
           `SELECT na.*, nla.name as area_name, nla.name_fr as area_name_fr, nla.code as area_code
            FROM nursery_assessments na
@@ -1683,42 +1725,6 @@ export function buildReportCardsRouter(): Router {
           });
         }
       }
-
-      if (resultsSnapshot.length === 0 && educationLevelCode !== 'nursery') {
-        const marks = await dbQueryAll<any>(
-          `SELECT r.*, sub.code as subject_code, sub.name as subject_name
-           FROM student_results r
-           JOIN subjects sub ON sub.id = r.subject_id
-           WHERE r.school_id = ? AND r.student_id = ? AND r.academic_year_id = ? AND r.period_id = ?
-           ORDER BY sub.name ASC`,
-          [sid, studentId, academicYearId, periodId]
-        );
-        resultsSnapshot = marks.map((m) => {
-          const coeff = Number(m.coefficient || 1);
-          const rawMax = Number(m.max_score || 100);
-          const total = Number(m.total_score || 0);
-          const evaluated = evaluateMarkAgainstScale(total, rawMax, gradingScale);
-          totalWeighted += evaluated.normalizedMark * coeff;
-          totalCoeff += coeff;
-          return {
-            subjectCode: m.subject_code,
-            subjectName: m.subject_name,
-            coefficient: coeff,
-            maxScore: rawMax,
-            caScore: Number(m.ca_score || 0),
-            examScore: Number(m.exam_score || 0),
-            theoryScore: m.theory_score ?? null,
-            practicalScore: m.practical_score ?? null,
-            workshopScore: m.workshop_score ?? null,
-            totalScore: total,
-            normalizedMark: evaluated.normalizedMark,
-            percentage: evaluated.percentage,
-            gradeLetter: m.manual_grade_override ? m.grade_letter : evaluated.gradeLetter,
-            competencyRemark: m.competency_remark || evaluated.competencyCode,
-            remarks: m.teacher_remarks || (resolvedLang === 'fr' ? evaluated.frRemark : evaluated.enRemark),
-          };
-        });
-      }
       const weightedAverage = totalCoeff > 0 ? Math.round((totalWeighted / totalCoeff) * 100) / 100 : 0;
 
       const attRows = await dbQueryAll<any>(
@@ -1787,7 +1793,7 @@ export function buildReportCardsRouter(): Router {
         showPhoto: Boolean(tpl.show_photo),
         showQrCode: Boolean(tpl.show_qr_code),
         showConduct: Boolean(tpl.show_conduct),
-        showClassPosition: Boolean(tpl.show_class_position) && designVariant !== 'nursery',
+        showClassPosition: Boolean(tpl.show_class_position),
         columns: JSON.parse(tpl.columns_json || '[]'),
         signatureSlots: JSON.parse(tpl.signature_slots_json || '[]'),
         coverConfig: JSON.parse(tpl.cover_config_json || '{}'),

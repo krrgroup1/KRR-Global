@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { useEngine } from '../../context/EngineContext.tsx';
 import { useTenant } from '../../context/TenantContext.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient } from '../../services/api/apiClient.ts';
+import { InterrelatedClassPicker } from '../common/InterrelatedClassPicker.tsx';
 import {
   GraduationCap,
   Search,
@@ -14,14 +14,22 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 
+type LevelFilter = 'all' | 'nursery' | 'primary' | 'secondary';
+
+const LEVEL_BADGE: Record<string, string> = {
+  nursery: 'bg-amber-50 text-amber-800 border-amber-200',
+  primary: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  secondary: 'bg-blue-50 text-blue-800 border-blue-200',
+};
+
 export const StudentRecords: React.FC = () => {
   const { currentSchool } = useTenant();
   const { hasPerm } = useAuth();
-  const { students: engineStudents, classSections: engineSections } = useEngine();
 
   const [students, setStudents] = useState<any[]>([]);
   const [hierarchy, setHierarchy] = useState<any>(null);
   const [registrations, setRegistrations] = useState<any[]>([]);
+  const [levelFilter, setLevelFilter] = useState<LevelFilter>('all');
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState('');
   const [showEnrollForm, setShowEnrollForm] = useState(false);
@@ -35,6 +43,7 @@ export const StudentRecords: React.FC = () => {
     lastName: '',
     gender: 'female',
     dateOfBirth: '2011-05-12',
+    educationLevelCode: 'secondary' as 'nursery' | 'primary' | 'secondary',
     educationSystemId: '',
     educationTypeId: '',
     programmeId: '',
@@ -64,8 +73,12 @@ export const StudentRecords: React.FC = () => {
         const firstProg = hRes.programmes?.[0];
         const firstLvl = hRes.classLevels?.[0];
         const firstCs = hRes.classSections?.[0];
+        const rawLevel = String(firstLvl?.education_level_code || 'secondary').toLowerCase();
+        const inferredLevel: 'nursery' | 'primary' | 'secondary' =
+          rawLevel === 'nursery' || rawLevel === 'primary' ? rawLevel : 'secondary';
         setEnrollForm((f) => ({
           ...f,
+          educationLevelCode: f.educationLevelCode || inferredLevel,
           educationSystemId: firstProg?.education_system_id || hRes.systems?.[0]?.id || '',
           educationTypeId: firstProg?.education_type_id || hRes.educationTypes?.[0]?.id || '',
           programmeId: firstProg?.id || '',
@@ -73,8 +86,9 @@ export const StudentRecords: React.FC = () => {
           currentSectionId: firstCs?.id || '',
         }));
       }
-    } catch {
-      setStudents(engineStudents);
+    } catch (err: any) {
+      setStudents([]);
+      setError(err?.message || 'Unable to load students from the live database.');
     }
   };
 
@@ -82,26 +96,37 @@ export const StudentRecords: React.FC = () => {
     loadData();
   }, []);
 
-  const activeList = students.length > 0 ? students : engineStudents;
-  const selectedStudent = activeList.find((s) => s.id === selectedStudentId) || activeList[0];
+  const getStudentLevel = (stu: any): 'nursery' | 'primary' | 'secondary' => {
+    const raw = String(stu?.educationLevelCode || stu?.education_level_code || 'secondary').toLowerCase();
+    if (raw === 'nursery' || raw === 'primary') return raw;
+    return 'secondary';
+  };
+
+  const levelFilteredList =
+    levelFilter === 'all' ? students : students.filter((s) => getStudentLevel(s) === levelFilter);
+
+  const filteredStudents = levelFilteredList.filter(
+    (s) =>
+      `${s.firstName} ${s.lastName}`.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      String(s.admissionNumber || '').toLowerCase().includes(searchTerm.toLowerCase())
+  );
+
+  const selectedStudent = filteredStudents.find((s) => s.id === selectedStudentId) || filteredStudents[0] || null;
 
   useEffect(() => {
-    if (!selectedStudent?.id) return;
+    if (!selectedStudent?.id) {
+      setRegistrations([]);
+      return;
+    }
     apiClient
       .get(`/academic-engine/student-registrations?studentId=${encodeURIComponent(selectedStudent.id)}`)
       .then((res) => setRegistrations(res.registrations || []))
       .catch(() => setRegistrations([]));
   }, [selectedStudent?.id]);
 
-  const filteredStudents = activeList.filter(
-    (s) =>
-      `${s.firstName} ${s.lastName}`.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      String(s.admissionNumber || '').toLowerCase().includes(searchTerm.toLowerCase())
-  );
-
   const getSectionName = (stu: any) => {
     if (stu.classSectionName) return stu.classSectionName;
-    return engineSections.find((s) => s.id === stu.currentSectionId)?.name || 'Class Section';
+    return (hierarchy?.classSections || []).find((s: any) => s.id === stu.currentSectionId)?.name || 'Class Section';
   };
 
   const handleEnrollStudent = async (e: React.FormEvent) => {
@@ -148,7 +173,7 @@ export const StudentRecords: React.FC = () => {
   const subsections = hierarchy?.subsections || [];
   const trades = hierarchy?.trades || [];
   const classLevels = hierarchy?.classLevels || [];
-  const classSections = hierarchy?.classSections || engineSections;
+  const classSections = hierarchy?.classSections || [];
   const subjects = hierarchy?.subjects || [];
 
   const eligibleSubjects = selectedStudent
@@ -176,7 +201,7 @@ export const StudentRecords: React.FC = () => {
 
         <div className="flex items-center gap-2">
           <div className="text-xs bg-slate-100 text-slate-700 px-3 py-1.5 rounded-lg border border-slate-200 font-semibold tabular-nums">
-            {activeList.length} Students
+            {students.length} Students
           </div>
           {hasPerm('students', 'create') && (
             <button
@@ -189,6 +214,29 @@ export const StudentRecords: React.FC = () => {
             </button>
           )}
         </div>
+      </div>
+
+      {/* Education Level Filter Pills */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {([
+          ['all', `All Levels (${students.length})`],
+          ['nursery', `Nursery (${students.filter((s) => getStudentLevel(s) === 'nursery').length})`],
+          ['primary', `Primary (${students.filter((s) => getStudentLevel(s) === 'primary').length})`],
+          ['secondary', `Secondary (${students.filter((s) => getStudentLevel(s) === 'secondary').length})`],
+        ] as const).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setLevelFilter(key)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+              levelFilter === key
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
       {notice && (
@@ -244,13 +292,39 @@ export const StudentRecords: React.FC = () => {
               {trades.map((t: any) => <option key={t.id} value={t.id}>{t.code} — {t.name}</option>)}
             </select>
           </div>
-          <div className="grid sm:grid-cols-4 gap-3">
-            <select required value={enrollForm.currentClassLevelId} onChange={(e) => setEnrollForm({ ...enrollForm, currentClassLevelId: e.target.value })} className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg">
-              {classLevels.map((cl: any) => <option key={cl.id} value={cl.id}>{cl.name}</option>)}
-            </select>
-            <select required value={enrollForm.currentSectionId} onChange={(e) => setEnrollForm({ ...enrollForm, currentSectionId: e.target.value })} className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg">
-              {classSections.map((cs: any) => <option key={cs.id} value={cs.id}>{cs.name}</option>)}
-            </select>
+          <div className="grid sm:grid-cols-2 gap-3 items-end">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">Education Level</label>
+              <select
+                value={enrollForm.educationLevelCode}
+                onChange={(e) => setEnrollForm({ ...enrollForm, educationLevelCode: e.target.value as 'nursery' | 'primary' | 'secondary' })}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="nursery">Nursery</option>
+                <option value="primary">Primary</option>
+                <option value="secondary">Secondary</option>
+              </select>
+            </div>
+            <InterrelatedClassPicker
+              classLevels={classLevels}
+              sections={classSections}
+              selectedLevel={enrollForm.educationLevelCode}
+              selectedClassId={enrollForm.currentClassLevelId}
+              selectedSectionId={enrollForm.currentSectionId}
+              allowAllClassesOption={false}
+              label="Assigned Class & Stream (All Levels)"
+              placeholder="Pick any Nursery, Primary, or Secondary class..."
+              onSelect={(sel) =>
+                setEnrollForm((f) => ({
+                  ...f,
+                  educationLevelCode: sel.educationLevelCode,
+                  currentClassLevelId: sel.classLevelId,
+                  currentSectionId: sel.classSectionId || f.currentSectionId,
+                }))
+              }
+            />
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
             <input placeholder="Guardian Full Name" value={enrollForm.guardianName} onChange={(e) => setEnrollForm({ ...enrollForm, guardianName: e.target.value })} className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg" />
             <input placeholder="Guardian Phone" value={enrollForm.guardianPhone} onChange={(e) => setEnrollForm({ ...enrollForm, guardianPhone: e.target.value })} className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg" />
           </div>
@@ -294,8 +368,11 @@ export const StudentRecords: React.FC = () => {
                     className="w-10 h-10 rounded-full object-cover border border-slate-200"
                   />
                   <div className="truncate flex-1">
-                    <div className="font-bold text-xs text-slate-900 truncate">
-                      {s.firstName} {s.lastName}
+                    <div className="font-bold text-xs text-slate-900 truncate flex items-center gap-1.5">
+                      <span className="truncate">{s.firstName} {s.lastName}</span>
+                      <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase shrink-0 ${LEVEL_BADGE[getStudentLevel(s)]}`}>
+                        {getStudentLevel(s)}
+                      </span>
                     </div>
                     <div className="text-[11px] text-slate-500 font-mono truncate">
                       {s.admissionNumber} · {s.classLevelName || getSectionName(s)}
@@ -305,6 +382,11 @@ export const StudentRecords: React.FC = () => {
                 </button>
               );
             })}
+            {filteredStudents.length === 0 && (
+              <div className="p-6 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-lg">
+                No students found in this education level yet.
+              </div>
+            )}
           </div>
         </div>
 
@@ -318,9 +400,14 @@ export const StudentRecords: React.FC = () => {
                   className="w-16 h-16 rounded-xl object-cover border-2 border-slate-200 shadow-xs"
                 />
                 <div>
-                  <h3 className="text-lg font-bold text-slate-900">
-                    {selectedStudent.firstName} {selectedStudent.middleName} {selectedStudent.lastName}
-                  </h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-lg font-bold text-slate-900">
+                      {selectedStudent.firstName} {selectedStudent.middleName} {selectedStudent.lastName}
+                    </h3>
+                    <span className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${LEVEL_BADGE[getStudentLevel(selectedStudent)]}`}>
+                      {getStudentLevel(selectedStudent)}
+                    </span>
+                  </div>
                   <p className="text-xs text-slate-500 font-mono">
                     Admission #: <span className="font-bold text-slate-800">{selectedStudent.admissionNumber}</span> · Enrolled: {selectedStudent.enrollmentDate}
                   </p>

@@ -50,6 +50,7 @@ export const ReportCardStudio: React.FC = () => {
   const [students, setStudents] = useState<any[]>([]);
   const [periods, setPeriods] = useState<any[]>([]);
   const [academicYears, setAcademicYears] = useState<any[]>([]);
+  const [levelFilter, setLevelFilter] = useState<'all' | 'nursery' | 'primary' | 'secondary'>('all');
 
   // Governance, translations, grading scales, comment bank, conduct criteria, assets
   const [govConfig, setGovConfig] = useState<any>(null);
@@ -728,11 +729,14 @@ export const ReportCardStudio: React.FC = () => {
                 onChange={(e) => setDraftForm({ ...draftForm, studentId: e.target.value })}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
               >
-                {students.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.first_name || s.firstName} {s.last_name || s.lastName} ({s.admission_number || s.admissionNumber})
-                  </option>
-                ))}
+                {students.map((s) => {
+                  const lvl = String(s.educationLevelCode || s.education_level_code || 'secondary').toUpperCase();
+                  return (
+                    <option key={s.id} value={s.id}>
+                      {s.first_name || s.firstName} {s.last_name || s.lastName} ({s.admission_number || s.admissionNumber}) [{lvl}]
+                    </option>
+                  );
+                })}
               </select>
             </div>
             <div className="grid grid-cols-2 gap-2.5">
@@ -867,12 +871,52 @@ export const ReportCardStudio: React.FC = () => {
           </form>
 
           <div className="lg:col-span-2 rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <h3 className="text-sm font-bold text-slate-900">Issued, Draft &amp; Amended Report Cards</h3>
-              <span className="text-xs text-slate-500 tabular-nums">{reportCards.length} records</span>
+              <span className="text-xs text-slate-500 tabular-nums">
+                {reportCards.filter((rc) => {
+                  const lvl = String(rc.education_level_code || rc.templateSnapshot?.educationLevelCode || 'secondary').toLowerCase();
+                  return levelFilter === 'all' || lvl === levelFilter;
+                }).length}{' '}
+                records
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {([
+                ['all', 'All Levels'],
+                ['nursery', 'Nursery'],
+                ['primary', 'Primary'],
+                ['secondary', 'Secondary'],
+              ] as const).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setLevelFilter(k)}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold border transition ${
+                    levelFilter === k
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
             <div className="space-y-3">
-              {reportCards.map((rc) => (
+              {reportCards
+                .filter((rc) => {
+                  const lvl = String(rc.education_level_code || rc.templateSnapshot?.educationLevelCode || 'secondary').toLowerCase();
+                  return levelFilter === 'all' || lvl === levelFilter;
+                })
+                .map((rc) => {
+                  const rcLevel = String(rc.education_level_code || rc.templateSnapshot?.educationLevelCode || 'secondary').toLowerCase();
+                  const levelCls =
+                    rcLevel === 'nursery'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : rcLevel === 'primary'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-blue-50 text-blue-800 border-blue-200';
+                  return (
                 <div
                   key={rc.id}
                   className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-4 ${
@@ -882,6 +926,9 @@ export const ReportCardStudio: React.FC = () => {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-sm text-slate-900">{rc.student_name}</span>
+                      <span className={`rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${levelCls}`}>
+                        {rcLevel}
+                      </span>
                       <span className="rounded bg-slate-100 border border-slate-200 px-2 py-0.5 text-[10px] font-mono text-slate-700">
                         {rc.verification_code}
                       </span>
@@ -971,10 +1018,14 @@ export const ReportCardStudio: React.FC = () => {
                     )}
                   </div>
                 </div>
-              ))}
-              {reportCards.length === 0 && (
+                  );
+                })}
+              {reportCards.filter((rc) => {
+                const lvl = String(rc.education_level_code || rc.templateSnapshot?.educationLevelCode || 'secondary').toLowerCase();
+                return levelFilter === 'all' || lvl === levelFilter;
+              }).length === 0 && (
                 <div className="p-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
-                  No report card drafts generated yet.
+                  No report card drafts found for this education level yet.
                 </div>
               )}
             </div>

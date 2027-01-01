@@ -21,6 +21,9 @@ import {
   Download,
   CreditCard,
   X,
+  Archive,
+  PauseCircle,
+  PlayCircle,
 } from 'lucide-react';
 import { apiClient, getApiBaseUrl } from '../../services/api/apiClient.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
@@ -414,6 +417,51 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
     try {
       await apiClient.delete(`/developer/webhooks/${id}`);
       setBanner({ type: 'ok', text: 'Webhook endpoint removed.' });
+      await loadCatalogAndPortal();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err.message });
+    }
+  };
+
+  const handleToggleWebhook = async (id: string, currentActive: boolean) => {
+    setBanner(null);
+    try {
+      await apiClient.patch(`/developer/webhooks/${id}`, { isActive: !currentActive });
+      setBanner({
+        type: 'ok',
+        text: !currentActive ? 'Webhook endpoint resumed.' : 'Webhook endpoint paused.',
+      });
+      await loadCatalogAndPortal();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err.message });
+    }
+  };
+
+  const handleRotateWebhookSecret = async (id: string, endpointUrl: string) => {
+    setBanner(null);
+    try {
+      const res = await apiClient.post(`/developer/webhooks/${id}/rotate-secret`, {});
+      setRevealedSecret({
+        title: 'Webhook Signing Secret Rotated',
+        subtitle: `Endpoint: ${endpointUrl}`,
+        secretValue: res.signingSecret,
+        warning:
+          'Your previous HMAC-SHA256 secret is now invalid. Update your server to verify X-Krr-Signature with this new secret.',
+      });
+      await loadCatalogAndPortal();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err.message });
+    }
+  };
+
+  const handleArchiveApp = async (id: string, appName: string) => {
+    setBanner(null);
+    try {
+      await apiClient.delete(`/developer/apps/${id}`);
+      setBanner({
+        type: 'ok',
+        text: `Application "${appName}" archived. Associated API keys were revoked and webhooks paused.`,
+      });
       await loadCatalogAndPortal();
     } catch (err: any) {
       setBanner({ type: 'err', text: err.message });
@@ -863,16 +911,28 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
                                   <span className="text-[11px] font-semibold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
                                     {a.environment} · {a.status}
                                   </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingAppId(editingAppId === a.id ? null : a.id);
-                                      setEditingIpCsv(allowlistArr.join(', '));
-                                    }}
-                                    className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
-                                  >
-                                    {editingAppId === a.id ? 'Close' : 'Edit IP Allowlist'}
-                                  </button>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingAppId(editingAppId === a.id ? null : a.id);
+                                        setEditingIpCsv(allowlistArr.join(', '));
+                                      }}
+                                      className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                                    >
+                                      {editingAppId === a.id ? 'Close' : 'Edit IP Allowlist'}
+                                    </button>
+                                    {a.status !== 'archived' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleArchiveApp(a.id, a.app_name)}
+                                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer"
+                                      >
+                                        <Archive className="w-3 h-3" />
+                                        Archive
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
                               {editingAppId === a.id && (
@@ -1247,11 +1307,27 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
                           Status: {w.is_active ? 'active' : 'inactive'} · Secret: {w.secret_preview}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleWebhook(w.id, Boolean(w.is_active))}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50 font-semibold cursor-pointer"
+                        >
+                          {w.is_active ? <PauseCircle className="w-3 h-3 text-amber-600" /> : <PlayCircle className="w-3 h-3 text-emerald-600" />}
+                          {w.is_active ? 'Pause' : 'Resume'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRotateWebhookSecret(w.id, w.endpoint_url)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50 font-semibold cursor-pointer"
+                        >
+                          <RotateCw className="w-3 h-3 text-blue-600" />
+                          Rotate Secret
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleTestWebhook(w.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50 font-semibold"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50 font-semibold cursor-pointer"
                         >
                           <Send className="w-3 h-3" />
                           Send Test Event
@@ -1259,7 +1335,8 @@ export const DeveloperMarketplacePortal: React.FC<DeveloperMarketplacePortalProp
                         <button
                           type="button"
                           onClick={() => handleDeleteWebhook(w.id)}
-                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded"
+                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                          title="Delete webhook"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>

@@ -454,21 +454,28 @@ export function buildDomainsRouter(): Router {
         LEFT JOIN class_levels cl ON cl.id = s.current_class_level_id
         LEFT JOIN class_sections cs ON cs.id = s.current_section_id`;
 
+      const levelFilter = req.query.level ? String(req.query.level).trim().toLowerCase() : '';
+      const validLevel = ['nursery', 'primary', 'secondary'].includes(levelFilter) ? levelFilter : '';
+      const levelSql = validLevel ? ` AND COALESCE(s.education_level_code, 'secondary') = ?` : '';
+      const levelArgs = validLevel ? [validLevel] : [];
+
       if (u.role === 'student' || u.dutyPostCode === 'student') {
-        rows = await dbQueryAll(`${stuSelect} WHERE s.school_id = ? AND s.id = ?`, [
+        rows = await dbQueryAll(`${stuSelect} WHERE s.school_id = ? AND s.id = ?${levelSql}`, [
           req.auth!.schoolId,
           u.linkedStudentId || '',
+          ...levelArgs,
         ]);
       } else if (u.role === 'guardian' || u.dutyPostCode === 'guardian') {
         rows = await dbQueryAll(
           `${stuSelect}
            JOIN student_guardians sg ON sg.student_id = s.id
-           WHERE s.school_id = ? AND sg.guardian_id = ?`,
-          [req.auth!.schoolId, u.linkedGuardianId || '']
+           WHERE s.school_id = ? AND sg.guardian_id = ?${levelSql}`,
+          [req.auth!.schoolId, u.linkedGuardianId || '', ...levelArgs]
         );
       } else {
-        rows = await dbQueryAll(`${stuSelect} WHERE s.school_id = ? ORDER BY s.last_name ASC`, [
+        rows = await dbQueryAll(`${stuSelect} WHERE s.school_id = ?${levelSql} ORDER BY s.last_name ASC`, [
           req.auth!.schoolId,
+          ...levelArgs,
         ]);
       }
 
@@ -499,6 +506,7 @@ export function buildDomainsRouter(): Router {
             currentAcademicYearId: s.current_academic_year_id,
             classLevelName: s.class_level_name || '',
             classSectionName: s.class_section_name || '',
+            educationLevelCode: String(s.education_level_code || 'secondary').toLowerCase(),
             educationSystemId: s.education_system_id || null,
             educationSystemName: s.education_system_name || '',
             systemLanguage: s.system_language || 'en',
@@ -534,6 +542,7 @@ export function buildDomainsRouter(): Router {
         firstName, middleName, lastName, gender, dateOfBirth, placeOfBirth = '', isRepeater = false, uniqueIdentifier = '', preferredReportLanguage = '',
         email, phone, address,
         currentClassLevelId, currentSectionId, currentAcademicYearId,
+        educationLevelCode = '',
         educationSystemId = null, educationTypeId = null, programmeId = null, sectionId = null, subsectionId = null, tradeId = null, studentCategory = 'standard',
         guardianName, guardianEmail, guardianPhone, guardianRelationship,
       } = req.body || {};
@@ -544,9 +553,21 @@ export function buildDomainsRouter(): Router {
 
       await enforceSchoolPlanLimit(req.auth!.schoolId, 'students');
 
+      // Infer education_level_code from selected class level when not explicitly supplied
+      let resolvedLevelCode = String(educationLevelCode || '').trim().toLowerCase();
+      if (!['nursery', 'primary', 'secondary'].includes(resolvedLevelCode)) {
+        const clsRow = await dbQueryOne<{ education_level_code: string }>(
+          `SELECT education_level_code FROM class_levels WHERE id = ? AND school_id = ?`,
+          [currentClassLevelId, req.auth!.schoolId]
+        ).catch(() => null);
+        const clsLvl = String(clsRow?.education_level_code || '').trim().toLowerCase();
+        resolvedLevelCode = ['nursery', 'primary', 'secondary'].includes(clsLvl) ? clsLvl : 'secondary';
+      }
+
       const now = new Date().toISOString();
       const studentId = `stu_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-      const admNum = `KRR-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const prefix = resolvedLevelCode === 'nursery' ? 'NUR' : resolvedLevelCode === 'primary' ? 'PRI' : 'KRR';
+      const admNum = `${prefix}-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
       await runInTransaction(async (tx) => {
         await tx.execute(
@@ -554,16 +575,16 @@ export function buildDomainsRouter(): Router {
              id, school_id, admission_number, first_name, middle_name, last_name, gender, date_of_birth,
              place_of_birth, is_repeater, unique_identifier, preferred_report_language,
              email, phone, address, enrollment_date, current_class_level_id, current_section_id, current_academic_year_id,
-             education_system_id, education_type_id, programme_id, section_id, subsection_id, trade_id, student_category,
+             education_level_code, education_system_id, education_type_id, programme_id, section_id, subsection_id, trade_id, student_category,
              lifecycle_stage, status, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'enrolled', 'active', ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'enrolled', 'active', ?, ?)`,
           [
             studentId, req.auth!.schoolId, admNum, firstName, middleName || '', lastName,
             gender || 'other', dateOfBirth || '2010-01-01',
             placeOfBirth || '', isRepeater ? 1 : 0, uniqueIdentifier || admNum, preferredReportLanguage || '',
             email || '', phone || '', address || '',
             now.slice(0, 10), currentClassLevelId, currentSectionId, currentAcademicYearId || 'ay_2025',
-            educationSystemId, educationTypeId, programmeId, sectionId, subsectionId, tradeId, studentCategory,
+            resolvedLevelCode, educationSystemId, educationTypeId, programmeId, sectionId, subsectionId, tradeId, studentCategory,
             now, now,
           ]
         );
@@ -999,25 +1020,53 @@ export function buildDomainsRouter(): Router {
   router.get('/results', requireModule('results'), requirePerm('results', 'view'), async (req, res, next) => {
     try {
       const u = req.auth!.user;
+      const studentIdFilter = req.query.studentId ? String(req.query.studentId).trim() : '';
+      const yearIdFilter = req.query.academicYearId ? String(req.query.academicYearId).trim() : '';
+      const periodIdFilter = req.query.periodId ? String(req.query.periodId).trim() : '';
+      const levelFilter = req.query.level ? String(req.query.level).trim().toLowerCase() : '';
+      const extraClauses: string[] = [];
+      const extraArgs: any[] = [];
+      if (studentIdFilter) { extraClauses.push('r.student_id = ?'); extraArgs.push(studentIdFilter); }
+      if (yearIdFilter) { extraClauses.push('r.academic_year_id = ?'); extraArgs.push(yearIdFilter); }
+      if (periodIdFilter) { extraClauses.push('r.period_id = ?'); extraArgs.push(periodIdFilter); }
+      if (['nursery', 'primary', 'secondary'].includes(levelFilter)) {
+        extraClauses.push("COALESCE(s.education_level_code, 'secondary') = ?");
+        extraArgs.push(levelFilter);
+      }
+      const extraSql = extraClauses.length ? ` AND ${extraClauses.join(' AND ')}` : '';
+
       let rows: any[] = [];
-      const baseSql = `SELECT r.*, s.first_name || ' ' || s.last_name as student_name, s.admission_number, sub.name as subject_name, sub.code as subject_code
+      const baseSql = `SELECT r.*,
+            s.first_name || ' ' || s.last_name as student_name,
+            s.admission_number,
+            COALESCE(s.education_level_code, 'secondary') as education_level_code,
+            cl.name as class_level_name,
+            COALESCE(sub.name, nla.name, r.subject_id) as subject_name,
+            COALESCE(sub.code, nla.code, '') as subject_code,
+            ap.name as period_name,
+            ay.name as academic_year_name
          FROM student_results r
          JOIN students s ON s.id = r.student_id
-         JOIN subjects sub ON sub.id = r.subject_id`;
+         LEFT JOIN class_levels cl ON cl.id = s.current_class_level_id
+         LEFT JOIN subjects sub ON sub.id = r.subject_id
+         LEFT JOIN nursery_learning_areas nla ON nla.id = r.subject_id
+         LEFT JOIN academic_periods ap ON ap.id = r.period_id
+         LEFT JOIN academic_years ay ON ay.id = r.academic_year_id`;
 
       if (u.role === 'student' || u.dutyPostCode === 'student') {
         rows = await dbQueryAll(
-          `${baseSql} WHERE r.school_id = ? AND r.student_id = ? AND r.status = 'published' ORDER BY sub.name ASC`,
-          [req.auth!.schoolId, u.linkedStudentId || '']
+          `${baseSql} WHERE r.school_id = ? AND r.student_id = ? AND r.status = 'published'${extraSql} ORDER BY subject_name ASC`,
+          [req.auth!.schoolId, u.linkedStudentId || '', ...extraArgs]
         );
       } else if (u.role === 'guardian' || u.dutyPostCode === 'guardian') {
         rows = await dbQueryAll(
-          `${baseSql} JOIN student_guardians sg ON sg.student_id = s.id WHERE r.school_id = ? AND sg.guardian_id = ? AND r.status = 'published' ORDER BY s.first_name ASC, sub.name ASC`,
-          [req.auth!.schoolId, u.linkedGuardianId || '']
+          `${baseSql} JOIN student_guardians sg ON sg.student_id = s.id WHERE r.school_id = ? AND sg.guardian_id = ? AND r.status = 'published'${extraSql} ORDER BY s.first_name ASC, subject_name ASC`,
+          [req.auth!.schoolId, u.linkedGuardianId || '', ...extraArgs]
         );
       } else {
-        rows = await dbQueryAll(`${baseSql} WHERE r.school_id = ? ORDER BY r.updated_at DESC`, [
+        rows = await dbQueryAll(`${baseSql} WHERE r.school_id = ?${extraSql} ORDER BY r.updated_at DESC`, [
           req.auth!.schoolId,
+          ...extraArgs,
         ]);
       }
       res.json({ results: rows });

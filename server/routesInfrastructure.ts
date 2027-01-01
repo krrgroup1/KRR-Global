@@ -303,6 +303,26 @@ export function buildInfrastructureRouter(): Router {
     }
   });
 
+  router.get('/public/system-guide.pdf', async (req, res, next) => {
+    try {
+      const { generateNavigationGuidePdf } = await import('./services/systemGuidePdfService.ts');
+      const pdfBuf = await generateNavigationGuidePdf();
+      const inline = req.query.inline === '1' || req.query.inline === 'true';
+      res.status(200);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Disposition',
+        `${inline ? 'inline' : 'attachment'}; filename="KRR-Global-Navigation-Guide.pdf"`
+      );
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Content-Length', String(pdfBuf.length));
+      res.end(pdfBuf);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/public/contact', async (req, res, next) => {
     try {
       const ip = req.ip || req.socket.remoteAddress || '';
@@ -662,6 +682,26 @@ export function buildInfrastructureRouter(): Router {
   router.use('/infrastructure', requireAuth, requirePasswordChanged, requirePlatformSuperAdmin);
   router.use('/super-admins', requireAuth, requirePasswordChanged, requirePlatformSuperAdmin);
   router.use('/admin', requireAuth, requirePasswordChanged, requirePlatformSuperAdmin);
+
+  router.get('/admin/presentation-guide.pdf', async (req, res, next) => {
+    try {
+      const { generatePresentationGuidePdf } = await import('./services/systemGuidePdfService.ts');
+      const pdfBuf = await generatePresentationGuidePdf();
+      const inline = req.query.inline === '1' || req.query.inline === 'true';
+      res.status(200);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Disposition',
+        `${inline ? 'inline' : 'attachment'}; filename="KRR-Global-Presentation-Guide.pdf"`
+      );
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Content-Length', String(pdfBuf.length));
+      res.end(pdfBuf);
+    } catch (err) {
+      next(err);
+    }
+  });
 
   router.get('/infrastructure/status', async (_req, res, next) => {
     try {

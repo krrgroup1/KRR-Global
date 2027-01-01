@@ -243,6 +243,89 @@ export async function downloadReportCardDocx(
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+export async function downloadPdfFromApi(
+  apiPath: string,
+  fallbackName: string,
+  options: { inline?: boolean; requiresAuth?: boolean } = {}
+): Promise<void> {
+  const headers: Record<string, string> = {
+    Accept: 'application/pdf',
+  };
+  if (memoryAuthToken) {
+    headers.Authorization = `Bearer ${memoryAuthToken}`;
+  } else if (options.requiresAuth) {
+    throw new ApiError('Please sign in as Super Admin to download the Presentation Guide.', 401);
+  }
+
+  const activeBase = getApiBaseUrl();
+  const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
+  const query = options.inline ? (normalizedPath.includes('?') ? '&inline=1' : '?inline=1') : '';
+  const isPublic = normalizedPath.startsWith('/public/');
+
+  let res = await fetch(`${activeBase}${normalizedPath}${query}`, {
+    cache: 'no-store',
+    headers,
+  });
+
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (isPublic && activeBase !== DEFAULT_API_BASE && (!res.ok || !ct.includes('application/pdf'))) {
+    res = await fetch(`${DEFAULT_API_BASE}${normalizedPath}${query}`, {
+      cache: 'no-store',
+      headers,
+    });
+  }
+
+  if (!res.ok) {
+    let errText = 'Unable to generate PDF document right now.';
+    let errCode: string | undefined;
+    try {
+      const json = await res.json();
+      if (json?.error) errText = json.error;
+      if (json?.code) errCode = json.code;
+    } catch {
+      // ignore non-JSON body
+    }
+    throw new ApiError(errText, res.status, errCode);
+  }
+
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const isValidPdf =
+    bytes.length > 100 &&
+    bytes[0] === 0x25 && // %
+    bytes[1] === 0x50 && // P
+    bytes[2] === 0x44 && // D
+    bytes[3] === 0x46;   // F
+  if (!isValidPdf) {
+    throw new ApiError('The server did not return a valid PDF file. Please try again.', 502);
+  }
+
+  const blob = new Blob([bytes], { type: 'application/pdf' });
+  const blobUrl = URL.createObjectURL(blob);
+
+  if (options.inline) {
+    const win = window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    if (!win) {
+      // Fallback to direct download if popup blocked
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fallbackName.endsWith('.pdf') ? fallbackName : `${fallbackName}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    return;
+  }
+
+  const a = document.createElement('a');
+  a.href = blobUrl;
+  a.download = fallbackName.endsWith('.pdf') ? fallbackName : `${fallbackName}.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+}
+
 async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',

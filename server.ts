@@ -342,6 +342,10 @@ export async function createApp(): Promise<express.Express> {
   // Ensure Neon PostgreSQL is connected & seeded (auto-retries transient serverless cold starts)
   apiRouter.use(async (req, res, next) => {
     if (req.path === '/health' || req.path === '/healthz') return next();
+    if (req.path === '/public/system-guide.pdf') {
+      await ensureNeonReady().catch(() => null);
+      return next();
+    }
     try {
       await ensureNeonReady();
       next();

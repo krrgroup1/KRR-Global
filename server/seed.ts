@@ -1232,6 +1232,22 @@ export async function ensurePlatformConfigSeeds() {
     }
   }
 
+  // Idempotently add newly launched production Developer API products
+  const extraApiProducts = [
+    ['aprod_students', 'students_directory', 'Students Roster API', 'API Liste des Élèves', 'Read paginated enrolled student records across Nursery, Primary, and Secondary (safe projection, no PII secrets).', 'Consulter la liste paginée des élèves inscrits en Maternelle, Primaire et Secondaire.', '/api/gateway/v1/schools/:schoolId/students', '["students:read"]', 'Academics', 10],
+    ['aprod_results', 'academic_results', 'Published Academic Results API', 'API Résultats Académiques Publiés', 'Fetch published CA, Exam, weighted totals, coefficients, GPA, and letter grades across all school levels.', 'Récupérer les résultats publiés (CC, Examen, moyennes, coefficients, notes) pour tous les niveaux.', '/api/gateway/v1/schools/:schoolId/results', '["results:read"]', 'Assessment', 11],
+    ['aprod_attendance', 'attendance_records', 'Daily Attendance Records API', 'API Registre de Présence', 'Query daily student attendance status across Nursery, Primary, and Secondary classes.', 'Consulter les présences et absences quotidiennes par classe et date.', '/api/gateway/v1/schools/:schoolId/attendance', '["attendance:read"]', 'Operations', 12],
+    ['aprod_admissions_read', 'admissions_sync', 'Admissions Status Sync API', 'API Suivi des Admissions', 'List prospective student admissions applications and track workflow stages in real time.', 'Lister les demandes d\'admission et suivre leur statut en temps réel.', '/api/gateway/v1/schools/:schoolId/admissions', '["admissions:read"]', 'Admissions', 13],
+  ];
+  for (const pr of extraApiProducts) {
+    await dbExecute(
+      `INSERT INTO api_products (id, code, name, fr_name, description, fr_description, endpoint_pattern, required_scopes_json, category, is_active, sort_order, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+       ON CONFLICT (code) DO NOTHING`,
+      [pr[0], pr[1], pr[2], pr[3], pr[4], pr[5], pr[6], pr[7], pr[8], pr[9], now]
+    ).catch(() => {});
+  }
+
   const existingApiPlans = await dbQueryOne<{ c: number | string }>(`SELECT CAST(COUNT(*) AS INTEGER) as c FROM api_plans`);
   if (Number(existingApiPlans?.c || 0) === 0) {
     const apiPlansSeed = [
@@ -1977,18 +1993,18 @@ export async function seedEducationLevelDefaults(): Promise<void> {
       code: 'nursery',
       name: 'Nursery Education',
       nameFr: 'Éducation Maternelle',
-      description: 'Early childhood qualitative learning, developmental observation, safe check-in/check-out, and parent communication.',
-      assessmentMode: 'qualitative',
+      description: 'Full Nursery Education management matching Secondary: enrollment, subjects, CA & Exam grading, coefficients, weighted averages, class ranking, bilingual report cards, attendance, virtual classroom, student & parent portals.',
+      assessmentMode: 'secondary_minesec',
       naming: 'Nursery 1–3',
       ageMin: 3,
       ageMax: 5,
       sortOrder: 1,
       admissionReqs: ['Birth Certificate', 'Immunization Card', 'Passport Photograph (x2)', 'Parent/Guardian ID Copy', 'Authorized Collection List', 'Emergency & Allergy Form'],
-      gradingPolicy: { scaleType: 'qualitative', numericMarksEnabled: false, defaultScales: ['excellent', 'very_good', 'good', 'developing', 'needs_improvement'] },
-      attendancePolicy: { requireCheckInOut: true, requireAuthorizedPickupId: true, notifyParentsOnAbsence: true },
-      timetablePolicy: { activityBased: true, dailyStart: '07:45', dailyEnd: '13:30', napTimeEnabled: true },
-      promotionPolicy: { requireNumericAverage: false, requireTeacherAssessment: true, requireHeadTeacherApproval: true },
-      reportCardPolicy: { format: 'qualitative_developmental', showSignatures: ['teacher', 'head_teacher'], showAttendance: true, defaultLanguage: 'bilingual' },
+      gradingPolicy: { scaleType: 'secondary_minesec', maxScore: 20, passAverage: 10, numericMarksEnabled: true, preserveExistingEngine: true, defaultScales: ['excellent', 'very_good', 'good', 'developing', 'needs_improvement'] },
+      attendancePolicy: { requireCheckInOut: true, requireAuthorizedPickupId: true, subjectAttendanceEnabled: true, notifyParentsOnAbsence: true },
+      timetablePolicy: { activityBased: false, dailyStart: '07:45', dailyEnd: '13:30', periodsPerDay: 8, napTimeEnabled: true },
+      promotionPolicy: { requireNumericAverage: true, minAverageOutOf20: 10, requireTeacherAssessment: true, requireHeadTeacherApproval: true, preserveExistingEngine: true },
+      reportCardPolicy: { format: 'minesec_secondary', preserveExistingEngine: true, showClassPosition: true, showConduct: true, showAttendance: true, showSignatures: ['teacher', 'head_teacher', 'principal'], defaultLanguage: 'bilingual' },
       languagePolicy: { supported: ['en', 'fr', 'bilingual'], defaultMode: 'bilingual' },
     },
     {
@@ -1996,17 +2012,19 @@ export async function seedEducationLevelDefaults(): Promise<void> {
       code: 'primary',
       name: 'Primary Education',
       nameFr: 'Éducation Primaire',
-      description: 'Foundational literacy, numeracy, sciences, continuous assessment, weighted exams, and bilingual A4 report cards.',
-      assessmentMode: 'continuous_and_exam',
+      description: 'Full Primary Education management matching Secondary: enrollment, subjects, CA & Exam grading, coefficients, weighted averages, class ranking, bilingual report cards, attendance, virtual classroom, student & parent portals.',
+      assessmentMode: 'secondary_minesec',
       naming: 'Class 1–6',
       ageMin: 6,
       ageMax: 11,
       sortOrder: 2,
       admissionReqs: ['Birth Certificate', 'Previous School Report (if applicable)', 'Passport Photograph (x2)', 'Parent/Guardian ID Copy', 'Medical Clearance Form'],
       gradingPolicy: {
-        scaleType: 'numeric_weighted',
+        scaleType: 'secondary_minesec',
         maxScore: 20,
         passAverage: 10,
+        numericMarksEnabled: true,
+        preserveExistingEngine: true,
         weights: { exercise: 10, assignment: 10, ca: 20, test: 10, midterm: 15, term_exam: 35 },
         bands: [
           { min: 18, max: 20, grade: 'A+', remark: 'Outstanding' },
@@ -2017,10 +2035,10 @@ export async function seedEducationLevelDefaults(): Promise<void> {
           { min: 0, max: 9.99, grade: 'D', remark: 'Needs Improvement' },
         ],
       },
-      attendancePolicy: { requireCheckInOut: false, subjectAttendanceEnabled: false, notifyParentsOnAbsence: true },
-      timetablePolicy: { activityBased: false, dailyStart: '07:30', dailyEnd: '15:00', periodsPerDay: 8 },
-      promotionPolicy: { requireNumericAverage: true, minAverageOutOf20: 10, minAttendancePct: 75, requireHeadTeacherApproval: true },
-      reportCardPolicy: { format: 'primary_a4_bilingual', showClassPosition: true, showConduct: true, showAttendance: true, defaultLanguage: 'bilingual' },
+      attendancePolicy: { requireCheckInOut: false, subjectAttendanceEnabled: true, notifyParentsOnAbsence: true },
+      timetablePolicy: { activityBased: false, dailyStart: '07:30', dailyEnd: '15:00', periodsPerDay: 9 },
+      promotionPolicy: { requireNumericAverage: true, minAverageOutOf20: 10, minAttendancePct: 75, requireHeadTeacherApproval: true, preserveExistingEngine: true },
+      reportCardPolicy: { format: 'minesec_secondary', preserveExistingEngine: true, showClassPosition: true, showConduct: true, showAttendance: true, defaultLanguage: 'bilingual' },
       languagePolicy: { supported: ['en', 'fr', 'bilingual'], defaultMode: 'bilingual' },
     },
     {
@@ -2076,6 +2094,28 @@ export async function seedEducationLevelDefaults(): Promise<void> {
         now,
       ]
     ).catch(() => {});
+
+    // Upgrade legacy Nursery/Primary rows to full Secondary parity (idempotent, keeps school custom data intact)
+    if (lvl.code === 'nursery' || lvl.code === 'primary') {
+      await dbExecute(
+        `UPDATE education_levels
+         SET description = ?, assessment_mode = 'secondary_minesec',
+             grading_policy_json = ?, attendance_policy_json = ?,
+             timetable_policy_json = ?, promotion_policy_json = ?,
+             report_card_policy_json = ?, updated_at = ?
+         WHERE code = ? AND assessment_mode != 'secondary_minesec'`,
+        [
+          lvl.description,
+          JSON.stringify(lvl.gradingPolicy),
+          JSON.stringify(lvl.attendancePolicy),
+          JSON.stringify(lvl.timetablePolicy),
+          JSON.stringify(lvl.promotionPolicy),
+          JSON.stringify(lvl.reportCardPolicy),
+          now,
+          lvl.code,
+        ]
+      ).catch(() => {});
+    }
   }
 
   // 2. Global 16 Nursery Learning Areas (EN & FR) — idempotent
@@ -2126,11 +2166,29 @@ export async function seedEducationLevelDefaults(): Promise<void> {
           JSON.stringify(lvl.admissionReqs),
           JSON.stringify(lvl.attendancePolicy),
           JSON.stringify(lvl.timetablePolicy),
-          lvl.code === 'nursery' ? 0 : 1,
+          1,
           now,
           now,
         ]
       ).catch(() => {});
+      if (lvl.code === 'nursery' || lvl.code === 'primary') {
+        await dbExecute(
+          `UPDATE school_education_levels
+           SET student_portal_enabled = 1, parent_portal_enabled = 1,
+               grading_config_json = ?, promotion_config_json = ?,
+               attendance_config_json = ?, updated_at = ?
+           WHERE school_id = ? AND education_level_code = ?
+             AND (student_portal_enabled = 0 OR grading_config_json LIKE '%"numericMarksEnabled":false%' OR grading_config_json LIKE '%"scaleType":"qualitative"%' OR grading_config_json LIKE '%"scaleType":"numeric_weighted"%')`,
+          [
+            JSON.stringify(lvl.gradingPolicy),
+            JSON.stringify(lvl.promotionPolicy),
+            JSON.stringify(lvl.attendancePolicy),
+            now,
+            sch.id,
+            lvl.code,
+          ]
+        ).catch(() => {});
+      }
     }
 
     // 5. Add new configurable education-level roles safely (non-destructive)
@@ -2682,6 +2740,7 @@ const CLEAN_DUTY_POSTS: Array<[string, string, string, string, string, string, n
   ['transport_officer', 'Transport Officer', 'School bus routes, pickup rosters, vehicle inspection tracking, and daily rider attendance', 'operations', 'portal_transport_officer', 'portal_staff', 1],
   ['cafeteria_manager', 'Cafeteria / Dining Manager', 'Kitchen dry-goods stock, weekly meal planning, student dining counts, and hygiene logs', 'operations', 'portal_cafeteria_manager', 'portal_staff', 1],
   ['ict_admin', 'ICT Officer / Lab Admin', 'Computer lab maintenance, device register, digital backups, staff portal support, and IT reports', 'operations', 'portal_ict_admin', 'portal_staff', 1],
+  ['developer', 'API Developer Partner', 'External/institutional API integration developer portal for apps, keys, and webhooks', 'api', 'portal_developer', 'portal_developer', 1],
 ];
 
 const CLEAN_ROLE_PERMS: Record<string, Record<string, string[]>> = {
@@ -2790,6 +2849,123 @@ const CLEAN_ROLE_PERMS: Record<string, Record<string, string[]>> = {
     documents: ['view', 'create', 'upload', 'download'],
     communication: ['view', 'create'],
     hr_leave: ['view', 'create'],
+  },
+  discipline_master: {
+    students: ['view'],
+    attendance: ['view'],
+    discipline: ['view', 'create', 'edit', 'approve', 'export', 'print'],
+    communication: ['view', 'create'],
+    hr_leave: ['view', 'create'],
+  },
+  security_supervisor: {
+    students: ['view'],
+    attendance: ['view'],
+    communication: ['view', 'create'],
+    documents: ['view', 'create'],
+    hr_leave: ['view', 'create'],
+  },
+  student_welfare_officer: {
+    students: ['view'],
+    attendance: ['view'],
+    discipline: ['view', 'create', 'edit'],
+    communication: ['view', 'create'],
+    documents: ['view', 'create'],
+    hr_leave: ['view', 'create'],
+  },
+  librarian: {
+    students: ['view'],
+    library: ['view', 'create', 'edit', 'delete', 'export'],
+    inventory: ['view', 'create', 'edit'],
+    communication: ['view', 'create'],
+    hr_leave: ['view', 'create'],
+  },
+  school_nurse: {
+    students: ['view'],
+    guardians: ['view'],
+    attendance: ['view'],
+    documents: ['view', 'create', 'upload'],
+    communication: ['view', 'create'],
+    hr_leave: ['view', 'create'],
+  },
+  guidance_counselor: {
+    students: ['view'],
+    results: ['view'],
+    attendance: ['view'],
+    discipline: ['view'],
+    meetings: ['view', 'create', 'edit'],
+    communication: ['view', 'create'],
+    hr_leave: ['view', 'create'],
+  },
+  storekeeper: {
+    inventory: ['view', 'create', 'edit', 'export'],
+    documents: ['view', 'create', 'upload'],
+    communication: ['view', 'create'],
+    hr_leave: ['view', 'create'],
+  },
+  lab_technician: {
+    inventory: ['view', 'create', 'edit'],
+    timetable: ['view'],
+    documents: ['view', 'create', 'upload'],
+    communication: ['view', 'create'],
+    hr_leave: ['view', 'create'],
+  },
+  boarding_master: {
+    students: ['view'],
+    guardians: ['view'],
+    attendance: ['view', 'create', 'edit'],
+    discipline: ['view', 'create'],
+    communication: ['view', 'create'],
+    hr_leave: ['view', 'create'],
+  },
+  sports_master: {
+    students: ['view'],
+    timetable: ['view'],
+    inventory: ['view', 'create', 'edit'],
+    communication: ['view', 'create'],
+    hr_leave: ['view', 'create'],
+  },
+  transport_officer: {
+    students: ['view'],
+    guardians: ['view'],
+    transport: ['view', 'create', 'edit', 'export'],
+    attendance: ['view', 'create'],
+    communication: ['view', 'create'],
+    hr_leave: ['view', 'create'],
+  },
+  cafeteria_manager: {
+    inventory: ['view', 'create', 'edit', 'export'],
+    attendance: ['view'],
+    communication: ['view', 'create'],
+    hr_leave: ['view', 'create'],
+  },
+  ict_admin: {
+    timetable: ['view', 'edit'],
+    inventory: ['view', 'create', 'edit'],
+    documents: ['view', 'create', 'upload', 'download'],
+    communication: ['view', 'create'],
+    hr_leave: ['view', 'create'],
+    reports: ['view', 'export'],
+  },
+  student: {
+    timetable: ['view'],
+    attendance: ['view'],
+    results: ['view', 'download'],
+    assignments: ['view', 'upload'],
+    library: ['view'],
+    finance: ['view'],
+    communication: ['view'],
+  },
+  guardian: {
+    students: ['view'],
+    timetable: ['view'],
+    attendance: ['view'],
+    results: ['view', 'download'],
+    finance: ['view', 'create', 'download'],
+    communication: ['view', 'create'],
+  },
+  developer: {
+    documents: ['view', 'download'],
+    communication: ['view'],
   },
 };
 

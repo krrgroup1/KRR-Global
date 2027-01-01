@@ -20,7 +20,7 @@ export const AcademicEvaluationPages: React.FC<ReportCardPageSharedProps> = ({
   const t = (key: string) => translateReportLabel(key, language, customDict);
 
   const isNurseryQualitative =
-    design.variant === 'nursery' || results.some((r: any) => Boolean(r.isQualitative));
+    results.length > 0 && results.every((r: any) => Boolean(r.isQualitative));
   const totalCoeff = results.reduce((sum: number, r: any) => sum + Number(r.coefficient || 1), 0);
   const weightedAvg = Number(reportCard.weightedAverage ?? reportCard.weighted_average ?? 0);
 

@@ -930,6 +930,31 @@ export const EducationLevelsWorkspace: React.FC<EducationLevelsWorkspaceProps> =
       {/* ==================== NURSERY MODE ==================== */}
       {mode === 'nursery' && (
         <div className="space-y-5">
+          {onNavigate && (
+            <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-amber-900">Full Secondary-Parity Tools (Nursery Enabled):</span>
+              <div className="flex flex-wrap gap-1.5">
+                {([
+                  ['mod_students', 'Student Directory'],
+                  ['mod_marks_entry', 'Enter All Marks (/100)'],
+                  ['mod_results', 'Live Results & GPA'],
+                  ['super_report_cards', 'Report Card Studio'],
+                  ['mod_virtual_classroom', 'Virtual Classroom'],
+                  ['ops_examinations', 'Examinations'],
+                  ['ops_timetable', 'Timetable'],
+                ] as const).map(([target, label]) => (
+                  <button
+                    key={target}
+                    type="button"
+                    onClick={() => onNavigate(target)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 font-semibold"
+                  >
+                    {label} <ArrowRight className="w-3 h-3" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
             {(
               [
@@ -1250,6 +1275,31 @@ export const EducationLevelsWorkspace: React.FC<EducationLevelsWorkspaceProps> =
       {/* ==================== PRIMARY MODE ==================== */}
       {mode === 'primary' && (
         <div className="space-y-5">
+          {onNavigate && (
+            <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-emerald-900">Full Secondary-Parity Tools (Primary Enabled):</span>
+              <div className="flex flex-wrap gap-1.5">
+                {([
+                  ['mod_students', 'Student Directory'],
+                  ['mod_marks_entry', 'Enter All Marks (/100)'],
+                  ['mod_results', 'Live Results & GPA'],
+                  ['super_report_cards', 'Report Card Studio'],
+                  ['mod_virtual_classroom', 'Virtual Classroom'],
+                  ['ops_examinations', 'Examinations'],
+                  ['ops_timetable', 'Timetable'],
+                ] as const).map(([target, label]) => (
+                  <button
+                    key={target}
+                    type="button"
+                    onClick={() => onNavigate(target)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-900 hover:bg-emerald-100 font-semibold"
+                  >
+                    {label} <ArrowRight className="w-3 h-3" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
             {(
               [

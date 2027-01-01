@@ -1227,7 +1227,7 @@ export function buildEducationRouter(): Router {
           JSON.stringify({ logo: pickAsset('logo') || school?.logo_url || '', ministryEmblem: pickAsset('ministry_emblem'), schoolStamp: pickAsset('school_stamp'), campusPhoto: pickAsset('campus_photo'), labPhoto: pickAsset('lab_photo'), programmeCards }),
           String(teacherComment || ''), String(headTeacherComment || ''), now, now,
         ]
-      ).catch(() => {});
+      );
 
       res.status(201).json({
         id,
@@ -1733,7 +1733,7 @@ export function buildEducationRouter(): Router {
           String(conduct || 'Good'), String(promotionDecision || 'pending'), avg,
           String(teacherComment || ''), String(headTeacherComment || ''), now, now,
         ]
-      ).catch(() => {});
+      );
 
       res.status(201).json({
         id,
@@ -2046,7 +2046,7 @@ export function buildEducationRouter(): Router {
       const children = await Promise.all(
         students.map(async (st) => {
           const levelCode = normalizeLevelCode(st.education_level_code);
-          const [attRows, invoices, receipts, nurseryReports, primaryReports, secondaryReports] = await Promise.all([
+          const [attRows, invoices, receipts, nurseryReports, primaryReports, issuedReports] = await Promise.all([
             dbQueryAll<{ status: string }>(`SELECT status FROM student_attendance WHERE school_id = ? AND student_id = ?`, [schoolId, st.id]).catch(() => []),
             dbQueryAll<any>(`SELECT id, invoice_number, description, total_amount, paid_amount, balance_amount, currency, status, due_date FROM invoices WHERE school_id = ? AND student_id = ? ORDER BY created_at DESC LIMIT 10`, [schoolId, st.id]).catch(() => []),
             dbQueryAll<any>(`SELECT id, receipt_number, amount, currency, payment_method, approval_status, created_at FROM payments WHERE school_id = ? AND student_id = ? ORDER BY created_at DESC LIMIT 10`, [schoolId, st.id]).catch(() => []),
@@ -2056,10 +2056,18 @@ export function buildEducationRouter(): Router {
             levelCode === 'primary'
               ? dbQueryAll<any>(`SELECT * FROM primary_report_cards WHERE school_id = ? AND student_id = ? ORDER BY issued_at DESC LIMIT 6`, [schoolId, st.id]).catch(() => [])
               : Promise.resolve([]),
-            levelCode === 'secondary'
-              ? dbQueryAll<any>(`SELECT id, verification_code, weighted_average, created_at as issued_at, workflow_status as status FROM issued_report_cards WHERE school_id = ? AND student_id = ? ORDER BY created_at DESC LIMIT 6`, [schoolId, st.id]).catch(() => [])
-              : Promise.resolve([]),
+            dbQueryAll<any>(`SELECT id, verification_code, weighted_average, class_position_label, created_at as issued_at, workflow_status as status FROM issued_report_cards WHERE school_id = ? AND student_id = ? AND COALESCE(is_superseded, 0) = 0 ORDER BY created_at DESC LIMIT 10`, [schoolId, st.id]).catch(() => []),
           ]);
+          const seenCodes = new Set<string>(issuedReports.map((r: any) => String(r.verification_code || '')).filter(Boolean));
+          const mergedReports = [
+            ...issuedReports.map((r: any) => ({ ...r, type: levelCode })),
+            ...(levelCode === 'nursery'
+              ? nurseryReports.filter((r: any) => !r.verification_code || !seenCodes.has(String(r.verification_code))).map((r: any) => ({ ...r, items: safeJsonParse(r.items_json, []), type: 'nursery' }))
+              : []),
+            ...(levelCode === 'primary'
+              ? primaryReports.filter((r: any) => !r.verification_code || !seenCodes.has(String(r.verification_code))).map((r: any) => ({ ...r, subjects: safeJsonParse(r.subjects_json, []), type: 'primary' }))
+              : []),
+          ];
           return {
             id: st.id,
             admissionNumber: st.admission_number,
@@ -2072,12 +2080,7 @@ export function buildEducationRouter(): Router {
             attendanceSummary: computeAttendanceSummary(attRows),
             invoices,
             receipts,
-            reportCards:
-              levelCode === 'nursery'
-                ? nurseryReports.map((r) => ({ ...r, items: safeJsonParse(r.items_json, []), type: 'nursery' }))
-                : levelCode === 'primary'
-                  ? primaryReports.map((r) => ({ ...r, subjects: safeJsonParse(r.subjects_json, []), type: 'primary' }))
-                  : secondaryReports.map((r) => ({ ...r, type: 'secondary' })),
+            reportCards: mergedReports,
           };
         })
       );

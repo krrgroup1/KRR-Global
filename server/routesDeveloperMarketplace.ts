@@ -377,7 +377,58 @@ export function buildDeveloperMarketplaceRouter(): Router {
             responses: { '200': { description: 'Published fee categories and class fee schedules' } },
           },
         },
+        '/health': {
+          get: {
+            summary: 'Live API gateway and database health check',
+            security: [],
+            responses: { '200': { description: 'Gateway healthy with live DB latency' } },
+          },
+        },
+        '/schools/{schoolId}/students': {
+          get: {
+            summary: 'Retrieve paginated enrolled students across Nursery, Primary, and Secondary (safe projection)',
+            parameters: [
+              { name: 'schoolId', in: 'path', required: true, schema: { type: 'string' } },
+              { name: 'level', in: 'query', schema: { type: 'string', enum: ['nursery', 'primary', 'secondary'] } },
+              { name: 'limit', in: 'query', schema: { type: 'integer', default: 50, maximum: 200 } },
+              { name: 'offset', in: 'query', schema: { type: 'integer', default: 0 } },
+            ],
+            responses: { '200': { description: 'Paginated enrolled students list' } },
+          },
+        },
+        '/schools/{schoolId}/results': {
+          get: {
+            summary: 'Retrieve published academic results across Nursery, Primary, and Secondary',
+            parameters: [
+              { name: 'schoolId', in: 'path', required: true, schema: { type: 'string' } },
+              { name: 'studentId', in: 'query', schema: { type: 'string' } },
+              { name: 'academicYearId', in: 'query', schema: { type: 'string' } },
+              { name: 'periodId', in: 'query', schema: { type: 'string' } },
+              { name: 'level', in: 'query', schema: { type: 'string', enum: ['nursery', 'primary', 'secondary'] } },
+            ],
+            responses: { '200': { description: 'Published academic results' } },
+          },
+        },
+        '/schools/{schoolId}/attendance': {
+          get: {
+            summary: 'Retrieve daily student attendance records',
+            parameters: [
+              { name: 'schoolId', in: 'path', required: true, schema: { type: 'string' } },
+              { name: 'date', in: 'query', schema: { type: 'string', example: '2026-10-15' } },
+              { name: 'studentId', in: 'query', schema: { type: 'string' } },
+            ],
+            responses: { '200': { description: 'Daily attendance records' } },
+          },
+        },
         '/schools/{schoolId}/admissions': {
+          get: {
+            summary: 'List prospective student admissions applications and stages',
+            parameters: [
+              { name: 'schoolId', in: 'path', required: true, schema: { type: 'string' } },
+              { name: 'stage', in: 'query', schema: { type: 'string' } },
+            ],
+            responses: { '200': { description: 'Admissions applications list' } },
+          },
           post: {
             summary: 'Submit a prospective student admission application and trigger admission.created signed webhooks',
             parameters: [{ name: 'schoolId', in: 'path', required: true, schema: { type: 'string' } }],
@@ -746,6 +797,32 @@ export function buildDeveloperMarketplaceRouter(): Router {
     }
   });
 
+  router.delete('/developer/apps/:id', requireAuth, requirePasswordChanged, async (req, res, next) => {
+    try {
+      const dev = await ensureDeveloperAccountForUser(req.auth!.user);
+      const app = await dbQueryOne<any>(`SELECT * FROM developer_apps WHERE id = ? AND developer_id = ?`, [req.params.id, dev.id]);
+      if (!app) return res.status(404).json({ error: 'Developer application not found.' });
+      const now = new Date().toISOString();
+      await dbExecute(`UPDATE developer_apps SET status = 'archived', updated_at = ? WHERE id = ?`, [now, app.id]);
+      await dbExecute(`UPDATE api_keys SET status = 'revoked', revoked_at = ? WHERE app_id = ? AND status = 'active'`, [now, app.id]);
+      await dbExecute(`UPDATE api_webhooks SET is_active = 0, updated_at = ? WHERE app_id = ?`, [now, app.id]);
+      await writeAuditLog({
+        schoolId: app.target_school_id || 'platform',
+        action: 'DEVELOPER_APP_ARCHIVED',
+        entityType: 'developer_app',
+        entityId: app.id,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Archived developer app '${app.app_name}' and revoked its active keys/webhooks.`,
+      }).catch(() => {});
+      res.json({ ok: true, id: app.id, status: 'archived' });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/developer/licenses', requireAuth, requirePasswordChanged, async (req, res, next) => {
     try {
       const dev = await ensureDeveloperAccountForUser(req.auth!.user);
@@ -1012,6 +1089,63 @@ export function buildDeveloperMarketplaceRouter(): Router {
     }
   });
 
+  router.patch('/developer/webhooks/:id', requireAuth, requirePasswordChanged, async (req, res, next) => {
+    try {
+      const dev = await ensureDeveloperAccountForUser(req.auth!.user);
+      const hook = await dbQueryOne<any>(
+        `SELECT w.* FROM api_webhooks w JOIN developer_apps a ON a.id = w.app_id WHERE w.id = ? AND a.developer_id = ?`,
+        [req.params.id, dev.id]
+      );
+      if (!hook) return res.status(404).json({ error: 'Webhook not found.' });
+      const b = req.body || {};
+      let nextUrl = hook.endpoint_url;
+      if (b.endpointUrl !== undefined) {
+        const safe = await validateSafeWebhookUrl(String(b.endpointUrl));
+        if (safe.ok === false) return res.status(400).json({ error: safe.reason });
+        nextUrl = safe.normalized;
+      }
+      const nextEvents = Array.isArray(b.events) && b.events.length > 0 ? JSON.stringify(b.events) : hook.events_json;
+      const nextActive = b.isActive !== undefined ? (b.isActive ? 1 : 0) : hook.is_active;
+      await dbExecute(
+        `UPDATE api_webhooks SET endpoint_url = ?, events_json = ?, is_active = ?, updated_at = ? WHERE id = ?`,
+        [nextUrl, nextEvents, nextActive, new Date().toISOString(), hook.id]
+      );
+      res.json({
+        webhook: await dbQueryOne(
+          `SELECT id, app_id, endpoint_url, events_json, secret_preview, is_active, created_at, updated_at FROM api_webhooks WHERE id = ?`,
+          [hook.id]
+        ),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/developer/webhooks/:id/rotate-secret', requireAuth, requirePasswordChanged, async (req, res, next) => {
+    try {
+      const dev = await ensureDeveloperAccountForUser(req.auth!.user);
+      const hook = await dbQueryOne<any>(
+        `SELECT w.id, w.endpoint_url FROM api_webhooks w JOIN developer_apps a ON a.id = w.app_id WHERE w.id = ? AND a.developer_id = ?`,
+        [req.params.id, dev.id]
+      );
+      if (!hook) return res.status(404).json({ error: 'Webhook not found.' });
+      const rawSecret = `whsec_${crypto.randomBytes(24).toString('base64url')}`;
+      const secretPreview = `${rawSecret.slice(0, 10)}••••${rawSecret.slice(-4)}`;
+      await dbExecute(
+        `UPDATE api_webhooks SET secret_hash = ?, secret_preview = ?, updated_at = ? WHERE id = ?`,
+        [hmacApiKey(rawSecret), secretPreview, new Date().toISOString(), hook.id]
+      );
+      res.json({
+        webhookId: hook.id,
+        endpointUrl: hook.endpoint_url,
+        secretPreview,
+        signingSecret: rawSecret,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/developer/webhooks/:id/deliveries', requireAuth, requirePasswordChanged, async (req, res, next) => {
     try {
       const dev = await ensureDeveloperAccountForUser(req.auth!.user);
@@ -1233,6 +1367,150 @@ export function buildDeveloperMarketplaceRouter(): Router {
       next();
     };
   }
+
+  router.get('/gateway/v1/health', async (_req, res) => {
+    const start = Date.now();
+    try {
+      await dbQueryOne(`SELECT 1 as ok`);
+      res.json({
+        status: 'ok',
+        gateway: 'KRR Global Developer API Gateway v1',
+        database: 'connected',
+        latencyMs: Date.now() - start,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      res.status(503).json({
+        status: 'degraded',
+        gateway: 'KRR Global Developer API Gateway v1',
+        database: 'error',
+        error: err?.message || 'Database check failed',
+      });
+    }
+  });
+
+  router.get('/gateway/v1/schools/:schoolId/students', requireGatewayApiKey('students:read', 'students_directory'), async (req, res, next) => {
+    try {
+      const sid = req.params.schoolId;
+      const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
+      const offset = Math.max(0, Number(req.query.offset || 0));
+      const level = String(req.query.level || '').trim().toLowerCase();
+      const whereLevel = ['nursery', 'primary', 'secondary'].includes(level) ? `AND COALESCE(s.education_level_code, 'secondary') = ?` : '';
+      const args: any[] = whereLevel ? [sid, level] : [sid];
+
+      const [rows, countRow] = await Promise.all([
+        dbQueryAll<any>(
+          `SELECT s.id, s.admission_number, s.first_name, s.last_name, s.gender, s.date_of_birth,
+                  COALESCE(s.education_level_code, 'secondary') as education_level_code,
+                  s.current_class_level_id, cl.name as class_level_name,
+                  s.current_section_id, cs.name as class_section_name,
+                  s.status, s.enrollment_date
+           FROM students s
+           LEFT JOIN class_levels cl ON cl.id = s.current_class_level_id
+           LEFT JOIN class_sections cs ON cs.id = s.current_section_id
+           WHERE s.school_id = ? ${whereLevel}
+           ORDER BY s.last_name ASC, s.first_name ASC
+           LIMIT ? OFFSET ?`,
+          [...args, limit, offset]
+        ),
+        dbQueryOne<{ total: number | string }>(
+          `SELECT CAST(COUNT(*) AS INTEGER) as total FROM students s WHERE s.school_id = ? ${whereLevel}`,
+          args
+        ),
+      ]);
+
+      res.json({
+        schoolId: sid,
+        total: Number(countRow?.total || 0),
+        limit,
+        offset,
+        students: rows,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/gateway/v1/schools/:schoolId/results', requireGatewayApiKey('results:read', 'academic_results'), async (req, res, next) => {
+    try {
+      const sid = req.params.schoolId;
+      const clauses = [`r.school_id = ?`, `r.status = 'published'`];
+      const args: any[] = [sid];
+      if (req.query.studentId) { clauses.push('r.student_id = ?'); args.push(String(req.query.studentId)); }
+      if (req.query.academicYearId) { clauses.push('r.academic_year_id = ?'); args.push(String(req.query.academicYearId)); }
+      if (req.query.periodId) { clauses.push('r.period_id = ?'); args.push(String(req.query.periodId)); }
+      const level = String(req.query.level || '').trim().toLowerCase();
+      if (['nursery', 'primary', 'secondary'].includes(level)) {
+        clauses.push(`COALESCE(s.education_level_code, 'secondary') = ?`);
+        args.push(level);
+      }
+      const limit = Math.min(500, Math.max(1, Number(req.query.limit || 200)));
+
+      const rows = await dbQueryAll<any>(
+        `SELECT r.id, r.student_id, s.admission_number, s.first_name || ' ' || s.last_name as student_name,
+                COALESCE(s.education_level_code, 'secondary') as education_level_code,
+                r.subject_id, COALESCE(sub.name, nla.name, r.subject_id) as subject_name,
+                r.academic_year_id, r.period_id, r.ca_score, r.exam_score, r.total_score,
+                r.max_score, r.coefficient, r.grade_letter, r.gpa_point, r.competency_remark, r.updated_at
+         FROM student_results r
+         JOIN students s ON s.id = r.student_id
+         LEFT JOIN subjects sub ON sub.id = r.subject_id
+         LEFT JOIN nursery_learning_areas nla ON nla.id = r.subject_id
+         WHERE ${clauses.join(' AND ')}
+         ORDER BY r.updated_at DESC
+         LIMIT ?`,
+        [...args, limit]
+      );
+      res.json({ schoolId: sid, count: rows.length, results: rows });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/gateway/v1/schools/:schoolId/attendance', requireGatewayApiKey('attendance:read', 'attendance_records'), async (req, res, next) => {
+    try {
+      const sid = req.params.schoolId;
+      const clauses = [`a.school_id = ?`];
+      const args: any[] = [sid];
+      if (req.query.date) { clauses.push('a.attendance_date = ?'); args.push(String(req.query.date)); }
+      if (req.query.studentId) { clauses.push('a.student_id = ?'); args.push(String(req.query.studentId)); }
+      const limit = Math.min(500, Math.max(1, Number(req.query.limit || 200)));
+      const rows = await dbQueryAll<any>(
+        `SELECT a.id, a.student_id, s.admission_number, s.first_name || ' ' || s.last_name as student_name,
+                COALESCE(s.education_level_code, 'secondary') as education_level_code,
+                a.attendance_date, a.status, a.remarks, a.created_at
+         FROM student_attendance a
+         LEFT JOIN students s ON s.id = a.student_id
+         WHERE ${clauses.join(' AND ')}
+         ORDER BY a.attendance_date DESC
+         LIMIT ?`,
+        [...args, limit]
+      );
+      res.json({ schoolId: sid, count: rows.length, attendance: rows });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/gateway/v1/schools/:schoolId/admissions', requireGatewayApiKey('admissions:read', 'admissions_sync'), async (req, res, next) => {
+    try {
+      const sid = req.params.schoolId;
+      const clauses = [`school_id = ?`];
+      const args: any[] = [sid];
+      if (req.query.stage) { clauses.push('stage = ?'); args.push(String(req.query.stage)); }
+      const rows = await dbQueryAll<any>(
+        `SELECT id, application_number, applicant_name, date_of_birth, gender, target_class_level_id, stage, created_at, updated_at
+         FROM admissions
+         WHERE ${clauses.join(' AND ')}
+         ORDER BY created_at DESC
+         LIMIT 200`,
+        args
+      );
+      res.json({ schoolId: sid, count: rows.length, admissions: rows });
+    } catch (err) {
+      next(err);
+    }
+  });
 
   router.get('/gateway/v1/schools/:schoolId/structure', requireGatewayApiKey('structure:read', 'bilingual_structures'), async (req, res, next) => {
     try {

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { apiClient, setConfiguredSiteDomain } from '../../services/api/apiClient.ts';
+import { apiClient, downloadPdfFromApi, setConfiguredSiteDomain } from '../../services/api/apiClient.ts';
 import {
   ShieldCheck,
   Building2,
@@ -213,7 +213,21 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
   const [resourceCategory, setResourceCategory] = useState('All');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [guideBusy, setGuideBusy] = useState<'download' | 'preview' | null>(null);
+  const [guideError, setGuideError] = useState<string | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const handleGuidePdf = async (inline: boolean) => {
+    setGuideError(null);
+    setGuideBusy(inline ? 'preview' : 'download');
+    try {
+      await downloadPdfFromApi('/public/system-guide.pdf', 'KRR-Global-Navigation-Guide.pdf', { inline });
+    } catch (err: any) {
+      setGuideError(err?.message || 'Unable to download the PDF guide right now. Please try again.');
+    } finally {
+      setGuideBusy(null);
+    }
+  };
 
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -1232,6 +1246,15 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                     <QrCode className="w-5 h-5" />
                     Verify Report
                   </button>
+                  <button
+                    type="button"
+                    disabled={guideBusy !== null}
+                    onClick={() => handleGuidePdf(false)}
+                    className="min-h-[50px] inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-blue-700 hover:bg-blue-600 disabled:opacity-60 text-white border border-blue-500/40 font-semibold text-base transition-colors cursor-pointer"
+                  >
+                    <FileText className="w-5 h-5" />
+                    {guideBusy === 'download' ? 'Preparing PDF...' : 'Download Navigation Guide'}
+                  </button>
                 </div>
               </div>
             </section>
@@ -2073,6 +2096,48 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
               </p>
             </div>
 
+            {/* Featured Downloadable Self-Paced Navigation Guide (PDF) */}
+            <div className="rounded-2xl bg-slate-950 text-white p-6 sm:p-8 border border-slate-800 space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+                <div className="space-y-2 max-w-2xl">
+                  <p className="text-xs font-bold uppercase tracking-widest text-sky-400">
+                    Self-Paced Printable Handbook (8 Pages · PDF)
+                  </p>
+                  <h2 className="text-xl sm:text-2xl font-extrabold text-white">
+                    KRR Global User &amp; Navigation Guide (PDF)
+                  </h2>
+                  <p className="text-sm text-slate-300 leading-relaxed">
+                    Read at your own pace to learn how to sign in, configure Nursery, Primary, and Secondary classes, navigate all 27 staff portals, run live classrooms, issue QR report cards, verify receipts, and install the app on your phone.
+                  </p>
+                </div>
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    disabled={guideBusy !== null}
+                    onClick={() => handleGuidePdf(true)}
+                    className="min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-60 text-white border border-white/25 text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <FileText className="w-4 h-4" />
+                    {guideBusy === 'preview' ? 'Opening...' : 'Preview PDF'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={guideBusy !== null}
+                    onClick={() => handleGuidePdf(false)}
+                    className="min-h-[46px] inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-sm font-bold transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <FileText className="w-4 h-4" />
+                    {guideBusy === 'download' ? 'Preparing PDF...' : 'Download Guide (PDF)'}
+                  </button>
+                </div>
+              </div>
+              {guideError && (
+                <div className="rounded-lg bg-rose-950/70 border border-rose-500/40 px-4 py-2.5 text-xs text-rose-100">
+                  {guideError}
+                </div>
+              )}
+            </div>
+
             <div className="flex flex-col sm:flex-row sm:items-center gap-3 justify-between border-b border-slate-200 pb-4">
               <div className="flex flex-wrap gap-2">
                 {resourceCategories.map((cat) => (
@@ -2612,6 +2677,16 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
               <li><button type="button" onClick={() => navigatePublic('features')} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Features</button></li>
               <li><button type="button" onClick={() => navigatePublic('pricing')} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Pricing</button></li>
               <li><button type="button" onClick={() => navigatePublic('resources')} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Guides & Articles</button></li>
+              <li>
+                <button
+                  type="button"
+                  disabled={guideBusy !== null}
+                  onClick={() => handleGuidePdf(false)}
+                  className="text-sky-300 hover:text-white hover:underline py-0.5 inline-block font-medium cursor-pointer disabled:opacity-60"
+                >
+                  Download Navigation Guide (PDF)
+                </button>
+              </li>
               <li><button type="button" onClick={() => navigatePublic('verify')} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Verify a Report Card</button></li>
               {onOpenMarketplace && (
                 <li><button type="button" onClick={onOpenMarketplace} className="text-slate-200 hover:text-white hover:underline cursor-pointer py-0.5">Developer API</button></li>

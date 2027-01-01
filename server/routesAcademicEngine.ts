@@ -463,15 +463,18 @@ export function buildAcademicEngineRouter(): Router {
   router.post('/academic-engine/class-levels', requireAuth, requirePerm('academic', 'configure'), async (req, res, next) => {
     try {
       const sid = getScopeSchoolId(req);
-      const { name, code, numericLevel = 1, educationSystemId, educationTypeId, programmeId, sectionId = null, subsectionId = null, tradeId = null, promotionRule = {} } = req.body || {};
+      const { name, code, numericLevel = 1, educationLevelCode = 'secondary', educationSystemId, educationTypeId, programmeId, sectionId = null, subsectionId = null, tradeId = null, promotionRule = {} } = req.body || {};
       if (!name || !code) return res.status(400).json({ error: 'Class level name and code are required.' });
+      const cleanLevel = ['nursery', 'primary', 'secondary'].includes(String(educationLevelCode || '').toLowerCase())
+        ? String(educationLevelCode).toLowerCase()
+        : 'secondary';
       const id = `lvl_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
       await dbExecute(
-        `INSERT INTO class_levels (id, school_id, name, code, numeric_level, education_system_id, education_type_id, programme_id, section_id, subsection_id, trade_id, promotion_rule_json, is_archived, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active')`,
-        [id, sid, String(name).trim(), String(code).trim().toUpperCase(), Number(numericLevel) || 1, educationSystemId || null, educationTypeId || null, programmeId || null, sectionId, subsectionId, tradeId, JSON.stringify(promotionRule)]
+        `INSERT INTO class_levels (id, school_id, name, code, numeric_level, education_level_code, education_system_id, education_type_id, programme_id, section_id, subsection_id, trade_id, promotion_rule_json, is_archived, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active')`,
+        [id, sid, String(name).trim(), String(code).trim().toUpperCase(), Number(numericLevel) || 1, cleanLevel, educationSystemId || null, educationTypeId || null, programmeId || null, sectionId, subsectionId, tradeId, JSON.stringify(promotionRule)]
       );
-      res.status(201).json({ id });
+      res.status(201).json({ id, educationLevelCode: cleanLevel });
     } catch (err) {
       next(err);
     }
@@ -483,12 +486,16 @@ export function buildAcademicEngineRouter(): Router {
       const existing = await dbQueryOne<any>(`SELECT * FROM class_levels WHERE id = ? AND school_id = ?`, [req.params.id, sid]);
       if (!existing) return res.status(404).json({ error: 'Class level not found.' });
       const b = req.body || {};
+      const nextLevel = b.educationLevelCode && ['nursery', 'primary', 'secondary'].includes(String(b.educationLevelCode).toLowerCase())
+        ? String(b.educationLevelCode).toLowerCase()
+        : existing.education_level_code || 'secondary';
       await dbExecute(
-        `UPDATE class_levels SET name = ?, code = ?, numeric_level = ?, status = ?, is_archived = ?, promotion_rule_json = ? WHERE id = ?`,
+        `UPDATE class_levels SET name = ?, code = ?, numeric_level = ?, education_level_code = ?, status = ?, is_archived = ?, promotion_rule_json = ? WHERE id = ?`,
         [
           b.name ?? existing.name,
           b.code ?? existing.code,
           b.numericLevel !== undefined ? Number(b.numericLevel) : existing.numeric_level,
+          nextLevel,
           b.status ?? existing.status,
           b.isArchived !== undefined ? (b.isArchived ? 1 : 0) : existing.is_archived,
           b.promotionRule ? JSON.stringify(b.promotionRule) : existing.promotion_rule_json,
@@ -572,11 +579,13 @@ export function buildAcademicEngineRouter(): Router {
       const {
         code = '',
         name,
+        nameFr = '',
         department = 'General',
         category = 'core',
         isCompulsory = true,
         defaultCoefficient = 2,
         passMarkPercentage = 50,
+        educationLevelCode = 'secondary',
         educationSystemId = null,
         educationTypeId = null,
         language = 'en',
@@ -589,6 +598,9 @@ export function buildAcademicEngineRouter(): Router {
       if (!name || !String(name).trim()) {
         return res.status(400).json({ error: 'Subject name is required.' });
       }
+      const cleanLevel = ['nursery', 'primary', 'secondary'].includes(String(educationLevelCode || '').toLowerCase())
+        ? String(educationLevelCode).toLowerCase()
+        : 'secondary';
 
       const cleanCode = String(code || '').trim().toUpperCase();
       // Enforce uniqueness ONLY when optional subject code is provided
@@ -605,13 +617,13 @@ export function buildAcademicEngineRouter(): Router {
       const id = `sub_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
       await dbExecute(
         `INSERT INTO subjects (
-           id, school_id, code, name, department, category, is_compulsory, default_coefficient, pass_mark_percentage,
-           education_system_id, education_type_id, language, theory_practical_type, weekly_hours, total_hours, course_duration, is_archived, status
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active')`,
+           id, school_id, code, name, name_fr, department, category, is_compulsory, default_coefficient, pass_mark_percentage,
+           education_level_code, education_system_id, education_type_id, language, theory_practical_type, weekly_hours, total_hours, course_duration, is_archived, status
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active')`,
         [
-          id, sid, cleanCode, String(name).trim(), department, category,
+          id, sid, cleanCode, String(name).trim(), String(nameFr || '').trim(), department, category,
           isCompulsory ? 1 : 0, Number(defaultCoefficient) || 1, Number(passMarkPercentage) || 50,
-          educationSystemId, educationTypeId, language, theoryPracticalType,
+          cleanLevel, educationSystemId, educationTypeId, language, theoryPracticalType,
           parseNullableNum(weeklyHours), parseNullableNum(totalHours), String(courseDuration || '').trim(),
         ]
       );
@@ -649,20 +661,26 @@ export function buildAcademicEngineRouter(): Router {
         if (dup) return res.status(409).json({ error: `Subject code '${nextCode}' is already in use.` });
       }
 
+      const nextLevel = b.educationLevelCode && ['nursery', 'primary', 'secondary'].includes(String(b.educationLevelCode).toLowerCase())
+        ? String(b.educationLevelCode).toLowerCase()
+        : existing.education_level_code || 'secondary';
+
       await dbExecute(
         `UPDATE subjects SET
-           code = ?, name = ?, department = ?, category = ?, is_compulsory = ?, default_coefficient = ?,
-           pass_mark_percentage = ?, language = ?, theory_practical_type = ?,
+           code = ?, name = ?, name_fr = ?, department = ?, category = ?, is_compulsory = ?, default_coefficient = ?,
+           pass_mark_percentage = ?, education_level_code = ?, language = ?, theory_practical_type = ?,
            weekly_hours = ?, total_hours = ?, course_duration = ?, is_archived = ?, status = ?
          WHERE id = ?`,
         [
           nextCode,
           b.name ?? existing.name,
+          b.nameFr !== undefined ? String(b.nameFr || '').trim() : (existing.name_fr || ''),
           b.department ?? existing.department,
           b.category ?? existing.category,
           b.isCompulsory !== undefined ? (b.isCompulsory ? 1 : 0) : existing.is_compulsory,
           b.defaultCoefficient !== undefined ? Number(b.defaultCoefficient) : existing.default_coefficient,
           b.passMarkPercentage !== undefined ? Number(b.passMarkPercentage) : existing.pass_mark_percentage,
+          nextLevel,
           b.language ?? existing.language,
           b.theoryPracticalType ?? existing.theory_practical_type,
           b.weeklyHours !== undefined ? parseNullableNum(b.weeklyHours) : existing.weekly_hours,

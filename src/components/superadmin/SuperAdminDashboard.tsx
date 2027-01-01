@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { apiClient } from '../../services/api/apiClient.ts';
+import { apiClient, downloadPdfFromApi } from '../../services/api/apiClient.ts';
 import { useTenant } from '../../context/TenantContext.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import {
@@ -17,6 +17,7 @@ import {
   ChevronDown,
   ClipboardCheck,
   FileText,
+  Lock,
   MessageSquare,
   UserPlus,
 } from 'lucide-react';
@@ -180,6 +181,23 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onNavi
     }
   };
 
+  const handleDownloadPdf = async (kind: 'presentation' | 'navigation') => {
+    setExportMessage(null);
+    try {
+      if (kind === 'presentation') {
+        await downloadPdfFromApi('/admin/presentation-guide.pdf', 'KRR-Global-Presentation-Guide.pdf', {
+          requiresAuth: true,
+        });
+        setExportMessage('Official Presentation Guide (PDF) downloaded successfully.');
+      } else {
+        await downloadPdfFromApi('/public/system-guide.pdf', 'KRR-Global-Navigation-Guide.pdf');
+        setExportMessage('User & Navigation Guide (PDF) downloaded successfully.');
+      }
+    } catch (err: any) {
+      setExportMessage(`PDF export failed: ${err?.message || 'Unable to generate PDF.'}`);
+    }
+  };
+
   const categories = ['All', ...Array.from(new Set(ALL_35_MODULES.map((m) => m.category)))];
   const filteredModules = ALL_35_MODULES.filter((m) => filterCat === 'All' || m.category === filterCat);
 
@@ -203,6 +221,23 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onNavi
           >
             <RefreshCw className="w-4 h-4" />
             <span>Refresh Numbers</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleDownloadPdf('presentation')}
+            className="min-h-[44px] px-4 text-sm font-semibold text-amber-950 bg-amber-100 border border-amber-300 hover:bg-amber-200 rounded-lg inline-flex items-center gap-2 cursor-pointer"
+            title="Exclusive to Super Admin"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span>Presentation Guide (PDF)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleDownloadPdf('navigation')}
+            className="min-h-[44px] px-4 text-sm font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-2 cursor-pointer"
+          >
+            <FileText className="w-4 h-4" />
+            <span>Navigation Guide (PDF)</span>
           </button>
           <button
             type="button"

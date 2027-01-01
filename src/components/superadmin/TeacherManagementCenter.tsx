@@ -678,11 +678,11 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
   const isSheetCellFilled = (studentId: string, colId: string): boolean => {
     const c = sheetDraft[`${studentId}::${colId}`];
     if (!c) return false;
-    if (sheetFilter.level === 'nursery') return Boolean(String(c.scaleCode || '').trim());
     const hasExam = c.examScore !== '' && c.examScore !== null && c.examScore !== undefined && Number.isFinite(Number(c.examScore));
     const hasCa = c.caScore !== '' && c.caScore !== null && c.caScore !== undefined && Number.isFinite(Number(c.caScore));
     const hasTotal = c.totalScore !== '' && c.totalScore !== null && c.totalScore !== undefined && Number.isFinite(Number(c.totalScore));
-    return hasExam || hasCa || hasTotal;
+    const hasLegacyScale = Boolean(String(c.scaleCode || '').trim());
+    return hasExam || hasCa || hasTotal || hasLegacyScale;
   };
 
   const liveCompleteness = useMemo(() => {
@@ -734,7 +734,7 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
           scaleCode: cell.scaleCode || '',
           caScore: cell.caScore ?? '',
           examScore: cell.examScore ?? '',
-          maxScore: col?.maxScore || (sheetFilter.level === 'primary' ? 20 : 100),
+          maxScore: col?.maxScore || 100,
           coefficient: col?.coefficient || 1,
           comment: cell.comment || '',
         };
@@ -1558,9 +1558,9 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
                   value={sheetFilter.level}
                   onChange={(e) => setSheetFilter((p) => ({ ...p, level: e.target.value, classLevelId: '' }))}
                 >
-                  <option value="nursery">Nursery (Qualitative Indicators)</option>
-                  <option value="primary">Primary (Weighted /20)</option>
-                  <option value="secondary">Secondary (MINESEC CA + Exam /100)</option>
+                  <option value="nursery">Nursery (CA + Exam /100)</option>
+                  <option value="primary">Primary (CA + Exam /100)</option>
+                  <option value="secondary">Secondary (CA + Exam /100)</option>
                 </select>
               </div>
               <div>
@@ -1715,11 +1715,7 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
                         <th key={col.id} className="px-3 py-3 border-r border-slate-100 min-w-36 align-bottom">
                           <p className="font-bold text-slate-900 leading-tight">{col.name}</p>
                           <p className="text-[9px] text-slate-500 font-normal mt-0.5">
-                            {sheetFilter.level === 'nursery'
-                              ? 'Qualitative'
-                              : sheetFilter.level === 'primary'
-                                ? `CA / Exam (Max 20)`
-                                : `CA + Exam (/100) · Coef ${col.coefficient}`}
+                            {`CA + Exam (/100) · Coef ${col.coefficient || 1}`}
                           </p>
                         </th>
                       ))}
@@ -1760,56 +1756,12 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
                               const dirty = Boolean(sheetDirtyKeys[key]);
                               const cellCls = `px-2 py-2 border-r border-slate-100 align-top ${dirty ? 'bg-blue-50/60' : !filled ? 'bg-amber-50/30' : ''}`;
 
-                              if (sheetFilter.level === 'nursery') {
-                                return (
-                                  <td key={col.id} className={cellCls}>
-                                    <select
-                                      className="w-full px-2 py-1 border border-slate-300 rounded text-[11px] bg-white"
-                                      value={cell.scaleCode || ''}
-                                      onChange={(e) => updateSheetCell(stu.id, col.id, { scaleCode: e.target.value })}
-                                    >
-                                      <option value="">Select indicator...</option>
-                                      {sheetScales.map((sc) => (
-                                        <option key={sc.code} value={sc.code}>{sc.label}</option>
-                                      ))}
-                                    </select>
-                                  </td>
-                                );
-                              }
-
-                              if (sheetFilter.level === 'primary') {
-                                return (
-                                  <td key={col.id} className={cellCls}>
-                                    <div className="flex items-center gap-1">
-                                      <input
-                                        type="number"
-                                        min={0}
-                                        max={20}
-                                        step="0.5"
-                                        placeholder="CA"
-                                        className="w-14 px-1.5 py-1 border border-slate-300 rounded text-[11px] text-center"
-                                        value={cell.caScore ?? ''}
-                                        onChange={(e) => updateSheetCell(stu.id, col.id, { caScore: e.target.value })}
-                                      />
-                                      <input
-                                        type="number"
-                                        min={0}
-                                        max={20}
-                                        step="0.5"
-                                        placeholder="Exam"
-                                        className="w-14 px-1.5 py-1 border border-slate-300 rounded text-[11px] text-center font-semibold"
-                                        value={cell.examScore ?? ''}
-                                        onChange={(e) => updateSheetCell(stu.id, col.id, { examScore: e.target.value })}
-                                      />
-                                    </div>
-                                  </td>
-                                );
-                              }
-
-                              const secTotal =
-                                cell.caScore !== '' && cell.caScore !== undefined || cell.examScore !== '' && cell.examScore !== undefined
-                                  ? Math.min(100, (Number(cell.caScore) || 0) + (Number(cell.examScore) || 0))
-                                  : '';
+                              const hasNumeric =
+                                (cell.caScore !== '' && cell.caScore !== null && cell.caScore !== undefined) ||
+                                (cell.examScore !== '' && cell.examScore !== null && cell.examScore !== undefined);
+                              const rowTotal = hasNumeric
+                                ? Math.min(100, (Number(cell.caScore) || 0) + (Number(cell.examScore) || 0))
+                                : '';
                               return (
                                 <td key={col.id} className={cellCls}>
                                   <div className="flex items-center gap-1">
@@ -1834,9 +1786,14 @@ export const TeacherManagementCenter: React.FC<TeacherManagementCenterProps> = (
                                       onChange={(e) => updateSheetCell(stu.id, col.id, { examScore: e.target.value })}
                                     />
                                     <span className="text-[10px] font-mono text-slate-500 w-7 text-right">
-                                      {secTotal !== '' ? secTotal : '—'}
+                                      {rowTotal !== '' ? rowTotal : '—'}
                                     </span>
                                   </div>
+                                  {!hasNumeric && cell.scaleCode && (
+                                    <div className="mt-1 text-[9px] font-semibold text-teal-700">
+                                      Legacy: {cell.scaleLabel || cell.scaleCode}
+                                    </div>
+                                  )}
                                 </td>
                               );
                             })}
