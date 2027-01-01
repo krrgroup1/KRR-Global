@@ -164,6 +164,7 @@ interface PaymentMethod {
 interface KrrPublicSiteProps {
   onOpenLogin: () => void;
   onOpenMarketplace?: () => void;
+  onOpenPortalRoute?: (routeSlug: string) => void;
 }
 
 type PublicView =
@@ -177,7 +178,11 @@ type PublicView =
   | 'contact'
   | 'legal';
 
-export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpenMarketplace }) => {
+export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({
+  onOpenLogin,
+  onOpenMarketplace,
+  onOpenPortalRoute,
+}) => {
   const [siteConfig, setSiteConfig] = useState<SiteConfig>({
     brandName: 'KRR Global',
     tagline: 'Enterprise School Management & Academic Governance Platform',
@@ -1711,66 +1716,91 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
               <div className="grid sm:grid-cols-2 gap-5">
                 {[
                   {
-                    group: 'Executive Leadership',
+                    group: 'Executive & Governance',
                     desc: 'Institutional oversight, approvals, academic governance, and report-card sign-off.',
                     portals: [
                       ['Super Admin', '/super-admin', 'Multi-school control, RBAC, custom roles, export policy, billing & infrastructure'],
-                      ['Principal / Headteacher', '/principal', 'Approvals, staff oversight, report validation & executive summaries'],
-                      ['Vice Principal', '/vice-principal', 'Timetables, instructional supervision, mark reviews & report exports'],
+                      ['School Proprietor', '/proprietor', 'School owner executive governance across finance, academics & staff'],
+                      ['Principal', '/principal', 'Approvals, staff oversight, report validation & executive summaries'],
+                      ['Head Teacher', '/head-teacher', 'Nursery & Primary executive leadership, approvals & staff oversight'],
+                      ['Vice Principal', '/vice-principal', 'Timetables, instructional supervision, mark reviews & provisioning'],
+                      ['VP Academics', '/vp-academics', 'Academic oversight, teaching timetables, syllabus tracking & exams'],
                       ['School Administrator', '/admin', 'Day-to-day office coordination, records & institutional memos'],
                     ],
                   },
                   {
-                    group: 'Academics & Report Card Exports',
+                    group: 'Academics & Teaching',
                     desc: 'Anglophone & Francophone General and Technical education on one unified engine.',
                     portals: [
+                      ['Dean of Studies', '/dean-of-studies', 'Academic planning, curriculum coordination & performance reviews'],
                       ['Head of Department (HOD)', '/hod', 'Subject syllabus checks, teacher mark reviews & department planning'],
                       ['Examination Officer', '/exam-officer', 'Sequence windows, seating schedules, score verification & exports'],
                       ['Academic Coordinator', '/academic-coordinator', 'Programme calendars, coefficients, curriculum balance & reviews'],
-                      ['School Secretary', '/secretary', 'Admissions, official letters, archive registry & PDF/Word report exports'],
-                      ['Teacher / Faculty', '/teacher', 'Roll call, lesson notes, assignments & subject mark entry'],
+                      ['Nursery Coordinator', '/nursery-coordinator', 'Nursery curriculum, assessments & teaching supervision'],
+                      ['Primary Coordinator', '/primary-coordinator', 'Primary curriculum, assessments & syllabus tracking'],
+                      ['Teacher / Faculty', '/teacher', 'Roll call, lesson notes, assignments, AI prep & subject mark entry'],
+                      ['Nursery Teacher', '/nursery-teacher', 'Nursery classroom instruction, daily attendance & marks entry'],
+                      ['Primary Teacher', '/primary-teacher', 'Primary classroom instruction, attendance & marks entry'],
+                      ['Secondary Teacher', '/secondary-teacher', 'Secondary & technical instruction, attendance & marks entry'],
+                      ['Class Teacher', '/class-teacher', 'Homeroom leadership, roll call, conduct remarks & parent liaison'],
+                      ['Subject Teacher', '/subject-teacher', 'Subject teaching, assignments, assessments & AI lesson prep'],
+                      ['Nursery Assistant', '/nursery-assistant', 'Early childhood classroom support, check-ins & learner care'],
                     ],
                   },
                   {
-                    group: 'Finance, Safety & Operations',
-                    desc: 'Auditable fee ledgers, gate controls, inventory registers, and campus logistics.',
+                    group: 'Finance & Registry',
+                    desc: 'Auditable fee ledgers, receipts, admissions dossiers, transcripts, and document archives.',
                     portals: [
-                      ['School Bursar', '/bursar', 'Tuition invoicing, MTN MoMo / Orange Money verification & receipts'],
+                      ['School Bursar / Accountant', '/bursar', 'Tuition invoicing, MoMo / Orange Money verification, cashbook & receipts'],
+                      ['Cashier / Accounts Clerk', '/cashier', 'Tuition payments intake, receipt issuance & daily cashbook'],
+                      ['Fees & Billing Officer', '/fees-officer', 'Fee schedules, installment reminders & arrears follow-up'],
+                      ['School Secretary / Registrar', '/secretary', 'Admissions, official letters, archive registry & PDF/Word report exports'],
+                      ['Admissions Officer', '/admissions-officer', 'Prospective student applications & enrollment dossiers'],
+                      ['Records & Archives Officer', '/records-officer', 'Academic files, transcripts, certificates & document registry'],
+                    ],
+                  },
+                  {
+                    group: 'Discipline, Welfare & Safety',
+                    desc: 'Privacy-separated spaces for conduct, health, pastoral guidance, and campus security.',
+                    portals: [
                       ['Discipline Master', '/discipline-master', 'Behavioural logs, incident reviews & parent hearing notices'],
-                      ['Security Supervisor', '/security', 'Campus gate logs, visitor badges & approved pickup verification'],
-                      ['Storekeeper / Assets', '/storekeeper', 'Consumables stock register, asset loans & requisitions'],
-                    ],
-                  },
-                  {
-                    group: 'Student Support & Safeguarding',
-                    desc: 'Privacy-separated spaces for student health, guidance, and reading culture.',
-                    portals: [
+                      ['VP Discipline', '/vp-discipline', 'Student conduct oversight, hearings & attendance follow-up'],
+                      ['Senior Discipline Master', '/senior-discipline', 'Campus-wide conduct supervision & incident logs'],
+                      ['Dean of Students', '/dean-of-students', 'Student life, welfare support & parent liaison'],
                       ['Student Welfare Officer', '/welfare', 'Student care cases, attendance follow-ups & family liaison'],
                       ['Guidance Counselor', '/counselor', 'Academic mentoring, career guidance & confidential check-ins'],
+                      ['Chaplain / Pastoral Officer', '/chaplain', 'Pastoral mentoring, values guidance & counseling'],
                       ['School Nurse / Clinic', '/clinic', 'Infirmary visit logs, health alerts & emergency pickup coordination'],
-                      ['School Librarian', '/librarian', 'Book catalogue, loans, overdue reminders & reading room stock'],
+                      ['PTA & Community Liaison', '/pta-coordinator', 'Parent-teacher announcements, outreach & community meetings'],
+                      ['Security Supervisor', '/security', 'Campus gate logs, visitor badges & approved pickup verification'],
                     ],
                   },
                   {
-                    group: 'Campus Life & Technical Services',
-                    desc: 'Dedicated operational portals for laboratories, boarding, athletics, meals, buses, and IT.',
+                    group: 'Campus Operations & Technical',
+                    desc: 'Dedicated operational portals for libraries, labs, workshops, boarding, fleet, meals & IT.',
                     portals: [
+                      ['School Librarian', '/librarian', 'Book catalogue, loans, overdue reminders & reading room stock'],
+                      ['Storekeeper / Assets', '/storekeeper', 'Consumables stock register, asset loans & requisitions'],
+                      ['Maintenance & Facilities', '/maintenance', 'Campus repairs, furniture register & supply requisitions'],
                       ['Lab Technician', '/lab-technician', 'Science & technical workshop benches, reagents & safety logs'],
-                      ['Boarding Master / Matron', '/boarding', 'Hostel roll calls, exeat approvals & evening supervision'],
+                      ['Workshop Instructor', '/workshop-instructor', 'Trade practical sessions, safety logs & tool readiness'],
+                      ['Boarding Master', '/boarding', 'Hostel roll calls, exeat approvals & evening supervision'],
+                      ['Boarding Matron', '/boarding-matron', 'Girls hostel roll calls, exeat passes & care logs'],
                       ['Sports Master', '/sports', 'Athletics fixtures, team timetables & sports gear tracking'],
                       ['Transport Officer', '/transport', 'Bus routes, rider rosters & vehicle inspection schedules'],
                       ['Cafeteria Manager', '/cafeteria', 'Kitchen supplies, weekly menus, allergy notes & dining counts'],
                       ['ICT Officer / Lab Admin', '/ict-admin', 'Device register, lab uptime, backups & IT support logs'],
+                      ['Support & Technical Staff', '/staff', 'Non-teaching staff workspace, attendance & leave requests'],
                     ],
                   },
                   {
-                    group: 'Family, Learner & Custom Roles',
+                    group: 'Learners, Families & Developer API',
                     desc: 'Self-service portals plus dynamic workspaces for any school-specific duty post.',
                     portals: [
-                      ['Student Portal', '/student', 'Timetable, published grades, assignments, library & fee balance'],
+                      ['Student Portal', '/student', 'Timetable PDF, grades, past questions, AI tutor & fee balance'],
                       ['Parent / Guardian Portal', '/parent', 'Multi-child overview, verified receipts, notices & messages'],
                       ['Developer Partner Portal', '/developers', 'API applications, scoped keys, usage & webhook integration'],
-                      ['Custom Duty-Post Portal', 'Configurable', 'Automatically renders assigned modules for any new Super Admin role'],
+                      ['Custom Duty-Post Portal', 'Configurable', 'Automatically renders assigned modules for any Proprietor/Principal/VP custom post'],
                     ],
                   },
                 ].map((section) => (
@@ -1783,17 +1813,59 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({ onOpenLogin, onOpe
                       <p className="text-xs text-slate-500 mt-0.5">{section.desc}</p>
                     </div>
                     <ul className="space-y-2.5">
-                      {section.portals.map(([name, slug, summary]) => (
-                        <li key={name} className="text-sm border-t border-slate-100 pt-2 first:border-t-0 first:pt-0">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="font-semibold text-slate-800">{name}</span>
-                            <code className="text-[11px] font-mono text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded shrink-0">
-                              {slug}
-                            </code>
-                          </div>
-                          <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{summary}</p>
-                        </li>
-                      ))}
+                      {section.portals.map(([name, slug, summary]) => {
+                        const isClickable = slug.startsWith('/');
+                        return (
+                          <li key={name} className="text-sm border-t border-slate-100 pt-2 first:border-t-0 first:pt-0">
+                            <div className="flex items-baseline justify-between gap-2">
+                              {isClickable ? (
+                                <a
+                                  href={slug}
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    if (slug === '/developers' && onOpenMarketplace) {
+                                      onOpenMarketplace();
+                                    } else if (onOpenPortalRoute) {
+                                      onOpenPortalRoute(slug);
+                                    } else {
+                                      window.location.assign(slug);
+                                    }
+                                  }}
+                                  className="font-semibold text-slate-800 hover:text-blue-700 transition-colors"
+                                >
+                                  {name}
+                                </a>
+                              ) : (
+                                <span className="font-semibold text-slate-800">{name}</span>
+                              )}
+                              {isClickable ? (
+                                <a
+                                  href={slug}
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    if (slug === '/developers' && onOpenMarketplace) {
+                                      onOpenMarketplace();
+                                    } else if (onOpenPortalRoute) {
+                                      onOpenPortalRoute(slug);
+                                    } else {
+                                      window.location.assign(slug);
+                                    }
+                                  }}
+                                  className="text-[11px] font-mono text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200/70 px-1.5 py-0.5 rounded shrink-0 transition-colors"
+                                  title={`Open ${name} login shortcut (${slug})`}
+                                >
+                                  {slug}
+                                </a>
+                              ) : (
+                                <code className="text-[11px] font-mono text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded shrink-0">
+                                  {slug}
+                                </code>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{summary}</p>
+                          </li>
+                        );
+                      })}
                     </ul>
                   </div>
                 ))}

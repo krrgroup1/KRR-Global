@@ -99,6 +99,21 @@ const STATIC_PORTAL_ROUTE_MAP: Record<string, { portalId: string; label: string 
   '/secondary-teacher': { portalId: 'portal_teacher', label: 'Secondary Teacher Portal' },
   '/class-teacher': { portalId: 'portal_teacher', label: 'Class Teacher Portal' },
   '/subject-teacher': { portalId: 'portal_teacher', label: 'Subject Teacher Portal' },
+  '/vp-academics': { portalId: 'portal_vice_principal', label: 'VP Academics Portal' },
+  '/vp-discipline': { portalId: 'portal_discipline', label: 'VP Discipline Portal' },
+  '/senior-discipline': { portalId: 'portal_discipline', label: 'Senior Discipline Master Portal' },
+  '/dean-of-studies': { portalId: 'portal_academic_coordinator', label: 'Dean of Studies Portal' },
+  '/dean-of-students': { portalId: 'portal_welfare', label: 'Dean of Students Portal' },
+  '/cashier': { portalId: 'portal_bursar', label: 'Cashier & Accounts Clerk Portal' },
+  '/fees-officer': { portalId: 'portal_bursar', label: 'Fees & Billing Officer Portal' },
+  '/admissions-officer': { portalId: 'portal_secretary', label: 'Admissions Officer Portal' },
+  '/records-officer': { portalId: 'portal_secretary', label: 'Records & Archives Officer Portal' },
+  '/workshop-instructor': { portalId: 'portal_lab_technician', label: 'Technical Workshop Instructor Portal' },
+  '/boarding-matron': { portalId: 'portal_boarding_master', label: 'Boarding Matron Portal' },
+  '/nursery-assistant': { portalId: 'portal_teacher', label: 'Nursery Teaching Assistant Portal' },
+  '/pta-coordinator': { portalId: 'portal_welfare', label: 'PTA & Community Liaison Portal' },
+  '/chaplain': { portalId: 'portal_counselor', label: 'Chaplain & Pastoral Portal' },
+  '/maintenance': { portalId: 'portal_storekeeper', label: 'Maintenance & Facilities Portal' },
 };
 
 const PORTAL_TO_DEFAULT_SLUG: Record<string, string> = {
@@ -398,6 +413,7 @@ function MainApp() {
         <KrrPublicSite
           onOpenLogin={() => navigatePath('/login')}
           onOpenMarketplace={() => navigatePath('/developers')}
+          onOpenPortalRoute={(routeSlug) => navigatePath(routeSlug)}
         />
       );
     }

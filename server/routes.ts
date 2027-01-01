@@ -16,6 +16,8 @@ import {
   hasPermission,
   serializePermissionMatrix,
   resolveDutyPostPortal,
+  ensureSchoolDutyPostAndRole,
+  ensureAllFunctionalDutyPostsForSchool,
   isModuleEnabledForSchool,
   isPlatformSuperAdminEmail,
   ALL_RBAC_ACTIONS,
@@ -405,6 +407,10 @@ export function buildCoreRouter(): Router {
         ? await dbQueryOne<any>(`SELECT * FROM schools WHERE id = ?`, [requestedSchoolId])
         : await dbQueryOne<any>(`SELECT * FROM schools ORDER BY created_at ASC LIMIT 1`);
       const targetSchoolId = school?.id || 'platform';
+
+      if (targetSchoolId !== 'platform') {
+        await ensureAllFunctionalDutyPostsForSchool(targetSchoolId).catch(() => {});
+      }
 
       const [policy, gov, bootstrapState, parentCfg, posts, siteCfg] = await Promise.all([
         getAuthPolicy(),
@@ -836,8 +842,11 @@ export function buildCoreRouter(): Router {
             code: 'PORTAL_NOT_INITIALIZED',
           });
         }
+        // Ensure the user's functional duty post, role, and baseline permissions exist
+        // before portal-status checks and permission resolution (never overrides disabled status).
+        await ensureSchoolDutyPostAndRole(userRow.school_id, userRow.duty_post_code).catch(() => {});
         const post = await dbQueryOne<{ is_portal_enabled: number; allow_direct_login: number; route_slug: string; status: string }>(
-          `SELECT is_portal_enabled, allow_direct_login, route_slug, status FROM duty_posts WHERE school_id = ? AND code = ?`,
+          `SELECT is_portal_enabled, allow_direct_login, route_slug, status FROM duty_posts WHERE school_id = ? AND LOWER(code) = LOWER(?)`,
           [userRow.school_id, userRow.duty_post_code]
         );
         if (post && (post.status !== 'active' || post.is_portal_enabled === 0)) {
@@ -1129,6 +1138,9 @@ export function buildCoreRouter(): Router {
   router.get('/auth/me', requireAuth, async (req, res, next) => {
     try {
       const { user, permissions, schoolId } = req.auth!;
+      if (!req.auth!.isPlatformSuperAdmin) {
+        await ensureSchoolDutyPostAndRole(schoolId, user.dutyPostCode).catch(() => {});
+      }
       const portalResolution = await resolveDutyPostPortal(schoolId, user.dutyPostCode, user);
       const countRow = await dbQueryOne<{ cnt: number | string }>(
         `SELECT CAST(COUNT(*) AS INTEGER) as cnt FROM notifications WHERE school_id = ? AND is_read = 0 AND (target_user_id = ? OR target_role = ?)`,
@@ -1202,6 +1214,9 @@ export function buildCoreRouter(): Router {
       if (isPlatformSA) {
         safeUpdatedUser.role = 'super_admin';
         safeUpdatedUser.dutyPostCode = 'super_admin';
+      }
+      if (!isPlatformSA) {
+        await ensureSchoolDutyPostAndRole(safeUpdatedUser.schoolId, safeUpdatedUser.dutyPostCode).catch(() => {});
       }
       const [perms, portalResolution] = await Promise.all([
         resolveUserPermissions(safeUpdatedUser.schoolId, safeUpdatedUser),
@@ -1559,19 +1574,24 @@ export function buildCoreRouter(): Router {
   const isTenantLeadership = (auth: any) => {
     if (!auth?.user) return false;
     if (auth.isPlatformSuperAdmin) return true;
-    const role = String(auth.user.role || '');
-    const dp = String(auth.user.dutyPostCode || '');
-    return (
-      ['super_admin', 'principal', 'vice_principal', 'school_admin'].includes(role) ||
-      ['super_admin', 'principal', 'vice_principal', 'school_admin'].includes(dp)
-    );
+    const role = String(auth.user.role || '').toLowerCase();
+    const dp = String(auth.user.dutyPostCode || '').toLowerCase();
+    const leadershipCodes = [
+      'super_admin',
+      'school_proprietor',
+      'principal',
+      'vice_principal',
+    ];
+    return leadershipCodes.includes(role) || leadershipCodes.includes(dp);
   };
 
-  const requireTenantUserManager = (action: 'view' | 'create' | 'edit' | 'assign' | 'manage') => {
-    const permFallback = requirePerm('users', action);
+  const requireTenantUserManager = (_action: 'view' | 'create' | 'edit' | 'assign' | 'manage') => {
     return (req: any, res: any, next: any) => {
       if (isTenantLeadership(req.auth)) return next();
-      return permFallback(req, res, next);
+      return res.status(403).json({
+        error: 'User provisioning and account management are restricted to the School Proprietor, Principal, or Vice Principal.',
+        code: 'PROVISIONING_LEADERSHIP_ONLY',
+      });
     };
   };
 
@@ -1606,6 +1626,8 @@ export function buildCoreRouter(): Router {
         department,
         role,
         dutyPostCode,
+        customDutyPostName,
+        customTargetPortal,
         additionalRoles,
         customPermissions,
         assignedClasses,
@@ -1619,7 +1641,17 @@ export function buildCoreRouter(): Router {
       }
 
       const cleanEmail = String(email).trim().toLowerCase();
-      const effectiveRole = String(role || dutyPostCode).trim();
+      const normalizedDutyPost = String(dutyPostCode)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, '_');
+      if (!normalizedDutyPost) {
+        return res.status(400).json({ error: 'A valid duty post code is required.' });
+      }
+      const effectiveRole = String(role || normalizedDutyPost)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, '_') || normalizedDutyPost;
       const extraRolesList = Array.isArray(additionalRoles) ? additionalRoles : [];
 
       // CRITICAL PRIVILEGE GUARD: prevent privilege escalation to super_admin
@@ -1670,6 +1702,24 @@ export function buildCoreRouter(): Router {
       const now = new Date().toISOString();
       const expiresAt = new Date(Date.now() + policy.activationTokenExpiryHours * 60 * 60 * 1000).toISOString();
       const schoolId = req.auth!.schoolId;
+      // Guarantee the target functional duty post, role, and baseline permissions exist
+      // in this school tenant immediately before assigning the user to it.
+      const requestedCustomPortal = String(customTargetPortal || '').trim();
+      if (requestedCustomPortal === 'portal_super_admin' && !req.auth!.isPlatformSuperAdmin) {
+        return res.status(403).json({
+          error: 'Only a Platform Super Admin may create a duty post targeting the Super Admin portal.',
+          code: 'SUPER_ADMIN_ESCALATION_BLOCKED',
+        });
+      }
+      const ensuredDuty = await ensureSchoolDutyPostAndRole(schoolId, normalizedDutyPost, {
+        customName: customDutyPostName ? String(customDutyPostName).trim() : undefined,
+        targetPortal: requestedCustomPortal ? (requestedCustomPortal as any) : undefined,
+      });
+      if (effectiveRole !== normalizedDutyPost) {
+        await ensureSchoolDutyPostAndRole(schoolId, effectiveRole).catch(() => {});
+      }
+      const isStudentPost = normalizedDutyPost === 'student';
+      const isGuardianPost = normalizedDutyPost === 'guardian' || normalizedDutyPost === 'parent';
       let resolvedStaffId = staffId || null;
       let resolvedStudentId = studentId || null;
       let resolvedGuardianId = guardianId || null;
@@ -1697,7 +1747,7 @@ export function buildCoreRouter(): Router {
           ]);
           if (!grd) throw new Error('Referenced guardian record not found in school.');
           if (!resolvedName) resolvedName = grd.full_name;
-        } else if (category !== 'student' && category !== 'guardian' && dutyPostCode !== 'student' && dutyPostCode !== 'guardian') {
+        } else if (category !== 'student' && category !== 'guardian' && !isStudentPost && !isGuardianPost) {
           resolvedStaffId = `stf_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
           const empCode = `EMP-${Math.floor(1000 + Math.random() * 9000)}`;
           await tx.execute(
@@ -1711,7 +1761,7 @@ export function buildCoreRouter(): Router {
               cleanEmail,
               phone || '',
               category || 'administrative',
-              dutyPostCode,
+              normalizedDutyPost,
               department || 'Administration',
               now.slice(0, 10),
               JSON.stringify(Array.isArray(assignedClasses) ? assignedClasses : []),
@@ -1734,7 +1784,7 @@ export function buildCoreRouter(): Router {
             resolvedName,
             hashPassword(tempPwdToHash),
             effectiveRole,
-            dutyPostCode,
+            normalizedDutyPost,
             JSON.stringify(extraRolesList),
             JSON.stringify(customPermissions || []),
             isTempMode ? 1 : 0,
@@ -1802,7 +1852,7 @@ export function buildCoreRouter(): Router {
         details: `Provisioned user ${cleanEmail} with duty post '${dutyPostCode}' (mode=${provisioningMode}, emailDelivered=${Boolean((emailResult as any)?.delivered)}).`,
       });
 
-      const portalResolution = await resolveDutyPostPortal(schoolId, dutyPostCode);
+      const portalResolution = await resolveDutyPostPortal(schoolId, normalizedDutyPost);
       res.status(201).json({
         user: sanitizeUserRow(createdUser),
         activationSent: true,
@@ -1810,6 +1860,7 @@ export function buildCoreRouter(): Router {
         emailDelivered: Boolean((emailResult as any)?.delivered),
         expiresAt,
         portalResolution,
+        dutyPostCreated: ensuredDuty.dutyPostCreated,
         ...(isTempMode ? { temporaryPassword: tempPwdToHash } : {}),
       });
     } catch (err) {
@@ -2034,8 +2085,14 @@ export function buildCoreRouter(): Router {
         return res.status(400).json({ error: 'Cannot suspend or deactivate your own active account.' });
       }
 
-      const nextDuty = dutyPostCode ? String(dutyPostCode).trim() : target.duty_post_code;
-      const nextRole = role ? String(role).trim() : dutyPostCode ? nextDuty : target.role;
+      const nextDuty = dutyPostCode
+        ? String(dutyPostCode).trim().toLowerCase().replace(/[^a-z0-9_]/g, '_') || target.duty_post_code
+        : target.duty_post_code;
+      const nextRole = role
+        ? String(role).trim().toLowerCase().replace(/[^a-z0-9_]/g, '_') || nextDuty
+        : dutyPostCode
+        ? nextDuty
+        : target.role;
       const requestsSuperAdmin = nextRole === 'super_admin' || nextDuty === 'super_admin';
       if (requestsSuperAdmin) {
         if (!req.auth!.isPlatformSuperAdmin) {
@@ -2051,6 +2108,10 @@ export function buildCoreRouter(): Router {
             code: 'SUPER_ADMIN_EMAIL_NOT_ALLOWLISTED',
           });
         }
+      }
+
+      if (nextDuty && nextDuty !== 'super_admin') {
+        await ensureSchoolDutyPostAndRole(req.auth!.schoolId, nextDuty).catch(() => {});
       }
 
       const now = new Date().toISOString();
@@ -2069,6 +2130,14 @@ export function buildCoreRouter(): Router {
             target.id,
           ]
         );
+        if (target.linked_staff_id && nextDuty !== target.duty_post_code) {
+          await tx.execute('UPDATE staff SET duty_post_code = ?, updated_at = ? WHERE id = ? AND school_id = ?', [
+            nextDuty,
+            now,
+            target.linked_staff_id,
+            req.auth!.schoolId,
+          ]);
+        }
         if (nextStatus !== 'active') {
           await tx.execute('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL', [
             now,
@@ -2155,6 +2224,10 @@ export function buildCoreRouter(): Router {
             code: 'SUPER_ADMIN_EMAIL_NOT_ALLOWLISTED',
           });
         }
+      }
+
+      if (nextDuty && nextDuty !== 'super_admin') {
+        await ensureSchoolDutyPostAndRole(req.auth!.schoolId, nextDuty).catch(() => {});
       }
 
       const now = new Date().toISOString();
@@ -2319,6 +2392,7 @@ export function buildCoreRouter(): Router {
 
   router.get('/rbac/duty-posts', requireAuth, requirePasswordChanged, async (req, res, next) => {
     try {
+      await ensureAllFunctionalDutyPostsForSchool(req.auth!.schoolId).catch(() => {});
       const posts = await dbQueryAll(
         'SELECT * FROM duty_posts WHERE school_id = ? ORDER BY sort_order ASC, is_system DESC, name ASC',
         [req.auth!.schoolId]

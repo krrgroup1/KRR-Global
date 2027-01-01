@@ -6,6 +6,7 @@ import {
   RECOMMENDED_NURSERY_SCALES,
   RECOMMENDED_PRIMARY_SUBJECTS,
 } from './services/educationService.ts';
+import { ensureAllFunctionalDutyPostsForSchool } from './rbac.ts';
 
 const DEFAULT_MODULES: Record<string, boolean> = {
   authentication: true,
@@ -3013,6 +3014,9 @@ export async function provisionNewSchoolDefaults(schoolId: string, now = new Dat
       ).catch(() => {});
     }
   }
+
+  // 2b. Guarantee ALL functional duty posts (27 system + 9 education-level posts) exist
+  await ensureAllFunctionalDutyPostsForSchool(schoolId, true).catch(() => {});
 
   // 3. Parent Portal Config
   await dbExecute(

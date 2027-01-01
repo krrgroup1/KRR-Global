@@ -42,6 +42,9 @@ export const UserProvisioningCenter: React.FC<UserProvisioningCenterProps> = ({ 
   const [category, setCategory] = useState('administrative');
   const [department, setDepartment] = useState('Administration');
   const [dutyPostCode, setDutyPostCode] = useState('bursar');
+  const [useCustomDutyPost, setUseCustomDutyPost] = useState(false);
+  const [customDutyPostName, setCustomDutyPostName] = useState('');
+  const [customTargetPortal, setCustomTargetPortal] = useState('portal_staff');
   const [mustChangePassword, setMustChangePassword] = useState(true);
 
   // User Edit Modal
@@ -91,17 +94,29 @@ export const UserProvisioningCenter: React.FC<UserProvisioningCenterProps> = ({ 
     setActivationNotice(null);
 
     try {
+      const effectiveDutyCode = useCustomDutyPost
+        ? customDutyPostName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+        : dutyPostCode;
+      if (!effectiveDutyCode) {
+        setError('Please enter a name for the custom duty post.');
+        return;
+      }
+
       const payload: any = {
         fullName,
         email,
         phone,
         category,
         department,
-        dutyPostCode,
-        role: dutyPostCode,
+        dutyPostCode: effectiveDutyCode,
+        role: effectiveDutyCode,
         mustChangePassword: provisioningMode === 'temporary_password' ? true : mustChangePassword,
         provisioningMode,
       };
+      if (useCustomDutyPost) {
+        payload.customDutyPostName = customDutyPostName.trim();
+        payload.customTargetPortal = customTargetPortal;
+      }
       if (linkMode === 'existing_staff') payload.staffId = selectedStaffId;
       if (linkMode === 'existing_student') payload.studentId = selectedStudentId;
       if (provisioningMode === 'temporary_password') {
@@ -128,7 +143,13 @@ export const UserProvisioningCenter: React.FC<UserProvisioningCenterProps> = ({ 
       setEmail('');
       setPhone('');
       setTemporaryPassword('');
-      setFeedback(`Account provisioned for ${res.user.email}.`);
+      setCustomDutyPostName('');
+      setUseCustomDutyPost(false);
+      setFeedback(
+        res.dutyPostCreated
+          ? `Account provisioned for ${res.user.email}. Functional duty post '${res.user.dutyPostCode}' was automatically created and assigned — they will land directly in ${resolvedPortalLabel} on login.`
+          : `Account provisioned for ${res.user.email} and assigned to ${resolvedPortalLabel}.`
+      );
       await loadAll();
     } catch (err: any) {
       setError(err.message || 'Provisioning failed.');
@@ -486,20 +507,82 @@ export const UserProvisioningCenter: React.FC<UserProvisioningCenterProps> = ({ 
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Assigned Duty Post *</label>
-              <select
-                value={dutyPostCode}
-                onChange={(e) => setDutyPostCode(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-              >
-                {dutyPosts
-                  .filter((dp) => dp.code !== 'super_admin')
-                  .map((dp) => (
-                    <option key={dp.id} value={dp.code}>
-                      {dp.name} ({dp.code}) {dp.route_slug ? `→ ${dp.route_slug}` : ''}
-                    </option>
-                  ))}
-              </select>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-700">Assigned Duty Post *</label>
+                <button
+                  type="button"
+                  onClick={() => setUseCustomDutyPost((prev) => !prev)}
+                  className="text-[11px] font-semibold text-blue-700 hover:text-blue-900 cursor-pointer"
+                >
+                  {useCustomDutyPost ? 'Choose existing post' : '+ Create custom post'}
+                </button>
+              </div>
+              {useCustomDutyPost ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={customDutyPostName}
+                    onChange={(e) => setCustomDutyPostName(e.target.value)}
+                    placeholder="e.g. Choir Director"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  />
+                  <select
+                    value={customTargetPortal}
+                    onChange={(e) => setCustomTargetPortal(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="portal_teacher">Opens: Teacher Portal</option>
+                    <option value="portal_academic_coordinator">Opens: Academic Coordinator</option>
+                    <option value="portal_vice_principal">Opens: Vice Principal Portal</option>
+                    <option value="portal_bursar">Opens: Bursar / Finance Portal</option>
+                    <option value="portal_secretary">Opens: Secretary / Registry Portal</option>
+                    <option value="portal_discipline">Opens: Discipline Portal</option>
+                    <option value="portal_welfare">Opens: Student Welfare Portal</option>
+                    <option value="portal_librarian">Opens: Librarian Portal</option>
+                    <option value="portal_clinic">Opens: Clinic / Nurse Portal</option>
+                    <option value="portal_counselor">Opens: Counseling Portal</option>
+                    <option value="portal_storekeeper">Opens: Store / Facilities Portal</option>
+                    <option value="portal_lab_technician">Opens: Lab / Workshop Portal</option>
+                    <option value="portal_boarding_master">Opens: Boarding / Hostel Portal</option>
+                    <option value="portal_sports_master">Opens: Sports Portal</option>
+                    <option value="portal_transport_officer">Opens: Transport Portal</option>
+                    <option value="portal_cafeteria_manager">Opens: Cafeteria Portal</option>
+                    <option value="portal_ict_admin">Opens: ICT / Systems Portal</option>
+                    <option value="portal_staff">Opens: General Staff Portal</option>
+                  </select>
+                </div>
+              ) : (
+                <select
+                  value={dutyPostCode}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setDutyPostCode(next);
+                    if (['teacher', 'nursery_teacher', 'primary_teacher', 'secondary_teacher', 'class_teacher', 'subject_teacher', 'nursery_assistant', 'hod', 'academic_coordinator', 'nursery_coordinator', 'primary_coordinator', 'dean_of_studies'].includes(next)) {
+                      setCategory('teaching');
+                    } else if (['bursar', 'accountant', 'cashier', 'fees_officer'].includes(next)) {
+                      setCategory('finance');
+                    } else if (next === 'security_supervisor') {
+                      setCategory('security');
+                    } else if (['ict_admin', 'lab_technician', 'workshop_instructor'].includes(next)) {
+                      setCategory('technical');
+                    } else if (['student_welfare_officer', 'dean_of_students', 'librarian', 'school_nurse', 'guidance_counselor', 'chaplain', 'storekeeper', 'maintenance_officer', 'boarding_master', 'boarding_matron', 'sports_master', 'transport_officer', 'cafeteria_manager', 'pta_coordinator'].includes(next)) {
+                      setCategory('support');
+                    } else if (next !== 'student' && next !== 'guardian' && next !== 'parent') {
+                      setCategory('administrative');
+                    }
+                  }}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                >
+                  {dutyPosts
+                    .filter((dp) => dp.code !== 'super_admin')
+                    .map((dp) => (
+                      <option key={dp.id} value={dp.code}>
+                        {dp.name} ({dp.code}) {dp.route_slug ? `→ ${dp.route_slug}` : ''}
+                      </option>
+                    ))}
+                </select>
+              )}
             </div>
           </div>
 
@@ -822,11 +905,13 @@ export const UserProvisioningCenter: React.FC<UserProvisioningCenterProps> = ({ 
                   onChange={(e) => setEditingUser({ ...editingUser, dutyPostCode: e.target.value })}
                   className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
                 >
-                  {dutyPosts.map((dp) => (
-                    <option key={dp.id} value={dp.code}>
-                      {dp.name}
-                    </option>
-                  ))}
+                  {dutyPosts
+                    .filter((dp) => dp.code !== 'super_admin' || editingUser.dutyPostCode === 'super_admin')
+                    .map((dp) => (
+                      <option key={dp.id} value={dp.code}>
+                        {dp.name}
+                      </option>
+                    ))}
                 </select>
               </div>
               <div>
