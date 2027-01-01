@@ -3,7 +3,13 @@ import { Router, type Request, type Response } from 'express';
 import { dbExecute, dbQueryAll, dbQueryOne } from './db.ts';
 import { requireAuth, requirePasswordChanged } from './routes.ts';
 import { storeFileUnified, getSignedOrLocalAccess, deleteFileUnified } from './services/storageRouter.ts';
-import { generateStudyAiReply, isStudyAiConfigured, STUDY_AI_MODEL, type AiChatTurn } from './services/geminiStudyService.ts';
+import {
+  generateStudyAiReply,
+  isStudyAiConfigured,
+  streamStudyAiReply,
+  STUDY_AI_MODEL,
+  type AiChatTurn,
+} from './services/geminiStudyService.ts';
 
 const PAST_QUESTION_UPLOAD_ROLES = new Set([
   'super_admin',
@@ -73,13 +79,23 @@ function checkAiRateLimit(userId: string): { allowed: boolean; retryAfterSec?: n
   return { allowed: true };
 }
 
+function getUserDutyPostCode(req: Request): string {
+  const user: any = req.auth?.user;
+  return String(user?.dutyPostCode ?? user?.duty_post_code ?? '').toLowerCase();
+}
+
+function getUserDisplayName(req: Request): string {
+  const user: any = req.auth?.user;
+  return String(user?.displayName ?? user?.display_name ?? user?.email ?? '').trim();
+}
+
 function getEffectiveRole(req: Request): string {
-  return String(req.auth?.user?.duty_post_code || req.auth?.user?.role || '').toLowerCase();
+  return String(getUserDutyPostCode(req) || req.auth?.user?.role || '').toLowerCase();
 }
 
 function canUploadPastQuestions(req: Request): boolean {
   const role = String(req.auth?.user?.role || '').toLowerCase();
-  const duty = String(req.auth?.user?.duty_post_code || '').toLowerCase();
+  const duty = getUserDutyPostCode(req);
   return Boolean(
     req.auth?.isPlatformSuperAdmin ||
       PAST_QUESTION_UPLOAD_ROLES.has(role) ||
@@ -89,12 +105,112 @@ function canUploadPastQuestions(req: Request): boolean {
 
 function canUseTeacherAi(req: Request): boolean {
   const role = String(req.auth?.user?.role || '').toLowerCase();
-  const duty = String(req.auth?.user?.duty_post_code || '').toLowerCase();
+  const duty = getUserDutyPostCode(req);
   return Boolean(
     req.auth?.isPlatformSuperAdmin ||
       TEACHER_AI_ROLES.has(role) ||
       TEACHER_AI_ROLES.has(duty)
   );
+}
+
+async function persistAiExchange(params: {
+  schoolId: string;
+  userId: string;
+  portalMode: 'student' | 'teacher';
+  toolMode: string;
+  sessionId: string;
+  subjectName: string;
+  classLevelName: string;
+  pastQuestionId?: string;
+  userMessage: string;
+  reply: string;
+  model: string;
+  latencyMs: number;
+}) {
+  const now = new Date().toISOString();
+  const botTime = new Date(Date.now() + 1).toISOString();
+  const userMsgId = `aim_${Date.now()}_u_${crypto.randomBytes(3).toString('hex')}`;
+  const botMsgId = `aim_${Date.now()}_a_${crypto.randomBytes(3).toString('hex')}`;
+  let sessionId = params.sessionId || `ais_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  let historySaved = false;
+
+  try {
+    if (!params.sessionId) {
+      const autoTitle = params.userMessage.replace(/\s+/g, ' ').slice(0, 72);
+      await dbExecute(
+        `INSERT INTO ai_chat_sessions (id, school_id, user_id, portal_mode, tool_mode, title, subject_name, class_level_name, past_question_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          sessionId,
+          params.schoolId,
+          params.userId,
+          params.portalMode,
+          params.toolMode,
+          autoTitle,
+          params.subjectName,
+          params.classLevelName,
+          params.pastQuestionId || '',
+          now,
+          now,
+        ]
+      );
+    } else {
+      await dbExecute(`UPDATE ai_chat_sessions SET updated_at = ?, tool_mode = ? WHERE id = ?`, [
+        now,
+        params.toolMode,
+        sessionId,
+      ]);
+    }
+
+    await dbExecute(
+      `INSERT INTO ai_chat_messages (id, session_id, school_id, user_id, role, content, model, latency_ms, created_at)
+       VALUES (?, ?, ?, ?, 'user', ?, '', 0, ?)`,
+      [userMsgId, sessionId, params.schoolId, params.userId, params.userMessage, now]
+    );
+    await dbExecute(
+      `INSERT INTO ai_chat_messages (id, session_id, school_id, user_id, role, content, model, latency_ms, created_at)
+       VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?, ?)`,
+      [botMsgId, sessionId, params.schoolId, params.userId, params.reply, params.model, params.latencyMs, botTime]
+    );
+    historySaved = true;
+  } catch (dbErr) {
+    console.warn('[AI history persistence skipped]', (dbErr as any)?.message || dbErr);
+  }
+
+  return {
+    sessionId,
+    historySaved,
+    userMessage: { id: userMsgId, role: 'user' as const, content: params.userMessage, created_at: now },
+    assistantMessage: {
+      id: botMsgId,
+      role: 'assistant' as const,
+      content: params.reply,
+      model: params.model,
+      latency_ms: params.latencyMs,
+      created_at: botTime,
+    },
+  };
+}
+
+function wantsSseStream(req: Request): boolean {
+  const accept = String(req.headers.accept || '').toLowerCase();
+  return req.body?.stream === true || accept.includes('text/event-stream');
+}
+
+function initSseHeaders(res: Response) {
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof (res as any).flushHeaders === 'function') {
+    (res as any).flushHeaders();
+  }
+}
+
+function writeSseEvent(res: Response, payload: Record<string, any>) {
+  if (!res.writableEnded && !res.destroyed) {
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  }
 }
 
 function resolveSchoolId(req: Request): string {
@@ -159,6 +275,7 @@ function buildStudentSystemInstruction(mode: string, language: string, schoolNam
     modeRules[mode] || modeRules.tutor,
     'Academic integrity rule: teach the student how to think and solve problems rather than encouraging cheating during live exams.',
     'Keep formatting crisp and easy to read using short headings, bullet points, and numbered steps. Do not emit raw HTML.',
+    'Write math formulas using clean plain text and Unicode symbols (such as x², ×, ÷, √, →, ≠, ≤, ≥) instead of raw LaTeX $...$ delimiters so students can read them clearly.',
     'Never invent grades, official school policies, or specific past paper questions that the user did not provide — if a past question document title/metadata is referenced without its full text, explain how to approach that exam topic and invite the student to paste the exact question text or number.',
   ].join(' ');
 }
@@ -194,6 +311,7 @@ function buildTeacherSystemInstruction(mode: string, language: string, schoolNam
     modeRules[mode] || modeRules.lesson_plan,
     'Support Nursery, Primary, and Secondary (General & Technical) education standards cleanly.',
     'Keep formatting structured, practical, and immediately usable by a busy teacher. Do not emit raw HTML.',
+    'Write math formulas using clean plain text and Unicode symbols (such as x², ×, ÷, √, →, ≠, ≤, ≥) instead of raw LaTeX $...$ delimiters so teachers can copy and print them directly.',
   ].join(' ');
 }
 
@@ -399,7 +517,7 @@ export function buildStudyAndAiRouter(): Router {
           stored.mimeType,
           stored.fileSize,
           req.auth!.user.id,
-          req.auth!.user.display_name || req.auth!.user.email,
+          getUserDisplayName(req),
           getEffectiveRole(req),
           now,
           now,
@@ -469,7 +587,7 @@ export function buildStudyAndAiRouter(): Router {
       return res.status(403).json({ error: 'Cross-school access denied.' });
     }
     const role = String(req.auth?.user?.role || '').toLowerCase();
-    const duty = String(req.auth?.user?.duty_post_code || '').toLowerCase();
+    const duty = getUserDutyPostCode(req);
     const allowed =
       req.auth?.isPlatformSuperAdmin ||
       ADMIN_DELETE_PQ_ROLES.has(role) ||
@@ -494,6 +612,7 @@ export function buildStudyAndAiRouter(): Router {
     res.json({
       configured: isStudyAiConfigured(),
       model: STUDY_AI_MODEL,
+      streaming: true,
     });
   });
 
@@ -615,7 +734,7 @@ export function buildStudyAndAiRouter(): Router {
       const existing = await dbQueryOne<any>(
         `SELECT id FROM ai_chat_sessions WHERE id = ? AND school_id = ? AND user_id = ? AND portal_mode = 'student'`,
         [sessionId, schoolId, req.auth!.user.id]
-      );
+      ).catch(() => null);
       if (existing) {
         const dbMsgs = await dbQueryAll<any>(
           `SELECT role, content FROM ai_chat_messages WHERE session_id = ? ORDER BY created_at ASC LIMIT 20`,
@@ -630,50 +749,92 @@ export function buildStudyAndAiRouter(): Router {
       }
     }
 
-    try {
-      const result = await generateStudyAiReply({
-        systemInstruction: buildStudentSystemInstruction(toolMode, language, schoolName),
-        contextBlock: ctxParts.join('\n'),
-        history: historyTurns,
-        userMessage: message,
+    const aiParams = {
+      systemInstruction: buildStudentSystemInstruction(toolMode, language, schoolName),
+      contextBlock: ctxParts.join('\n'),
+      history: historyTurns,
+      userMessage: message,
+    };
+
+    if (wantsSseStream(req)) {
+      initSseHeaders(res);
+      const abortController = new AbortController();
+      req.on('close', () => {
+        if (!res.writableEnded) abortController.abort();
       });
 
-      const now = new Date().toISOString();
-      if (!sessionId) {
-        sessionId = `ais_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-        const autoTitle = message.replace(/\s+/g, ' ').slice(0, 72);
-        await dbExecute(
-          `INSERT INTO ai_chat_sessions (id, school_id, user_id, portal_mode, tool_mode, title, subject_name, class_level_name, past_question_id, created_at, updated_at)
-           VALUES (?, ?, ?, 'student', ?, ?, ?, ?, ?, ?, ?)`,
-          [sessionId, schoolId, req.auth!.user.id, toolMode, autoTitle, subjectName, classLevelName, resolvedPqId, now, now]
+      try {
+        const result = await streamStudyAiReply(
+          { ...aiParams, signal: abortController.signal },
+          (chunk) => writeSseEvent(res, { type: 'delta', text: chunk })
         );
-      } else {
-        await dbExecute(`UPDATE ai_chat_sessions SET updated_at = ?, tool_mode = ? WHERE id = ?`, [now, toolMode, sessionId]);
+
+        const saved = await persistAiExchange({
+          schoolId,
+          userId: req.auth!.user.id,
+          portalMode: 'student',
+          toolMode,
+          sessionId,
+          subjectName,
+          classLevelName,
+          pastQuestionId: resolvedPqId,
+          userMessage: message,
+          reply: result.reply,
+          model: result.model,
+          latencyMs: result.latencyMs,
+        });
+
+        writeSseEvent(res, {
+          type: 'done',
+          ok: true,
+          sessionId: saved.sessionId,
+          reply: result.reply,
+          model: result.model,
+          latencyMs: result.latencyMs,
+          historySaved: saved.historySaved,
+          userMessage: saved.userMessage,
+          assistantMessage: saved.assistantMessage,
+        });
+      } catch (err: any) {
+        if (err?.code !== 'AI_ABORTED') {
+          writeSseEvent(res, {
+            type: 'error',
+            error: err?.message || 'Unable to reach the Student AI service right now.',
+            code: err?.code,
+          });
+        }
+      } finally {
+        if (!res.writableEnded) res.end();
       }
+      return;
+    }
 
-      const userMsgId = `aim_${Date.now()}_u_${crypto.randomBytes(3).toString('hex')}`;
-      const botMsgId = `aim_${Date.now()}_a_${crypto.randomBytes(3).toString('hex')}`;
-      const botTime = new Date(Date.now() + 1).toISOString();
-
-      await dbExecute(
-        `INSERT INTO ai_chat_messages (id, session_id, school_id, user_id, role, content, model, latency_ms, created_at)
-         VALUES (?, ?, ?, ?, 'user', ?, '', 0, ?)`,
-        [userMsgId, sessionId, schoolId, req.auth!.user.id, message, now]
-      );
-      await dbExecute(
-        `INSERT INTO ai_chat_messages (id, session_id, school_id, user_id, role, content, model, latency_ms, created_at)
-         VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?, ?)`,
-        [botMsgId, sessionId, schoolId, req.auth!.user.id, result.reply, result.model, result.latencyMs, botTime]
-      );
-
-      res.json({
-        ok: true,
+    try {
+      const result = await generateStudyAiReply(aiParams);
+      const saved = await persistAiExchange({
+        schoolId,
+        userId: req.auth!.user.id,
+        portalMode: 'student',
+        toolMode,
         sessionId,
+        subjectName,
+        classLevelName,
+        pastQuestionId: resolvedPqId,
+        userMessage: message,
         reply: result.reply,
         model: result.model,
         latencyMs: result.latencyMs,
-        userMessage: { id: userMsgId, role: 'user', content: message, created_at: now },
-        assistantMessage: { id: botMsgId, role: 'assistant', content: result.reply, model: result.model, latency_ms: result.latencyMs, created_at: botTime },
+      });
+
+      res.json({
+        ok: true,
+        sessionId: saved.sessionId,
+        reply: result.reply,
+        model: result.model,
+        latencyMs: result.latencyMs,
+        historySaved: saved.historySaved,
+        userMessage: saved.userMessage,
+        assistantMessage: saved.assistantMessage,
       });
     } catch (err: any) {
       res.status(err?.status || 502).json({
@@ -736,7 +897,7 @@ export function buildStudyAndAiRouter(): Router {
       const existing = await dbQueryOne<any>(
         `SELECT id FROM ai_chat_sessions WHERE id = ? AND school_id = ? AND user_id = ? AND portal_mode = 'teacher'`,
         [sessionId, schoolId, req.auth!.user.id]
-      );
+      ).catch(() => null);
       if (existing) {
         const dbMsgs = await dbQueryAll<any>(
           `SELECT role, content FROM ai_chat_messages WHERE session_id = ? ORDER BY created_at ASC LIMIT 20`,
@@ -751,50 +912,90 @@ export function buildStudyAndAiRouter(): Router {
       }
     }
 
-    try {
-      const result = await generateStudyAiReply({
-        systemInstruction: buildTeacherSystemInstruction(toolMode, language, schoolName),
-        contextBlock: ctxParts.join('\n'),
-        history: historyTurns,
-        userMessage: message,
+    const aiParams = {
+      systemInstruction: buildTeacherSystemInstruction(toolMode, language, schoolName),
+      contextBlock: ctxParts.join('\n'),
+      history: historyTurns,
+      userMessage: message,
+    };
+
+    if (wantsSseStream(req)) {
+      initSseHeaders(res);
+      const abortController = new AbortController();
+      req.on('close', () => {
+        if (!res.writableEnded) abortController.abort();
       });
 
-      const now = new Date().toISOString();
-      if (!sessionId) {
-        sessionId = `ais_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-        const autoTitle = message.replace(/\s+/g, ' ').slice(0, 72);
-        await dbExecute(
-          `INSERT INTO ai_chat_sessions (id, school_id, user_id, portal_mode, tool_mode, title, subject_name, class_level_name, past_question_id, created_at, updated_at)
-           VALUES (?, ?, ?, 'teacher', ?, ?, ?, ?, '', ?, ?)`,
-          [sessionId, schoolId, req.auth!.user.id, toolMode, autoTitle, subjectName, classLevelName, now, now]
+      try {
+        const result = await streamStudyAiReply(
+          { ...aiParams, signal: abortController.signal },
+          (chunk) => writeSseEvent(res, { type: 'delta', text: chunk })
         );
-      } else {
-        await dbExecute(`UPDATE ai_chat_sessions SET updated_at = ?, tool_mode = ? WHERE id = ?`, [now, toolMode, sessionId]);
+
+        const saved = await persistAiExchange({
+          schoolId,
+          userId: req.auth!.user.id,
+          portalMode: 'teacher',
+          toolMode,
+          sessionId,
+          subjectName,
+          classLevelName,
+          userMessage: message,
+          reply: result.reply,
+          model: result.model,
+          latencyMs: result.latencyMs,
+        });
+
+        writeSseEvent(res, {
+          type: 'done',
+          ok: true,
+          sessionId: saved.sessionId,
+          reply: result.reply,
+          model: result.model,
+          latencyMs: result.latencyMs,
+          historySaved: saved.historySaved,
+          userMessage: saved.userMessage,
+          assistantMessage: saved.assistantMessage,
+        });
+      } catch (err: any) {
+        if (err?.code !== 'AI_ABORTED') {
+          writeSseEvent(res, {
+            type: 'error',
+            error: err?.message || 'Unable to reach the Teacher AI service right now.',
+            code: err?.code,
+          });
+        }
+      } finally {
+        if (!res.writableEnded) res.end();
       }
+      return;
+    }
 
-      const userMsgId = `aim_${Date.now()}_u_${crypto.randomBytes(3).toString('hex')}`;
-      const botMsgId = `aim_${Date.now()}_a_${crypto.randomBytes(3).toString('hex')}`;
-      const botTime = new Date(Date.now() + 1).toISOString();
-
-      await dbExecute(
-        `INSERT INTO ai_chat_messages (id, session_id, school_id, user_id, role, content, model, latency_ms, created_at)
-         VALUES (?, ?, ?, ?, 'user', ?, '', 0, ?)`,
-        [userMsgId, sessionId, schoolId, req.auth!.user.id, message, now]
-      );
-      await dbExecute(
-        `INSERT INTO ai_chat_messages (id, session_id, school_id, user_id, role, content, model, latency_ms, created_at)
-         VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?, ?)`,
-        [botMsgId, sessionId, schoolId, req.auth!.user.id, result.reply, result.model, result.latencyMs, botTime]
-      );
-
-      res.json({
-        ok: true,
+    try {
+      const result = await generateStudyAiReply(aiParams);
+      const saved = await persistAiExchange({
+        schoolId,
+        userId: req.auth!.user.id,
+        portalMode: 'teacher',
+        toolMode,
         sessionId,
+        subjectName,
+        classLevelName,
+        userMessage: message,
         reply: result.reply,
         model: result.model,
         latencyMs: result.latencyMs,
-        userMessage: { id: userMsgId, role: 'user', content: message, created_at: now },
-        assistantMessage: { id: botMsgId, role: 'assistant', content: result.reply, model: result.model, latency_ms: result.latencyMs, created_at: botTime },
+      });
+
+      res.json({
+        ok: true,
+        sessionId: saved.sessionId,
+        reply: result.reply,
+        model: result.model,
+        latencyMs: result.latencyMs,
+        historySaved: saved.historySaved,
+        userMessage: saved.userMessage,
+        assistantMessage: saved.assistantMessage,
       });
     } catch (err: any) {
       res.status(err?.status || 502).json({

@@ -7,12 +7,14 @@ import {
   Loader2,
   MessageSquarePlus,
   Printer,
+  RotateCcw,
   Send,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
-import { apiClient } from '../../services/api/apiClient.ts';
+import { apiClient, getApiAuthToken, getApiBaseUrl } from '../../services/api/apiClient.ts';
 import type { PastQuestionItem } from './PastQuestionsPanel.tsx';
 
 interface AiAssistantPanelProps {
@@ -41,6 +43,13 @@ interface ChatMessageItem {
   model?: string;
   latency_ms?: number;
   created_at: string;
+  streaming?: boolean;
+}
+
+interface StarterPrompt {
+  label: string;
+  toolMode: string;
+  text: string;
 }
 
 const STUDENT_MODES = [
@@ -60,6 +69,52 @@ const TEACHER_MODES = [
   { id: 'worksheet', label: 'Worksheet', hint: 'Describe the skill to practice for a printable student worksheet...' },
   { id: 'explanation_notes', label: 'Class Notes', hint: 'Enter the topic to write clear chalkboard / student handout notes...' },
   { id: 'differentiation', label: 'Differentiated Tasks', hint: 'Enter your objective for Foundation, Core, and Extension tasks...' },
+];
+
+const STUDENT_STARTERS: StarterPrompt[] = [
+  {
+    label: 'Explain quadratic equations simply',
+    toolMode: 'tutor',
+    text: 'Explain how to solve quadratic equations step by step with one easy example and one exam-style example.',
+  },
+  {
+    label: '5-question Biology practice quiz',
+    toolMode: 'quiz',
+    text: 'Create a 5-question practice quiz on photosynthesis and plant nutrition with an answer key at the end.',
+  },
+  {
+    label: '8 revision flashcards on electricity',
+    toolMode: 'flashcards',
+    text: 'Generate 8 concise flashcards covering Ohm’s Law, current, voltage, resistance, and electrical power.',
+  },
+  {
+    label: 'Build a 7-day exam revision plan',
+    toolMode: 'study_plan',
+    text: 'Build a realistic 7-day revision timetable for Mathematics, Physics, Chemistry, English, and French (2 hours per day).',
+  },
+];
+
+const TEACHER_STARTERS: StarterPrompt[] = [
+  {
+    label: '45-min Lesson Plan: Fractions',
+    toolMode: 'lesson_plan',
+    text: 'Prepare a complete 45-minute lesson plan on adding and subtracting fractions with unlike denominators, including timing, examples, and homework.',
+  },
+  {
+    label: '20-mark Quiz + Marking Guide',
+    toolMode: 'quiz_exam',
+    text: 'Draft a 20-mark class quiz (Section A MCQ + Section B structured problems) on Newton’s Laws of Motion with a complete marking guide.',
+  },
+  {
+    label: '10-week Scheme of Work',
+    toolMode: 'scheme_of_work',
+    text: 'Create a 10-week Term 1 Scheme of Work for English Language covering grammar, comprehension, composition, and oral communication.',
+  },
+  {
+    label: 'Tiered Worksheet: Photosynthesis',
+    toolMode: 'differentiation',
+    text: 'Provide differentiated classroom tasks on photosynthesis for Foundation, Core, and Extension learner groups.',
+  },
 ];
 
 // Safe React JSX renderer for AI markdown-lite responses (never uses dangerouslySetInnerHTML)
@@ -175,6 +230,8 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   onClearPastQuestion,
 }) => {
   const modeOptions = mode === 'student' ? STUDENT_MODES : TEACHER_MODES;
+  const starterPrompts = mode === 'student' ? STUDENT_STARTERS : TEACHER_STARTERS;
+
   const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
   const [sessions, setSessions] = useState<ChatSessionItem[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
@@ -189,19 +246,55 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   const [sending, setSending] = useState(false);
   const [loadingSession, setLoadingSession] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
+  const [historyNotice, setHistoryNotice] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+
+  const subjectEditedRef = useRef(false);
+  const classEditedRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Keep context fields synchronized if parent portal loads class/subject asynchronously
+  useEffect(() => {
+    if (!subjectEditedRef.current && defaultSubjectName) {
+      setSubjectName(defaultSubjectName);
+    }
+  }, [defaultSubjectName]);
+
+  useEffect(() => {
+    if (!classEditedRef.current && defaultClassName) {
+      setClassLevelName(defaultClassName);
+    }
+  }, [defaultClassName]);
+
+  // Cancel any in-flight stream on unmount
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom < 180 || behavior === 'auto') {
+      el.scrollTo({ top: el.scrollHeight, behavior });
+    }
+  }, []);
 
   const loadSessions = useCallback(async () => {
-    try {
-      const [statusRes, sessRes] = await Promise.all([
-        apiClient.get('/ai/status').catch(() => ({ configured: false })),
-        apiClient.get(`/ai/sessions?portalMode=${mode}`).catch(() => ({ sessions: [] })),
-      ]);
-      setAiConfigured(Boolean(statusRes?.configured));
-      setSessions(sessRes?.sessions || []);
-    } catch {
-      setSessions([]);
+    const [statusResult, sessResult] = await Promise.allSettled([
+      apiClient.get('/ai/status'),
+      apiClient.get(`/ai/sessions?portalMode=${mode}`),
+    ]);
+
+    if (statusResult.status === 'fulfilled' && typeof statusResult.value?.configured === 'boolean') {
+      setAiConfigured(statusResult.value.configured);
+    }
+    if (sessResult.status === 'fulfilled') {
+      setSessions(sessResult.value?.sessions || []);
     }
   }, [mode]);
 
@@ -215,8 +308,14 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
       setActiveSessionId('');
       setMessages([]);
       setToolMode('solve_past_question');
-      if (linkedPastQuestion.subjectName) setSubjectName(linkedPastQuestion.subjectName);
-      if (linkedPastQuestion.classLevelName) setClassLevelName(linkedPastQuestion.classLevelName);
+      if (linkedPastQuestion.subjectName) {
+        subjectEditedRef.current = true;
+        setSubjectName(linkedPastQuestion.subjectName);
+      }
+      if (linkedPastQuestion.classLevelName) {
+        classEditedRef.current = true;
+        setClassLevelName(linkedPastQuestion.classLevelName);
+      }
       setPrompt(
         `Help me study for "${linkedPastQuestion.title}" (${linkedPastQuestion.examType} ${linkedPastQuestion.examYear}). Give me a key topic revision checklist, common exam mistakes to avoid, and 3 practice questions to test myself.`
       );
@@ -224,12 +323,16 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   }, [linkedPastQuestion, mode]);
 
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, sending]);
+    scrollToBottom('smooth');
+  }, [messages, sending, scrollToBottom]);
 
   const handleOpenSession = async (id: string) => {
+    abortControllerRef.current?.abort();
+    setSending(false);
     setLoadingSession(true);
     setErrorMsg(null);
+    setLastFailedPrompt(null);
+    setHistoryNotice(null);
     try {
       const res = await apiClient.get(`/ai/sessions/${encodeURIComponent(id)}`);
       setActiveSessionId(id);
@@ -237,6 +340,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
       if (res.session?.toolMode) setToolMode(res.session.toolMode);
       if (res.session?.subjectName) setSubjectName(res.session.subjectName);
       if (res.session?.classLevelName) setClassLevelName(res.session.classLevelName);
+      requestAnimationFrame(() => scrollToBottom('auto'));
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to load conversation.');
     } finally {
@@ -245,10 +349,25 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   };
 
   const handleNewChat = () => {
+    abortControllerRef.current?.abort();
+    setSending(false);
     setActiveSessionId('');
     setMessages([]);
     setErrorMsg(null);
+    setLastFailedPrompt(null);
+    setHistoryNotice(null);
     if (onClearPastQuestion) onClearPastQuestion();
+  };
+
+  const handleStopStreaming = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setSending(false);
+    setMessages((prev) =>
+      prev
+        .map((m) => (m.streaming ? { ...m, streaming: false } : m))
+        .filter((m) => !(m.role === 'assistant' && !m.content.trim()))
+    );
   };
 
   const handleDeleteSession = async (id: string, e: React.MouseEvent) => {
@@ -265,61 +384,252 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     }
   };
 
-  const handleSend = async (e: React.FormEvent) => {
+  const sendMessage = useCallback(
+    async (rawText: string, overrideToolMode?: string) => {
+      const clean = rawText.trim();
+      if (!clean || sending) return;
+
+      const effectiveToolMode = overrideToolMode || toolMode;
+      if (overrideToolMode && overrideToolMode !== toolMode) {
+        setToolMode(overrideToolMode);
+      }
+
+      setErrorMsg(null);
+      setLastFailedPrompt(null);
+      setHistoryNotice(null);
+      setSending(true);
+
+      const userTmpId = `tmp-u-${Date.now()}`;
+      const botTmpId = `tmp-a-${Date.now()}`;
+      const nowIso = new Date().toISOString();
+
+      const optimisticUser: ChatMessageItem = {
+        id: userTmpId,
+        role: 'user',
+        content: clean,
+        created_at: nowIso,
+      };
+      const optimisticBot: ChatMessageItem = {
+        id: botTmpId,
+        role: 'assistant',
+        content: '',
+        created_at: nowIso,
+        streaming: true,
+      };
+
+      setMessages((prev) => [...prev, optimisticUser, optimisticBot]);
+      setPrompt('');
+      requestAnimationFrame(() => scrollToBottom('auto'));
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      let receivedAnyDelta = false;
+      let streamedText = '';
+
+      try {
+        const endpoint = mode === 'student' ? '/ai/student-study' : '/ai/teacher-prep';
+        const payload =
+          mode === 'student'
+            ? {
+                sessionId: activeSessionId || undefined,
+                toolMode: effectiveToolMode,
+                language,
+                subjectName: subjectName.trim() || undefined,
+                classLevelName: classLevelName.trim() || undefined,
+                pastQuestionId: linkedPastQuestion?.id || undefined,
+                message: clean,
+                stream: true,
+              }
+            : {
+                sessionId: activeSessionId || undefined,
+                toolMode: effectiveToolMode,
+                language,
+                subjectName: subjectName.trim() || undefined,
+                classLevelName: classLevelName.trim() || undefined,
+                educationLevel,
+                duration,
+                message: clean,
+                stream: true,
+              };
+
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream, application/json',
+        };
+        const token = getApiAuthToken();
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
+
+        const res = await fetch(`${getApiBaseUrl()}${endpoint}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+
+        // Standard JSON error or non-stream fallback
+        if (!res.ok) {
+          let errText = 'Unable to get an AI response right now.';
+          if (contentType.includes('application/json')) {
+            const errJson = await res.json().catch(() => null);
+            errText = errJson?.error || errText;
+          } else {
+            const raw = await res.text().catch(() => '');
+            if (raw.trim()) errText = raw.trim().slice(0, 260);
+          }
+          throw new Error(errText);
+        }
+
+        if (contentType.includes('application/json')) {
+          const data = await res.json();
+          setActiveSessionId(data.sessionId || activeSessionId);
+          setAiConfigured(true);
+          if (data.historySaved === false) {
+            setHistoryNotice('Reply generated. Chat history could not be saved to the database right now.');
+          }
+          setMessages((prev) => [
+            ...prev.filter((m) => m.id !== userTmpId && m.id !== botTmpId),
+            data.userMessage || optimisticUser,
+            data.assistantMessage || {
+              id: botTmpId,
+              role: 'assistant',
+              content: data.reply || '',
+              model: data.model,
+              latency_ms: data.latencyMs,
+              created_at: new Date().toISOString(),
+            },
+          ]);
+          void loadSessions();
+          return;
+        }
+
+        if (!res.body) {
+          throw new Error('Streaming is not supported by this browser. Please try again.');
+        }
+
+        // Parse Server-Sent Events stream incrementally
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let completedPayload: any = null;
+
+        const processLine = (line: string) => {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) return;
+          const jsonStr = trimmed.slice(5).trim();
+          if (!jsonStr || jsonStr === '[DONE]') return;
+
+          let evt: any;
+          try {
+            evt = JSON.parse(jsonStr);
+          } catch {
+            return;
+          }
+
+          if (evt.type === 'delta' && typeof evt.text === 'string' && evt.text.length > 0) {
+            receivedAnyDelta = true;
+            streamedText += evt.text;
+            setMessages((prev) =>
+              prev.map((m) => (m.id === botTmpId ? { ...m, content: streamedText } : m))
+            );
+          } else if (evt.type === 'done') {
+            completedPayload = evt;
+          } else if (evt.type === 'error') {
+            throw new Error(evt.error || 'Unable to reach the AI service right now.');
+          }
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() || '';
+          for (const line of lines) {
+            processLine(line);
+          }
+        }
+        if (buffer.trim()) {
+          processLine(buffer);
+        }
+
+        if (completedPayload) {
+          setActiveSessionId(completedPayload.sessionId || activeSessionId);
+          setAiConfigured(true);
+          if (completedPayload.historySaved === false) {
+            setHistoryNotice('Reply generated. Chat history could not be saved to the database right now.');
+          }
+          setMessages((prev) => [
+            ...prev.filter((m) => m.id !== userTmpId && m.id !== botTmpId),
+            completedPayload.userMessage || optimisticUser,
+            completedPayload.assistantMessage || {
+              id: botTmpId,
+              role: 'assistant',
+              content: completedPayload.reply || streamedText,
+              model: completedPayload.model,
+              latency_ms: completedPayload.latencyMs,
+              created_at: new Date().toISOString(),
+            },
+          ]);
+          void loadSessions();
+        } else if (receivedAnyDelta && streamedText.trim()) {
+          // Stream ended right after delivering complete text
+          setMessages((prev) =>
+            prev.map((m) => (m.id === botTmpId ? { ...m, content: streamedText, streaming: false } : m))
+          );
+        } else {
+          throw new Error('The AI service returned an empty response. Please try again.');
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          setMessages((prev) =>
+            prev
+              .map((m) => (m.id === botTmpId ? { ...m, streaming: false } : m))
+              .filter((m) => !(m.id === botTmpId && !m.content.trim()))
+          );
+          return;
+        }
+
+        const friendlyMsg = err?.message || 'Unable to get an AI response right now.';
+        setErrorMsg(friendlyMsg);
+        setLastFailedPrompt(clean);
+
+        if (receivedAnyDelta && streamedText.trim()) {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === botTmpId ? { ...m, content: streamedText, streaming: false } : m))
+          );
+        } else {
+          setMessages((prev) => prev.filter((m) => m.id !== userTmpId && m.id !== botTmpId));
+          setPrompt(clean);
+        }
+      } finally {
+        abortControllerRef.current = null;
+        setSending(false);
+      }
+    },
+    [
+      activeSessionId,
+      classLevelName,
+      duration,
+      educationLevel,
+      language,
+      linkedPastQuestion?.id,
+      loadSessions,
+      mode,
+      scrollToBottom,
+      sending,
+      subjectName,
+      toolMode,
+    ]
+  );
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = prompt.trim();
-    if (!clean || sending) return;
-
-    setErrorMsg(null);
-    setSending(true);
-    const optimisticUser: ChatMessageItem = {
-      id: `tmp-${Date.now()}`,
-      role: 'user',
-      content: clean,
-      created_at: new Date().toISOString(),
-    };
-    setMessages((prev) => [...prev, optimisticUser]);
-    setPrompt('');
-
-    try {
-      const endpoint = mode === 'student' ? '/ai/student-study' : '/ai/teacher-prep';
-      const payload =
-        mode === 'student'
-          ? {
-              sessionId: activeSessionId || undefined,
-              toolMode,
-              language,
-              subjectName: subjectName.trim() || undefined,
-              classLevelName: classLevelName.trim() || undefined,
-              pastQuestionId: linkedPastQuestion?.id || undefined,
-              message: clean,
-            }
-          : {
-              sessionId: activeSessionId || undefined,
-              toolMode,
-              language,
-              subjectName: subjectName.trim() || undefined,
-              classLevelName: classLevelName.trim() || undefined,
-              educationLevel,
-              duration,
-              message: clean,
-            };
-
-      const res = await apiClient.post(endpoint, payload);
-      setActiveSessionId(res.sessionId);
-      setMessages((prev) => [
-        ...prev.filter((m) => m.id !== optimisticUser.id),
-        res.userMessage,
-        res.assistantMessage,
-      ]);
-      void loadSessions();
-    } catch (err: any) {
-      setMessages((prev) => prev.filter((m) => m.id !== optimisticUser.id));
-      setPrompt(clean);
-      setErrorMsg(err?.message || 'Unable to get an AI response right now.');
-    } finally {
-      setSending(false);
-    }
+    await sendMessage(prompt);
   };
 
   const handleCopy = async (msg: ChatMessageItem) => {
@@ -335,7 +645,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   const currentModeObj = modeOptions.find((m) => m.id === toolMode) || modeOptions[0];
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[620px]">
+    <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[640px]">
       {/* History Sidebar */}
       <aside className="lg:col-span-3 border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-50 flex flex-col">
         <div className="p-4 border-b border-slate-200 space-y-2.5">
@@ -355,7 +665,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
           </button>
         </div>
 
-        <div className="p-2 space-y-1 overflow-y-auto max-h-[260px] lg:max-h-[520px] flex-1">
+        <div className="p-2 space-y-1 overflow-y-auto max-h-[240px] lg:max-h-[540px] flex-1">
           <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
             Saved History ({sessions.length})
           </div>
@@ -428,14 +738,20 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             <input
               type="text"
               value={subjectName}
-              onChange={(e) => setSubjectName(e.target.value)}
+              onChange={(e) => {
+                subjectEditedRef.current = true;
+                setSubjectName(e.target.value);
+              }}
               placeholder="Subject (e.g. Physics)"
               className="px-2.5 py-1.5 border border-slate-300 rounded-lg"
             />
             <input
               type="text"
               value={classLevelName}
-              onChange={(e) => setClassLevelName(e.target.value)}
+              onChange={(e) => {
+                classEditedRef.current = true;
+                setClassLevelName(e.target.value);
+              }}
               placeholder="Class (e.g. Form 5 / Primary 6)"
               className="px-2.5 py-1.5 border border-slate-300 rounded-lg"
             />
@@ -482,7 +798,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               </div>
             ) : (
               <div className="text-[11px] text-slate-500 flex items-center justify-end px-1">
-                {aiConfigured === false ? 'Setup required' : aiConfigured ? 'Live AI ready' : 'Checking AI...'}
+                {aiConfigured === false ? 'Setup required' : 'Ready'}
               </div>
             )}
           </div>
@@ -491,7 +807,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <span>
-                The AI service requires <code className="font-mono font-semibold">GEMINI_API_KEY</code> to be set in the server environment or Super Admin AI settings before live answers can be generated.
+                The AI service is not configured on this server yet. Please contact your Platform Super Administrator to activate it.
               </span>
             </div>
           )}
@@ -514,22 +830,41 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
         </div>
 
         {/* Messages Thread */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/40 max-h-[430px]">
+        <div
+          ref={scrollContainerRef}
+          className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/40 min-h-[340px] max-h-[58vh]"
+        >
           {loadingSession ? (
             <div className="py-12 text-center text-xs text-slate-500">Loading conversation...</div>
           ) : messages.length === 0 ? (
-            <div className="py-12 px-4 text-center space-y-3 max-w-lg mx-auto">
+            <div className="py-8 px-4 text-center space-y-4 max-w-2xl mx-auto">
               <Sparkles className="w-9 h-9 text-indigo-600 mx-auto" />
-              <h3 className="text-base font-bold text-slate-900">
-                {mode === 'student'
-                  ? 'Ask anything about your studies & exams'
-                  : 'Prepare lessons, exams, and notes in seconds'}
-              </h3>
-              <p className="text-xs text-slate-600">
-                {mode === 'student'
-                  ? 'Select a mode above—explain a difficult concept, solve a past exam question step by step, create practice quizzes, or build flashcards.'
-                  : 'Select a teaching tool above—generate structured lesson plans, schemes of work, exam papers, marking schemes, or differentiated worksheets.'}
-              </p>
+              <div className="space-y-1.5">
+                <h3 className="text-base font-bold text-slate-900">
+                  {mode === 'student'
+                    ? 'Ask anything about your studies & exams'
+                    : 'Prepare lessons, exams, and notes in seconds'}
+                </h3>
+                <p className="text-xs text-slate-600">
+                  {mode === 'student'
+                    ? 'Pick a quick starter below or type your own question to get clear, step-by-step answers.'
+                    : 'Pick a quick starter below or describe your lesson, class, and topic to generate ready-to-teach material.'}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-left pt-2">
+                {starterPrompts.map((starter) => (
+                  <button
+                    key={starter.label}
+                    type="button"
+                    disabled={sending}
+                    onClick={() => void sendMessage(starter.text, starter.toolMode)}
+                    className="p-3 rounded-xl bg-white border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <div className="text-xs font-semibold text-slate-900">{starter.label}</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-2">{starter.text}</div>
+                  </button>
+                ))}
+              </div>
             </div>
           ) : (
             messages.map((m) => (
@@ -546,46 +881,79 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                 >
                   {m.role === 'user' ? (
                     <p className="text-xs whitespace-pre-wrap leading-relaxed">{m.content}</p>
+                  ) : m.streaming && !m.content ? (
+                    <div className="inline-flex items-center gap-2 text-xs text-slate-600">
+                      <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                      <span>Preparing your answer...</span>
+                    </div>
                   ) : (
                     <div className="space-y-2">
                       <SafeAiText content={m.content} />
-                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[10px] text-slate-400">
-                        <span>{m.model || 'AI'}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(m)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded hover:bg-slate-100 text-slate-600 font-semibold cursor-pointer"
-                        >
-                          {copiedId === m.id ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                          <span>{copiedId === m.id ? 'Copied' : 'Copy'}</span>
-                        </button>
-                      </div>
+                      {m.streaming ? (
+                        <div className="inline-flex items-center gap-1.5 text-[10px] text-indigo-600 font-semibold pt-1">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>Writing...</span>
+                        </div>
+                      ) : (
+                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                          <span>
+                            {m.model || 'AI'}
+                            {m.latency_ms ? ` · ${(m.latency_ms / 1000).toFixed(1)}s` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(m)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded hover:bg-slate-100 text-slate-600 font-semibold cursor-pointer"
+                          >
+                            {copiedId === m.id ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedId === m.id ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               </div>
             ))
           )}
-          {sending && (
-            <div className="flex justify-start">
-              <div className="rounded-2xl px-4 py-3 bg-white border border-slate-200 text-xs text-slate-600 inline-flex items-center gap-2">
-                <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
-                <span>Thinking...</span>
-              </div>
-            </div>
-          )}
-          <div ref={scrollEndRef} />
         </div>
 
+        {historyNotice && (
+          <div className="mx-4 mt-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-center justify-between gap-2">
+            <span>{historyNotice}</span>
+            <button type="button" onClick={() => setHistoryNotice(null)} className="font-bold cursor-pointer">✕</button>
+          </div>
+        )}
+
         {errorMsg && (
-          <div className="mx-4 mt-2 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 flex items-center justify-between gap-2">
+          <div className="mx-4 mt-2 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2">
             <span>{errorMsg}</span>
-            <button type="button" onClick={() => setErrorMsg(null)} className="font-bold cursor-pointer">✕</button>
+            <div className="flex items-center gap-2 shrink-0">
+              {lastFailedPrompt && !sending && (
+                <button
+                  type="button"
+                  onClick={() => void sendMessage(lastFailedPrompt)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" /> Retry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMsg(null);
+                  setLastFailedPrompt(null);
+                }}
+                className="font-bold cursor-pointer px-1"
+              >
+                ✕
+              </button>
+            </div>
           </div>
         )}
 
         {/* Prompt Input */}
-        <form onSubmit={handleSend} className="p-4 border-t border-slate-200 bg-white flex flex-col sm:flex-row gap-2">
+        <form onSubmit={handleSubmit} className="p-4 border-t border-slate-200 bg-white flex flex-col sm:flex-row gap-2">
           <textarea
             rows={2}
             value={prompt}
@@ -593,20 +961,31 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                void handleSend(e);
+                void sendMessage(prompt);
               }
             }}
             placeholder={currentModeObj.hint}
             className="flex-1 border border-slate-300 rounded-xl px-3 py-2 text-xs resize-none focus:outline-none focus:border-indigo-500"
           />
-          <button
-            type="submit"
-            disabled={sending || !prompt.trim()}
-            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
-          >
-            {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-            <span>Send</span>
-          </button>
+          {sending ? (
+            <button
+              type="button"
+              onClick={handleStopStreaming}
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shrink-0"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+              <span>Stop</span>
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!prompt.trim()}
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              <Send className="w-4 h-4" />
+              <span>Send</span>
+            </button>
+          )}
         </form>
       </div>
     </div>
