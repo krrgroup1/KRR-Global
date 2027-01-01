@@ -788,19 +788,267 @@ export function buildDomainsRouter(): Router {
     }
   });
 
+  const TIMETABLE_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+  const resolveTimetableIdentity = async (auth: { schoolId: string; user: { id: string; email?: string; role: string; dutyPostCode?: string; linkedStudentId?: string } }) => {
+    const u = auth.user;
+    const sid = auth.schoolId;
+    let teacherStaffId = '';
+    let studentClassSectionId = '';
+    let studentName = '';
+    let studentId = '';
+
+    const staffRow = await dbQueryOne<any>(
+      `SELECT id, full_name, employee_code FROM staff WHERE school_id = ? AND (user_id = ? OR LOWER(email) = LOWER(?)) LIMIT 1`,
+      [sid, u.id, u.email || '']
+    );
+    if (staffRow?.id) teacherStaffId = String(staffRow.id);
+
+    if (u.linkedStudentId) {
+      const stu = await dbQueryOne<any>(
+        `SELECT id, first_name, last_name, current_section_id FROM students WHERE school_id = ? AND id = ? LIMIT 1`,
+        [sid, u.linkedStudentId]
+      );
+      if (stu) {
+        studentId = String(stu.id);
+        studentClassSectionId = String(stu.current_section_id || '');
+        studentName = `${stu.first_name || ''} ${stu.last_name || ''}`.trim();
+      }
+    } else if (u.role === 'student' || u.dutyPostCode === 'student') {
+      const stu = await dbQueryOne<any>(
+        `SELECT id, first_name, last_name, current_section_id FROM students WHERE school_id = ? AND (user_id = ? OR LOWER(email) = LOWER(?)) LIMIT 1`,
+        [sid, u.id, u.email || '']
+      );
+      if (stu) {
+        studentId = String(stu.id);
+        studentClassSectionId = String(stu.current_section_id || '');
+        studentName = `${stu.first_name || ''} ${stu.last_name || ''}`.trim();
+      }
+    }
+    return { teacherStaffId, teacherStaffRow: staffRow, studentId, studentClassSectionId, studentName };
+  };
+
+  const TIMETABLE_SELECT = `
+    SELECT t.*,
+           COALESCE(s.name, t.subject_id) as subject_name,
+           COALESCE(s.code, '') as subject_code,
+           COALESCE(cs.name, '') as section_name,
+           cs.class_level_id,
+           COALESCE(cl.name, '') as class_level_name,
+           COALESCE(cl.education_level_code, 'secondary') as education_level_code,
+           COALESCE(st.full_name, '') as teacher_name,
+           COALESCE(st.employee_code, '') as employee_code,
+           COALESCE(ay.name, '') as academic_year_name
+    FROM timetables t
+    LEFT JOIN subjects s ON s.id = t.subject_id
+    LEFT JOIN class_sections cs ON cs.id = t.class_section_id
+    LEFT JOIN class_levels cl ON cl.id = cs.class_level_id
+    LEFT JOIN staff st ON st.id = t.teacher_staff_id
+    LEFT JOIN academic_years ay ON ay.id = t.academic_year_id
+  `;
+
+  const TIMETABLE_ORDER = `
+    ORDER BY CASE t.day_of_week
+      WHEN 'Monday' THEN 1 WHEN 'Tuesday' THEN 2 WHEN 'Wednesday' THEN 3
+      WHEN 'Thursday' THEN 4 WHEN 'Friday' THEN 5 WHEN 'Saturday' THEN 6 ELSE 7 END,
+    t.period_number ASC, t.start_time ASC
+  `;
+
   router.get('/timetables', async (req, res, next) => {
     try {
+      const sid = req.auth!.schoolId;
+      const identity = await resolveTimetableIdentity(req.auth!);
+      const clauses: string[] = ['t.school_id = ?'];
+      const args: any[] = [sid];
+
+      const mine = req.query.mine === '1' || req.query.mine === 'true';
+      const classSectionId = String(req.query.classSectionId || '').trim();
+      const teacherStaffId = String(req.query.teacherStaffId || '').trim();
+      const level = String(req.query.educationLevelCode || '').trim().toLowerCase();
+
+      if (mine) {
+        const u = req.auth!.user;
+        if (u.role === 'student' || u.dutyPostCode === 'student') {
+          clauses.push('t.class_section_id = ?');
+          args.push(identity.studentClassSectionId || '__none__');
+        } else if (identity.teacherStaffId) {
+          clauses.push('t.teacher_staff_id = ?');
+          args.push(identity.teacherStaffId);
+        } else {
+          clauses.push('1 = 0');
+        }
+      } else {
+        if (classSectionId) {
+          clauses.push('t.class_section_id = ?');
+          args.push(classSectionId);
+        }
+        if (teacherStaffId) {
+          clauses.push('t.teacher_staff_id = ?');
+          args.push(teacherStaffId);
+        }
+        if (['nursery', 'primary', 'secondary'].includes(level)) {
+          clauses.push(`COALESCE(cl.education_level_code, 'secondary') = ?`);
+          args.push(level);
+        }
+      }
+
       const rows = await dbQueryAll(
-        `SELECT t.*, s.name as subject_name, s.code as subject_code, cs.name as section_name, st.full_name as teacher_name
-         FROM timetables t
-         LEFT JOIN subjects s ON s.id = t.subject_id
-         LEFT JOIN class_sections cs ON cs.id = t.class_section_id
-         LEFT JOIN staff st ON st.id = t.teacher_staff_id
-         WHERE t.school_id = ?
-         ORDER BY CASE day_of_week WHEN 'Monday' THEN 1 WHEN 'Tuesday' THEN 2 WHEN 'Wednesday' THEN 3 WHEN 'Thursday' THEN 4 WHEN 'Friday' THEN 5 ELSE 6 END, period_number ASC`,
-        [req.auth!.schoolId]
+        `${TIMETABLE_SELECT} WHERE ${clauses.join(' AND ')} ${TIMETABLE_ORDER}`,
+        args
       );
-      res.json({ timetables: rows });
+      res.json({
+        timetables: rows,
+        resolvedTeacherStaffId: identity.teacherStaffId || null,
+        resolvedClassSectionId: identity.studentClassSectionId || null,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/timetables/export.pdf', async (req, res, next) => {
+    try {
+      const sid = req.auth!.schoolId;
+      const u = req.auth!.user;
+      const identity = await resolveTimetableIdentity(req.auth!);
+
+      const isManager = [
+        'super_admin',
+        'principal',
+        'vice_principal',
+        'school_admin',
+        'academic_coordinator',
+        'exam_officer',
+        'hod',
+        'school_secretary',
+      ].includes(u.role) || ['super_admin', 'principal', 'vice_principal', 'school_admin', 'academic_coordinator', 'exam_officer', 'hod'].includes(u.dutyPostCode || '');
+
+      const isStudent = u.role === 'student' || u.dutyPostCode === 'student';
+      const isGuardian = u.role === 'guardian' || u.dutyPostCode === 'guardian';
+
+      const requestedMode = String(req.query.mode || '').toLowerCase();
+      let mode: 'master' | 'class' | 'teacher' =
+        requestedMode === 'teacher' ? 'teacher' : requestedMode === 'class' ? 'class' : 'master';
+
+      let classSectionId = String(req.query.classSectionId || '').trim();
+      let teacherStaffId = String(req.query.teacherStaffId || '').trim();
+      const requestedStudentId = String(req.query.studentId || '').trim();
+
+      if (isStudent) {
+        mode = 'class';
+        classSectionId = identity.studentClassSectionId;
+        if (!classSectionId) {
+          return res.status(404).json({ error: 'No class section is assigned to your student record yet.' });
+        }
+      } else if (isGuardian) {
+        mode = 'class';
+        const stuId = requestedStudentId || identity.studentId;
+        if (!stuId) {
+          return res.status(400).json({ error: 'Select a child to download their class timetable.' });
+        }
+        const linked = await dbQueryOne<any>(
+          `SELECT s.id, s.first_name, s.last_name, s.current_section_id
+           FROM students s
+           JOIN student_guardians sg ON sg.student_id = s.id
+           JOIN guardians g ON g.id = sg.guardian_id
+           WHERE s.school_id = ? AND s.id = ? AND (g.user_id = ? OR LOWER(g.email) = LOWER(?))
+           LIMIT 1`,
+          [sid, stuId, u.id, u.email || '']
+        );
+        if (!linked?.current_section_id) {
+          return res.status(403).json({ error: 'You are not authorized to download this student timetable.' });
+        }
+        classSectionId = String(linked.current_section_id);
+      } else if (!isManager) {
+        // Teacher or staff member: default to their own teaching timetable unless viewing a specific class
+        if (mode === 'class' && classSectionId) {
+          // Allowed to export a class schedule
+        } else {
+          mode = 'teacher';
+          teacherStaffId = teacherStaffId && isManager ? teacherStaffId : identity.teacherStaffId;
+          if (!teacherStaffId) {
+            return res.status(404).json({ error: 'No staff profile is linked to your login yet. Contact the Vice Principal.' });
+          }
+        }
+      } else {
+        if (mode === 'teacher' && !teacherStaffId) {
+          if (identity.teacherStaffId) teacherStaffId = identity.teacherStaffId;
+          else return res.status(400).json({ error: 'Select a teacher to export their teaching timetable.' });
+        }
+        if (mode === 'class' && !classSectionId) {
+          return res.status(400).json({ error: 'Select a class section to export its timetable.' });
+        }
+      }
+
+      const clauses: string[] = ['t.school_id = ?'];
+      const args: any[] = [sid];
+      if (mode === 'teacher' && teacherStaffId) {
+        clauses.push('t.teacher_staff_id = ?');
+        args.push(teacherStaffId);
+      } else if (mode === 'class' && classSectionId) {
+        clauses.push('t.class_section_id = ?');
+        args.push(classSectionId);
+      } else {
+        const level = String(req.query.educationLevelCode || '').trim().toLowerCase();
+        if (['nursery', 'primary', 'secondary'].includes(level)) {
+          clauses.push(`COALESCE(cl.education_level_code, 'secondary') = ?`);
+          args.push(level);
+        }
+      }
+
+      const [school, currentYear, rows, sectionRow, staffRow] = await Promise.all([
+        dbQueryOne<any>(`SELECT name, motto FROM schools WHERE id = ?`, [sid]),
+        dbQueryOne<any>(`SELECT name FROM academic_years WHERE school_id = ? AND is_current = 1 ORDER BY start_date DESC LIMIT 1`, [sid]),
+        dbQueryAll<any>(`${TIMETABLE_SELECT} WHERE ${clauses.join(' AND ')} ${TIMETABLE_ORDER}`, args),
+        mode === 'class' && classSectionId
+          ? dbQueryOne<any>(
+              `SELECT cs.name, cl.name as class_level_name, cl.education_level_code
+               FROM class_sections cs
+               LEFT JOIN class_levels cl ON cl.id = cs.class_level_id
+               WHERE cs.school_id = ? AND cs.id = ?`,
+              [sid, classSectionId]
+            )
+          : Promise.resolve(null),
+        mode === 'teacher' && teacherStaffId
+          ? dbQueryOne<any>(`SELECT full_name, employee_code, department FROM staff WHERE school_id = ? AND id = ?`, [sid, teacherStaffId])
+          : Promise.resolve(null),
+      ]);
+
+      let subjectTitle = 'Master School Teaching Timetable';
+      let subjectSubtitle = 'Complete weekly schedule across classes';
+      let filename = 'Master-Timetable.pdf';
+
+      if (mode === 'class') {
+        const classLabel = [sectionRow?.class_level_name, sectionRow?.name].filter(Boolean).join(' - ') || 'Class Section';
+        subjectTitle = classLabel;
+        subjectSubtitle = `Official weekly class timetable (${sectionRow?.education_level_code ? String(sectionRow.education_level_code).toUpperCase() : 'ALL LEVELS'})`;
+        filename = `Timetable-${classLabel.replace(/[^a-zA-Z0-9_-]+/g, '-')}.pdf`;
+      } else if (mode === 'teacher') {
+        const teacherName = staffRow?.full_name || 'Teacher';
+        subjectTitle = teacherName;
+        subjectSubtitle = [staffRow?.employee_code, staffRow?.department, 'Weekly Teaching Timetable'].filter(Boolean).join(' | ');
+        filename = `Teacher-Timetable-${teacherName.replace(/[^a-zA-Z0-9_-]+/g, '-')}.pdf`;
+      }
+
+      const { generateTimetablePdf } = await import('./services/timetablePdfService.ts');
+      const pdfBuf = await generateTimetablePdf({
+        mode,
+        schoolName: String(school?.name || 'School'),
+        schoolMotto: String(school?.motto || ''),
+        academicYearLabel: String(currentYear?.name || rows[0]?.academic_year_name || 'Current Academic Year'),
+        subjectTitle,
+        subjectSubtitle,
+        entries: rows,
+      });
+
+      const inline = req.query.inline === '1' || req.query.inline === 'true';
+      res.status(200);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Content-Length', String(pdfBuf.length));
+      res.end(pdfBuf);
     } catch (err) {
       next(err);
     }
@@ -808,25 +1056,151 @@ export function buildDomainsRouter(): Router {
 
   router.post('/timetables', requirePerm('timetable', 'create'), async (req, res, next) => {
     try {
-      const { classSectionId, dayOfWeek, periodNumber, startTime, endTime, subjectId, teacherStaffId, roomNumber } = req.body || {};
-      if (!classSectionId || !dayOfWeek || !periodNumber || !subjectId || !teacherStaffId) {
-        return res.status(400).json({ error: 'All timetable slot fields are required.' });
+      const sid = req.auth!.schoolId;
+      const { classSectionId, dayOfWeek, periodNumber, startTime, endTime, subjectId, teacherStaffId, roomNumber, academicYearId } = req.body || {};
+      const day = String(dayOfWeek || '').trim();
+      const period = Number(periodNumber);
+      const start = String(startTime || '08:00').trim();
+      const end = String(endTime || '09:00').trim();
+      const room = String(roomNumber || '').trim();
+
+      if (!classSectionId || !day || !period || !subjectId || !teacherStaffId) {
+        return res.status(400).json({ error: 'Class, day, period, subject, and teacher are all required.' });
       }
-      const clash = await dbQueryOne(
-        'SELECT id FROM timetables WHERE school_id = ? AND day_of_week = ? AND period_number = ? AND teacher_staff_id = ?',
-        [req.auth!.schoolId, dayOfWeek, Number(periodNumber), teacherStaffId]
-      );
-      if (clash) {
-        return res.status(409).json({ error: 'Teacher scheduling clash detected for this day and period.' });
+      if (!TIMETABLE_DAYS.includes(day)) {
+        return res.status(400).json({ error: `Day must be one of: ${TIMETABLE_DAYS.join(', ')}.` });
+      }
+      if (!Number.isInteger(period) || period < 1 || period > 12) {
+        return res.status(400).json({ error: 'Period number must be between 1 and 12.' });
+      }
+      if (end <= start) {
+        return res.status(400).json({ error: 'End time must be after start time.' });
+      }
+
+      const [teacherClash, classClash, roomClash, yearRow] = await Promise.all([
+        dbQueryOne<any>(
+          `SELECT t.id, cs.name as section_name, s.name as subject_name
+           FROM timetables t
+           LEFT JOIN class_sections cs ON cs.id = t.class_section_id
+           LEFT JOIN subjects s ON s.id = t.subject_id
+           WHERE t.school_id = ? AND t.day_of_week = ? AND t.period_number = ? AND t.teacher_staff_id = ?`,
+          [sid, day, period, teacherStaffId]
+        ),
+        dbQueryOne<any>(
+          `SELECT t.id, st.full_name as teacher_name, s.name as subject_name
+           FROM timetables t
+           LEFT JOIN staff st ON st.id = t.teacher_staff_id
+           LEFT JOIN subjects s ON s.id = t.subject_id
+           WHERE t.school_id = ? AND t.day_of_week = ? AND t.period_number = ? AND t.class_section_id = ?`,
+          [sid, day, period, classSectionId]
+        ),
+        room
+          ? dbQueryOne<any>(
+              `SELECT t.id, cs.name as section_name
+               FROM timetables t
+               LEFT JOIN class_sections cs ON cs.id = t.class_section_id
+               WHERE t.school_id = ? AND t.day_of_week = ? AND t.period_number = ? AND LOWER(t.room_number) = LOWER(?)`,
+              [sid, day, period, room]
+            )
+          : Promise.resolve(null),
+        academicYearId
+          ? dbQueryOne<any>(`SELECT id FROM academic_years WHERE school_id = ? AND id = ? LIMIT 1`, [sid, academicYearId])
+          : dbQueryOne<any>(`SELECT id FROM academic_years WHERE school_id = ? ORDER BY is_current DESC, start_date DESC LIMIT 1`, [sid]),
+      ]);
+
+      if (teacherClash) {
+        return res.status(409).json({
+          error: `Teacher clash: already teaching ${teacherClash.subject_name || 'a class'} in ${teacherClash.section_name || 'another class'} on ${day} Period ${period}.`,
+        });
+      }
+      if (classClash) {
+        return res.status(409).json({
+          error: `Class clash: this class already has ${classClash.subject_name || 'a lesson'} (${classClash.teacher_name || 'staff'}) on ${day} Period ${period}.`,
+        });
+      }
+      if (roomClash) {
+        return res.status(409).json({
+          error: `Room clash: Room ${room} is already booked by ${roomClash.section_name || 'another class'} on ${day} Period ${period}.`,
+        });
       }
 
       const id = `tt_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
       await dbExecute(
         `INSERT INTO timetables (id, school_id, class_section_id, day_of_week, period_number, start_time, end_time, subject_id, teacher_staff_id, room_number, academic_year_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ay_2025')`,
-        [id, req.auth!.schoolId, classSectionId, dayOfWeek, Number(periodNumber), startTime || '08:00', endTime || '09:00', subjectId, teacherStaffId, roomNumber || '']
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, sid, classSectionId, day, period, start, end, subjectId, teacherStaffId, room, yearRow?.id || 'current']
       );
       res.status(201).json({ id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/timetables/:id', requirePerm('timetable', 'edit'), async (req, res, next) => {
+    try {
+      const sid = req.auth!.schoolId;
+      const existing = await dbQueryOne<any>(`SELECT * FROM timetables WHERE id = ? AND school_id = ?`, [req.params.id, sid]);
+      if (!existing) return res.status(404).json({ error: 'Timetable slot not found.' });
+
+      const classSectionId = String(req.body?.classSectionId ?? existing.class_section_id).trim();
+      const day = String(req.body?.dayOfWeek ?? existing.day_of_week).trim();
+      const period = Number(req.body?.periodNumber ?? existing.period_number);
+      const start = String(req.body?.startTime ?? existing.start_time).trim();
+      const end = String(req.body?.endTime ?? existing.end_time).trim();
+      const subjectId = String(req.body?.subjectId ?? existing.subject_id).trim();
+      const teacherStaffId = String(req.body?.teacherStaffId ?? existing.teacher_staff_id).trim();
+      const room = String(req.body?.roomNumber ?? existing.room_number ?? '').trim();
+
+      if (!TIMETABLE_DAYS.includes(day)) {
+        return res.status(400).json({ error: `Day must be one of: ${TIMETABLE_DAYS.join(', ')}.` });
+      }
+      if (!Number.isInteger(period) || period < 1 || period > 12) {
+        return res.status(400).json({ error: 'Period number must be between 1 and 12.' });
+      }
+      if (end <= start) {
+        return res.status(400).json({ error: 'End time must be after start time.' });
+      }
+
+      const [teacherClash, classClash, roomClash] = await Promise.all([
+        dbQueryOne<any>(
+          `SELECT id FROM timetables WHERE school_id = ? AND id != ? AND day_of_week = ? AND period_number = ? AND teacher_staff_id = ?`,
+          [sid, req.params.id, day, period, teacherStaffId]
+        ),
+        dbQueryOne<any>(
+          `SELECT id FROM timetables WHERE school_id = ? AND id != ? AND day_of_week = ? AND period_number = ? AND class_section_id = ?`,
+          [sid, req.params.id, day, period, classSectionId]
+        ),
+        room
+          ? dbQueryOne<any>(
+              `SELECT id FROM timetables WHERE school_id = ? AND id != ? AND day_of_week = ? AND period_number = ? AND LOWER(room_number) = LOWER(?)`,
+              [sid, req.params.id, day, period, room]
+            )
+          : Promise.resolve(null),
+      ]);
+
+      if (teacherClash) return res.status(409).json({ error: 'Teacher scheduling clash detected for this day and period.' });
+      if (classClash) return res.status(409).json({ error: 'Class scheduling clash detected for this day and period.' });
+      if (roomClash) return res.status(409).json({ error: `Room ${room} is already booked for this day and period.` });
+
+      await dbExecute(
+        `UPDATE timetables
+         SET class_section_id = ?, day_of_week = ?, period_number = ?, start_time = ?, end_time = ?, subject_id = ?, teacher_staff_id = ?, room_number = ?
+         WHERE id = ? AND school_id = ?`,
+        [classSectionId, day, period, start, end, subjectId, teacherStaffId, room, req.params.id, sid]
+      );
+      res.json({ updated: true, id: req.params.id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/timetables/:id', requirePerm('timetable', 'edit'), async (req, res, next) => {
+    try {
+      const sid = req.auth!.schoolId;
+      const existing = await dbQueryOne<any>(`SELECT id FROM timetables WHERE id = ? AND school_id = ?`, [req.params.id, sid]);
+      if (!existing) return res.status(404).json({ error: 'Timetable slot not found.' });
+      await dbExecute(`DELETE FROM timetables WHERE id = ? AND school_id = ?`, [req.params.id, sid]);
+      res.json({ deleted: true, id: req.params.id });
     } catch (err) {
       next(err);
     }

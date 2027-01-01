@@ -3,6 +3,7 @@ import { apiClient } from '../../services/api/apiClient.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useTenant } from '../../context/TenantContext.tsx';
 import { Download, RefreshCw, Plus, Archive, CheckCircle2, Lock } from 'lucide-react';
+import { TimetableWorkspace } from './TimetableWorkspace.tsx';
 
 export const OperationsModulesSuite: React.FC<{ viewKey: string }> = ({ viewKey }) => {
   const { currentSchool, currentConfig, formatSchoolMoney } = useTenant();
@@ -33,16 +34,7 @@ export const OperationsModulesSuite: React.FC<{ viewKey: string }> = ({ viewKey 
         }
         setData({ staff: stf.staff || [], canSeeSalary: stf.canSeeSalary, leaves: lv.leaves || [], payroll });
       } else if (viewKey === 'ops_timetable') {
-        const [tt, acad, stf] = await Promise.all([apiClient.get('/timetables'), apiClient.get('/academic/overview'), apiClient.get('/staff')]);
-        setData({ timetables: tt.timetables || [], academic: acad, staff: stf.staff || [] });
-        if (acad.classSections?.[0] && !ttForm.classSectionId) {
-          setTtForm((p) => ({
-            ...p,
-            classSectionId: acad.classSections[0].id,
-            subjectId: acad.subjects?.[0]?.id || '',
-            teacherStaffId: stf.staff?.find((s: any) => s.category === 'teaching')?.id || stf.staff?.[0]?.id || '',
-          }));
-        }
+        return;
       } else if (viewKey === 'ops_attendance' || viewKey === 'mod_attendance') {
         if (currentConfig.modules.attendance === false) return setData({ disabled: 'attendance' });
         const [stuAtt, stfAtt] = await Promise.all([apiClient.get('/attendance/students'), apiClient.get('/staff/attendance')]);
@@ -254,68 +246,7 @@ export const OperationsModulesSuite: React.FC<{ viewKey: string }> = ({ viewKey 
       )}
 
       {/* TIMETABLE */}
-      {viewKey === 'ops_timetable' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200"><h2 className="text-sm font-bold text-slate-900">Master School Timetable</h2></div>
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                <tr>
-                  <th className="py-2.5 px-3">Day & Period</th>
-                  <th className="py-2.5 px-3">Class</th>
-                  <th className="py-2.5 px-3">Subject</th>
-                  <th className="py-2.5 px-3">Teacher</th>
-                  <th className="py-2.5 px-3">Room</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {(data.timetables || []).map((t: any) => (
-                  <tr key={t.id}>
-                    <td className="py-2.5 px-3 font-semibold">{t.day_of_week} P{t.period_number} ({t.start_time})</td>
-                    <td className="py-2.5 px-3">{t.section_name}</td>
-                    <td className="py-2.5 px-3 font-semibold">{t.subject_name}</td>
-                    <td className="py-2.5 px-3">{t.teacher_name}</td>
-                    <td className="py-2.5 px-3">{t.room_number}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              try {
-                await apiClient.post('/timetables', ttForm);
-                setStatusMsg('Timetable slot scheduled without conflicts.');
-                await load();
-              } catch (err: any) {
-                setStatusMsg(err.message);
-              }
-            }}
-            className="bg-white border border-slate-200 rounded-xl p-4 space-y-3"
-          >
-            <h3 className="text-sm font-bold text-slate-900">Schedule Period (Clash Check Active)</h3>
-            <select value={ttForm.classSectionId} onChange={(e) => setTtForm({ ...ttForm, classSectionId: e.target.value })} className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg">
-              {(data.academic?.classSections || []).map((cs: any) => <option key={cs.id} value={cs.id}>{cs.name}</option>)}
-            </select>
-            <div className="grid grid-cols-2 gap-2">
-              <select value={ttForm.dayOfWeek} onChange={(e) => setTtForm({ ...ttForm, dayOfWeek: e.target.value })} className="px-2 py-1.5 text-xs border border-slate-300 rounded-lg">
-                {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'].map((d) => <option key={d} value={d}>{d}</option>)}
-              </select>
-              <input type="number" min="1" max="8" value={ttForm.periodNumber} onChange={(e) => setTtForm({ ...ttForm, periodNumber: e.target.value })} className="px-2 py-1.5 text-xs border border-slate-300 rounded-lg tabular-nums" />
-            </div>
-            <select value={ttForm.subjectId} onChange={(e) => setTtForm({ ...ttForm, subjectId: e.target.value })} className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg">
-              {(data.academic?.subjects || []).map((sub: any) => <option key={sub.id} value={sub.id}>{sub.name}</option>)}
-            </select>
-            <select value={ttForm.teacherStaffId} onChange={(e) => setTtForm({ ...ttForm, teacherStaffId: e.target.value })} className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg">
-              {(data.staff || []).map((st: any) => <option key={st.id} value={st.id}>{st.fullName}</option>)}
-            </select>
-            <input type="text" placeholder="Room" value={ttForm.roomNumber} onChange={(e) => setTtForm({ ...ttForm, roomNumber: e.target.value })} className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg" />
-            <button type="submit" className="w-full py-2 bg-slate-900 text-white text-xs font-bold rounded-lg">Save Slot</button>
-          </form>
-        </div>
-      )}
+      {viewKey === 'ops_timetable' && <TimetableWorkspace />}
 
       {/* ATTENDANCE OVERVIEW */}
       {(viewKey === 'ops_attendance' || viewKey === 'mod_attendance') && (

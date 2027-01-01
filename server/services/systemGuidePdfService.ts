@@ -66,6 +66,39 @@ const PAGE_W = 595.28;
 const PAGE_H = 841.89;
 const MARGIN = 40;
 const CONTENT_W = PAGE_W - MARGIN * 2;
+const CANONICAL_SITE_URL = 'https://krr-global-system.vercel.app';
+
+/**
+ * Single source of truth for recent platform releases & production capabilities.
+ * Rendered automatically in BOTH the public 8-page Navigation Guide and the
+ * Super Admin-only 10-page Presentation Guide so future updates stay in sync.
+ */
+const PLATFORM_UPDATES: Array<{ badge: string; title: string; detail: string; accent: string }> = [
+  {
+    badge: 'TIMETABLES',
+    title: 'VP Teaching Timetable Builder',
+    detail: 'Mon-Sat scheduling across Nursery, Primary & Secondary with 3-way clash checks (teacher, class & room), edit/delete, and grid/list views.',
+    accent: COLORS.blue,
+  },
+  {
+    badge: 'PDF EXPORT',
+    title: 'A4 Landscape Timetable PDFs',
+    detail: 'One-click printable Master, Teacher personal schedule, and Class/Student timetable PDFs inside VP, Teacher & Student portals.',
+    accent: COLORS.emerald,
+  },
+  {
+    badge: 'SECURITY',
+    title: 'Principal & VP User Provisioning',
+    detail: 'Direct Users & Logins tab to create accounts, issue copyable temp passwords (forced first-login change), reset links & revoke sessions.',
+    accent: COLORS.goldDark,
+  },
+  {
+    badge: 'GUIDES & API',
+    title: 'Role-Locked Guides & API v1 Controls',
+    detail: 'Public 8-page Navigation Guide vs. Super Admin-only 10-page Pitch Guide; Developer API app archiving, webhook pause/resume & secret rotation.',
+    accent: '#7c3aed',
+  },
+];
 
 /**
  * Standard PDF Type1 Helvetica fonts only encode WinAnsiEncoding (Windows-1252).
@@ -147,7 +180,7 @@ async function loadLiveGuideData(): Promise<LiveGuideData> {
   return {
     brandName: pdfSafe(siteCfg?.brand_name || 'KRR Global'),
     tagline: pdfSafe(siteCfg?.tagline || 'Enterprise School Management & Academic Governance Platform'),
-    domain: pdfSafe(String(siteCfg?.website_url || siteCfg?.domain || 'https://krrglobal.online').replace(/\/+$/, '')),
+    domain: CANONICAL_SITE_URL,
     supportEmail: pdfSafe(siteCfg?.support_email || 'kreboya603@gmail.com'),
     supportPhone: pdfSafe(String(siteCfg?.support_phone || '').trim()),
     headquartersAddress: pdfSafe(siteCfg?.headquarters_address || 'Yaounde & Douala, Cameroon'),
@@ -275,6 +308,37 @@ function assertValidPdf(buf: Buffer): Buffer {
   return buf;
 }
 
+/**
+ * Compact shared release-highlights panel rendered identically in both PDFs.
+ * Fits cleanly in 110pt vertical height so neither PDF overflows its page count.
+ */
+function drawLatestUpdatesStrip(doc: PDFKit.PDFDocument, y: number) {
+  const boxH = 110;
+  drawRoundedBox(doc, MARGIN, y, CONTENT_W, boxH, COLORS.navy, '#334155', 8);
+  doc.rect(MARGIN, y, CONTENT_W, 20).fill('#1e293b');
+  doc.rect(MARGIN, y, 5, 20).fill(COLORS.gold);
+  doc.fillColor(COLORS.gold).font('Helvetica-Bold').fontSize(7.6).text(
+    "LATEST PRODUCTION UPDATES  |  TIMETABLES, USER PROVISIONING & API v1",
+    MARGIN + 14,
+    y + 6,
+    { width: CONTENT_W - 24, characterSpacing: 0.6 }
+  );
+
+  const cw = (CONTENT_W - 30) / 2;
+  PLATFORM_UPDATES.slice(0, 4).forEach((up, i) => {
+    const col = i % 2;
+    const row = Math.floor(i / 2);
+    const ux = MARGIN + 12 + col * (cw + 6);
+    const uy = y + 28 + row * 38;
+    doc.rect(ux, uy + 1, 3, 28).fill(up.accent);
+    doc.fillColor(COLORS.white).font('Helvetica-Bold').fontSize(7.8).text(pdfSafe(up.title), ux + 8, uy, { width: cw - 12 });
+    doc.fillColor('#cbd5e1').font('Helvetica').fontSize(6.65).text(pdfSafe(up.detail), ux + 8, uy + 10.5, {
+      width: cw - 12,
+      lineGap: 1.0,
+    });
+  });
+}
+
 function drawLevelsParityPage(
   doc: PDFKit.PDFDocument,
   pageNum: number,
@@ -386,9 +450,9 @@ function drawLevelsParityPage(
 
   y += 164;
   drawRoundedBox(doc, MARGIN, y, CONTENT_W, 88, COLORS.blueLight, '#93c5fd', 8);
-  doc.fillColor(COLORS.blue).font('Helvetica-Bold').fontSize(9.5).text('SHARED INTERRELATED CLASS PICKER', MARGIN + 16, y + 14);
+  doc.fillColor(COLORS.blue).font('Helvetica-Bold').fontSize(9.5).text('SHARED CLASS PICKER & LIVE TEACHING TIMETABLES', MARGIN + 16, y + 14);
   doc.fillColor(COLORS.navy).font('Helvetica').fontSize(8.7).text(
-    'Whenever staff enroll a student, assign a teacher, schedule a virtual classroom, or run an exam, one smart class popup links Nursery, Primary, and Secondary classes together. Search by name, filter by level, or pick any stream/section in one click.',
+    'One smart class popup links Nursery, Primary, and Secondary across enrollment, teacher assignments, exams, and the VP Timetable Builder (Mon-Sat with 3-way teacher, class & room clash checks). Teachers and students download print-ready A4 Landscape Timetable PDFs straight from their portals.',
     MARGIN + 16,
     y + 32,
     { width: CONTENT_W - 32, lineGap: 2.5 }
@@ -415,15 +479,15 @@ function drawPortalsDirectoryPage(
 
   const portals: Array<[string, string, string]> = [
     ['Super Administrator', '/super-admin', 'Full platform & tenant governance, billing, RBAC'],
-    ['Principal', '/principal', 'Executive approvals, report cards, analytics & memos'],
-    ['Vice Principal', '/vice-principal', 'Timetables, attendance, past papers & mark checks'],
+    ['Principal', '/principal', 'Approvals, report cards, Users & Logins & temp passwords'],
+    ['Vice Principal', '/vice-principal', 'Timetable Builder (A4 PDF), Users & Logins & past papers'],
     ['Bursar / Finance', '/bursar', 'Tuition fees, MoMo/OM verification, receipts & ledger'],
     ['School Secretary', '/secretary', 'Admissions, archives, certificates & PDF/Word exports'],
     ['Head of Department', '/hod', 'Curriculum, lesson plans & departmental mark review'],
     ['Examination Officer', '/exam-officer', 'Exam halls, broadsheets, marks audit & report prep'],
     ['Academic Coordinator', '/academic-coordinator', 'Syllabus tracking, schedules & intervention plans'],
     ['School Administrator', '/admin', 'General office operations, records & coordination'],
-    ['Teacher / Faculty', '/teacher', 'Roll call, CA/Exam marks, live class & AI lesson prep'],
+    ['Teacher / Faculty', '/teacher', 'Roll call, marks, A4 timetable PDF, live class & AI prep'],
     ['Discipline Master', '/discipline-master', 'Conduct logs, hearings, warnings & suspensions'],
     ['Security Supervisor', '/security', 'Gate register, visitor badges, vehicles & pickups'],
     ['Student Welfare', '/welfare', 'Student care cases, attendance follow-up & liaison'],
@@ -438,9 +502,9 @@ function drawPortalsDirectoryPage(
     ['Cafeteria Manager', '/cafeteria', 'Meal planning, kitchen stock & hygiene records'],
     ['ICT Officer / Admin', '/ict-admin', 'Lab devices, backups, portal help & IT reports'],
     ['Support Staff', '/staff', 'Attendance, leave requests, docs & staff notices'],
-    ['Student Scholar', '/student', 'Grades, timetable, past papers, AI tutor & study rooms'],
+    ['Student Scholar', '/student', 'Grades, A4 timetable PDF, past papers, AI & study rooms'],
     ['Parent / Guardian', '/parent', 'Multi-child grades, fees, receipts, requests & alerts'],
-    ['API Developer Partner', '/developers', 'Apps, API keys, webhooks, usage logs & OpenAPI 3.1'],
+    ['API Developer Partner', '/developers', 'Apps, archive, keys, webhooks, OpenAPI 3.1 & logs'],
   ];
 
   const pColW = (CONTENT_W - 12) / 2;
@@ -668,7 +732,7 @@ function drawCheatSheetsAndPwaPage(
         'Launch Live Virtual Classroom & full-screen whiteboard',
         'Record video + audio lessons to device for absent learners',
         'Use AI Lesson Prep for lesson plans, exercises & quizzes',
-        'View personal timetable, memos & leave requests',
+        'Download personal A4 Landscape Timetable PDF anytime',
       ],
     },
     {
@@ -677,7 +741,7 @@ function drawCheatSheetsAndPwaPage(
       color: COLORS.emerald,
       bg: '#ecfdf5',
       tasks: [
-        'Check live timetable, assignments & published grades',
+        'Open Timetable tab & download A4 Landscape PDF',
         'Join teacher live classes & view shared whiteboard notes',
         'Start or join Peer Study Rooms with classmates',
         'Download real past questions uploaded by the VP',
@@ -791,10 +855,10 @@ function drawDeveloperApiPage(
   y += 22;
   const cw = (CONTENT_W - 14) / 2;
   const secCards = [
-    ['One-Time API Keys', 'Keys (krr_live_... / krr_test_...) are shown once and stored strictly as HMAC-SHA256 hashes. Rotate or revoke instantly.'],
+    ['One-Time API Keys & Archiving', 'Keys (krr_live_... / krr_test_...) show once as HMAC-SHA256 hashes. Rotate, revoke, or archive retired apps cleanly.'],
     ['Tenant Isolation & Quotas', 'Keys bind to one school by default; Enterprise plans unlock multi-tenant access with burst, per-minute & monthly quota metering.'],
-    ['Signed Outbound Webhooks', 'Every webhook delivery includes X-Krr-Signature (HMAC-SHA256), timestamp, delivery logs, secret rotation, and SSRF protection.'],
-    ['OpenAPI 3.1 & Governance', 'Live OpenAPI spec endpoint (/api/marketplace/openapi.json) plus full Super Admin approval, suspension & audit log dashboard.'],
+    ['Webhook Controls & Rotation', 'HMAC-SHA256 signed deliveries (X-Krr-Signature) with pause/resume toggles, secret rotation, delivery logs & SSRF protection.'],
+    ['OpenAPI 3.1 & Governance', 'Live OpenAPI spec (/api/marketplace/openapi.json) plus Super Admin approvals, suspensions & role-locked PDF guides.'],
   ];
   secCards.forEach((sc, i) => {
     const col = i % 2;
@@ -817,7 +881,7 @@ function drawDeveloperApiPage(
     { width: CONTENT_W - 32, lineGap: 4 }
   );
   doc.fillColor('#94a3b8').font('Helvetica').fontSize(7.5).text(
-    `Access the Developer Portal anytime at ${data.domain}/developers - create apps, generate keys, pause webhooks, and monitor usage.`,
+    `Developer Portal: ${data.domain}/developers | create apps, archive old integrations, rotate keys & pause/resume webhooks.`,
     MARGIN + 16,
     y + 66,
     { width: CONTENT_W - 32 }
@@ -881,7 +945,7 @@ export async function generateNavigationGuidePdf(): Promise<Buffer> {
     doc.fillColor('#60a5fa').font('Helvetica-Bold').fontSize(33).text('Navigation Guide.', MARGIN, 240, { width: CONTENT_W });
 
     doc.fillColor('#cbd5e1').font('Helvetica').fontSize(12).text(
-      'Read at your own pace to learn how to sign in, change your temporary password, manage Nursery, Primary, and Secondary classes, enter CA & Exam marks, issue QR-verified report cards, run live virtual classrooms, and use AI learning tools.',
+      'Read at your own pace to learn how to sign in, change your temporary password, provision tenant users as Principal or VP, build clash-free teaching timetables with A4 PDF exports, enter CA & Exam marks, issue QR-verified report cards, and run live virtual classrooms with AI tools.',
       MARGIN,
       296,
       { width: CONTENT_W - 20, lineGap: 5 }
@@ -945,15 +1009,15 @@ export async function generateNavigationGuidePdf(): Promise<Buffer> {
       },
       {
         step: 'STEP 3',
-        title: 'Add Staff Accounts & Assign Duty Posts',
-        where: 'Users & Logins -> Roles & Permissions',
-        desc: 'Create logins for your VP, Bursar, Secretary, Exam Officer, HODs, Teachers, and specialist officers. Assign each person their duty post so they automatically receive the right workspace and security limits.',
+        title: 'Provision Users & Issue Copyable Temp Passwords',
+        where: 'Principal / VP Portal -> Users & Logins',
+        desc: 'Principals and Vice Principals can directly create staff, teacher, student & parent logins, auto-generate copyable temporary passwords (forced change on first login), send reset links, suspend accounts & revoke sessions - isolated to your school only.',
       },
       {
         step: 'STEP 4',
-        title: 'Enroll Students & Link Parent/Guardian Accounts',
-        where: 'Student Directory -> Enroll Student (or Bulk CSV Import)',
-        desc: 'Use the interrelated class popup to enroll Nursery, Primary, or Secondary learners cleanly. Add guardian contact details so parents can view attendance, fee balances, receipts, and published report cards.',
+        title: 'Enroll Students & Build Clash-Free Timetables',
+        where: 'Student Directory | VP -> Timetable Builder',
+        desc: 'Use the shared class picker to enroll learners cleanly. Then build Mon-Sat timetables with 3-way teacher, class & room clash checks; export printable A4 Landscape PDFs in VP, Teacher & Student portals.',
       },
       {
         step: 'STEP 5',
@@ -970,14 +1034,16 @@ export async function generateNavigationGuidePdf(): Promise<Buffer> {
     ];
 
     setupSteps.forEach((st, i) => {
-      const sy = y2 + i * 94;
-      drawRoundedBox(doc, MARGIN, sy, CONTENT_W, 82, i % 2 === 0 ? COLORS.white : COLORS.bgSoft, COLORS.border, 8);
-      drawRoundedBox(doc, MARGIN + 12, sy + 14, 58, 22, COLORS.navy, undefined, 4);
-      doc.fillColor(COLORS.gold).font('Helvetica-Bold').fontSize(8).text(st.step, MARGIN + 12, sy + 21, { width: 58, align: 'center' });
-      doc.fillColor(COLORS.navy).font('Helvetica-Bold').fontSize(11.5).text(st.title, MARGIN + 82, sy + 13, { width: CONTENT_W - 96 });
-      doc.fillColor(COLORS.blue).font('Helvetica-Bold').fontSize(7.8).text(`Where to click:  ${st.where}`, MARGIN + 82, sy + 31, { width: CONTENT_W - 96 });
-      doc.fillColor(COLORS.slate).font('Helvetica').fontSize(8.4).text(st.desc, MARGIN + 82, sy + 46, { width: CONTENT_W - 96, lineGap: 1.8 });
+      const sy = y2 + i * 88;
+      drawRoundedBox(doc, MARGIN, sy, CONTENT_W, 78, i % 2 === 0 ? COLORS.white : COLORS.bgSoft, COLORS.border, 8);
+      drawRoundedBox(doc, MARGIN + 12, sy + 12, 58, 22, COLORS.navy, undefined, 4);
+      doc.fillColor(COLORS.gold).font('Helvetica-Bold').fontSize(8).text(st.step, MARGIN + 12, sy + 19, { width: 58, align: 'center' });
+      doc.fillColor(COLORS.navy).font('Helvetica-Bold').fontSize(11).text(st.title, MARGIN + 82, sy + 11, { width: CONTENT_W - 96 });
+      doc.fillColor(COLORS.blue).font('Helvetica-Bold').fontSize(7.6).text(`Where to click:  ${st.where}`, MARGIN + 82, sy + 27, { width: CONTENT_W - 96 });
+      doc.fillColor(COLORS.slate).font('Helvetica').fontSize(8.0).text(st.desc, MARGIN + 82, sy + 41, { width: CONTENT_W - 96, lineGap: 1.5 });
     });
+
+    drawLatestUpdatesStrip(doc, Math.max(y2 + setupSteps.length * 88 + 6, 680));
 
     // PAGES 3–8 (SHARED NAVIGATION CONTENT)
     drawLevelsParityPage(doc, 3, totalPages, '02 | Academic Structure', footerLabel, data);
@@ -1121,9 +1187,9 @@ export async function generatePresentationGuidePdf(): Promise<Buffer> {
     const col3W = CONTENT_W - col1W - col2W;
     const rows = [
       ['Report Cards', 'Days of manual Excel math, typos & printing delays', 'Automated CA + Exam (/100), weighted avg, rank & 1-click A4 PDF/Word'],
+      ['Timetables', 'Double-booked teachers & messy paper wall charts', 'VP Builder (Mon-Sat), 3-way clash checks & A4 Landscape PDF downloads'],
       ['Fee Collection', 'Disputed cash books & fake paper receipts', 'MTN MoMo, Orange Money, Cash & Bank ledger with QR-verified receipts'],
-      ['School Levels', 'Separate apps or weak Nursery/Primary tools', 'Full Secondary-grade power across Nursery, Primary & Secondary'],
-      ['Staff Accounts', 'Shared passwords & anyone sees everything', '27 dedicated duty-post portals with strict RBAC & audit history'],
+      ['User Access', 'Waiting on IT or shared weak staff passwords', 'Principal & VP Users & Logins tab with copyable temp passwords'],
       ['Absent Students', 'Missed lessons lost forever when a child is sick', 'Live video class + offline recording + interactive whiteboard notes'],
       ['Exam Prep', 'Students lack structured past questions', 'VP uploads real past papers + built-in AI study & lesson assistants'],
     ];
@@ -1201,19 +1267,21 @@ export async function generatePresentationGuidePdf(): Promise<Buffer> {
       { step: 'STEP 1', title: 'Subscribe & Verify MoMo / OM Payment', where: 'Pricing -> Choose Plan -> Submit Proof', desc: 'Approve the payment reference to provision the isolated school tenant and issue an official KRR Subscription Receipt.' },
       { step: 'STEP 2', title: 'Principal First Login & Password Setup', where: 'School Login (/login) -> Set New Password', desc: 'Principal signs in using the temporary password from Super Admin and sets their private strong password immediately.' },
       { step: 'STEP 3', title: 'Configure Branding, Terms & Classes', where: 'School Settings | Levels & Terms', desc: 'Upload logo, motto, ministry headers, bilingual language mode, currency, and Nursery, Primary & Secondary class streams.' },
-      { step: 'STEP 4', title: 'Onboard Staff Across All Duty Posts', where: 'Users & Logins | Roles & Permissions', desc: 'Create logins for VP, Bursar, Secretary, Exam Officer, HODs, Teachers, and specialist roles with automatic portal routing.' },
-      { step: 'STEP 5', title: 'Enroll Real Students & Guardians', where: 'Student Directory -> Enroll / Bulk CSV', desc: 'Enroll real learners using the interrelated class picker and connect guardian accounts for live tracking and receipts.' },
+      { step: 'STEP 4', title: 'Principal & VP Provision Users & Temp Passwords', where: 'Principal / VP -> Users & Logins', desc: 'Create staff, teacher, student & parent logins with auto-generated copyable temporary passwords (forced first-login change), reset links & session revocation - Super Admin protected.' },
+      { step: 'STEP 5', title: 'Enroll Students & Publish Teaching Timetables', where: 'Student Directory | VP -> Timetable Builder', desc: 'Enroll real learners across Nursery, Primary & Secondary, then publish clash-checked Mon-Sat timetables downloadable as A4 Landscape PDFs in VP, Teacher & Student portals.' },
       { step: 'STEP 6', title: 'Marks Entry, Approval & Report Studio', where: 'Enter All Marks -> Live Results -> Studio', desc: 'Submit complete CA & Exam (/100) marks, approve official report card snapshots, and export QR-verified PDF or Word files.' },
     ];
     launchSteps.forEach((st, i) => {
-      const sy = y + i * 94;
-      drawRoundedBox(doc, MARGIN, sy, CONTENT_W, 82, i % 2 === 0 ? COLORS.white : COLORS.bgSoft, COLORS.border, 8);
-      drawRoundedBox(doc, MARGIN + 12, sy + 14, 58, 22, COLORS.navy, undefined, 4);
-      doc.fillColor(COLORS.gold).font('Helvetica-Bold').fontSize(8).text(st.step, MARGIN + 12, sy + 21, { width: 58, align: 'center' });
-      doc.fillColor(COLORS.navy).font('Helvetica-Bold').fontSize(11.5).text(st.title, MARGIN + 82, sy + 13, { width: CONTENT_W - 96 });
-      doc.fillColor(COLORS.blue).font('Helvetica-Bold').fontSize(7.8).text(`Where to click:  ${st.where}`, MARGIN + 82, sy + 31, { width: CONTENT_W - 96 });
-      doc.fillColor(COLORS.slate).font('Helvetica').fontSize(8.4).text(st.desc, MARGIN + 82, sy + 46, { width: CONTENT_W - 96, lineGap: 1.8 });
+      const sy = y + i * 88;
+      drawRoundedBox(doc, MARGIN, sy, CONTENT_W, 78, i % 2 === 0 ? COLORS.white : COLORS.bgSoft, COLORS.border, 8);
+      drawRoundedBox(doc, MARGIN + 12, sy + 12, 58, 22, COLORS.navy, undefined, 4);
+      doc.fillColor(COLORS.gold).font('Helvetica-Bold').fontSize(8).text(st.step, MARGIN + 12, sy + 19, { width: 58, align: 'center' });
+      doc.fillColor(COLORS.navy).font('Helvetica-Bold').fontSize(11).text(st.title, MARGIN + 82, sy + 11, { width: CONTENT_W - 96 });
+      doc.fillColor(COLORS.blue).font('Helvetica-Bold').fontSize(7.6).text(`Where to click:  ${st.where}`, MARGIN + 82, sy + 27, { width: CONTENT_W - 96 });
+      doc.fillColor(COLORS.slate).font('Helvetica').fontSize(8.0).text(st.desc, MARGIN + 82, sy + 41, { width: CONTENT_W - 96, lineGap: 1.5 });
     });
+
+    drawLatestUpdatesStrip(doc, Math.max(y + launchSteps.length * 88 + 6, 680));
 
     // PAGES 8–9
     drawCheatSheetsAndPwaPage(doc, 8, totalPages, '07 | Everyday User Guide', footerLabel, data);

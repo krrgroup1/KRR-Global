@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { apiClient } from '../../services/api/apiClient.ts';
+import { apiClient, downloadPdfFromApi } from '../../services/api/apiClient.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useTenant } from '../../context/TenantContext.tsx';
 import {
@@ -15,12 +15,15 @@ import {
   MessageSquare,
   Users,
   Send,
+  Download,
+  Eye,
 } from 'lucide-react';
 import { ParentSelfServicePortal } from './ParentSelfServicePortal.tsx';
 import { OfficialReceiptModal, OfficialReportCardModal } from '../common/OfficialPrintModals.tsx';
 import { VirtualClassroomHub } from '../virtual-classroom/VirtualClassroomHub.tsx';
 import { PastQuestionsPanel, type PastQuestionItem } from '../modules/PastQuestionsPanel.tsx';
 import { AiAssistantPanel } from '../modules/AiAssistantPanel.tsx';
+import { WeeklyTimetableGrid } from '../modules/TimetableWorkspace.tsx';
 
 // ============================================================================
 // 4.8 STAFF & TEACHER WORKSPACE PORTAL
@@ -34,6 +37,9 @@ export const StaffTeacherPortal: React.FC<{ mode: 'teacher' | 'staff'; onNavigat
   );
   const [academic, setAcademic] = useState<any>({ classSections: [], subjects: [] });
   const [timetables, setTimetables] = useState<any[]>([]);
+  const [resolvedTeacherStaffId, setResolvedTeacherStaffId] = useState<string | null>(null);
+  const [ttScope, setTtScope] = useState<'mine' | 'all'>('mine');
+  const [ttBusy, setTtBusy] = useState(false);
   const [students, setStudents] = useState<any[]>([]);
   const [attendance, setAttendance] = useState<any[]>([]);
   const [results, setResults] = useState<any[]>([]);
@@ -80,6 +86,7 @@ export const StaffTeacherPortal: React.FC<{ mode: 'teacher' | 'staff'; onNavigat
       setAcademic(acadRes);
       setTeacherAllocations(scopeRes.allocations || []);
       setTimetables(ttRes.timetables || []);
+      setResolvedTeacherStaffId(ttRes.resolvedTeacherStaffId || null);
       setStudents(stuRes.students || []);
       setLeaves(lvRes.leaves || []);
       setStaffList(stfRes.staff || []);
@@ -237,39 +244,91 @@ export const StaffTeacherPortal: React.FC<{ mode: 'teacher' | 'staff'; onNavigat
         <PastQuestionsPanel mode="manage" />
       )}
 
-      {tab === 'classes' && (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200">
-            <h2 className="text-sm font-bold text-slate-900">Weekly Teaching & Campus Timetable</h2>
+      {tab === 'classes' && (() => {
+        const myTimetable = resolvedTeacherStaffId
+          ? timetables.filter((t) => t.teacher_staff_id === resolvedTeacherStaffId)
+          : timetables;
+        const shownTimetable = ttScope === 'mine' && resolvedTeacherStaffId ? myTimetable : timetables;
+        const handleTeacherTimetablePdf = async (inline: boolean) => {
+          setTtBusy(true);
+          try {
+            const qs = new URLSearchParams();
+            if (ttScope === 'mine' && resolvedTeacherStaffId) {
+              qs.set('mode', 'teacher');
+              qs.set('teacherStaffId', resolvedTeacherStaffId);
+            } else {
+              qs.set('mode', resolvedTeacherStaffId ? 'teacher' : 'master');
+            }
+            await downloadPdfFromApi(
+              `/timetables/export.pdf?${qs.toString()}`,
+              ttScope === 'mine' ? 'My-Teaching-Timetable.pdf' : 'School-Timetable.pdf',
+              { inline, requiresAuth: true }
+            );
+          } catch (err: any) {
+            setStatusMsg(err?.message || 'Unable to download timetable PDF.');
+          } finally {
+            setTtBusy(false);
+          }
+        };
+        return (
+          <div className="space-y-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Weekly Teaching Timetable</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Scheduled by the Vice Principal · Download a printable A4 landscape PDF anytime.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {resolvedTeacherStaffId && (
+                  <div className="inline-flex rounded-lg border border-slate-200 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setTtScope('mine')}
+                      className={`px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                        ttScope === 'mine' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700'
+                      }`}
+                    >
+                      My Schedule ({myTimetable.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTtScope('all')}
+                      className={`px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                        ttScope === 'all' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700'
+                      }`}
+                    >
+                      All Classes ({timetables.length})
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  disabled={ttBusy}
+                  onClick={() => handleTeacherTimetablePdf(true)}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  Preview PDF
+                </button>
+                <button
+                  type="button"
+                  disabled={ttBusy}
+                  onClick={() => handleTeacherTimetablePdf(false)}
+                  className="px-3.5 py-1.5 text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {ttBusy ? 'Preparing PDF...' : 'Download Timetable (PDF)'}
+                </button>
+              </div>
+            </div>
+            <WeeklyTimetableGrid
+              entries={shownTimetable}
+              mode={ttScope === 'mine' && resolvedTeacherStaffId ? 'teacher' : 'master'}
+            />
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                <tr>
-                  <th className="py-2.5 px-3">Day</th>
-                  <th className="py-2.5 px-3">Period / Time</th>
-                  <th className="py-2.5 px-3">Class Section</th>
-                  <th className="py-2.5 px-3">Subject</th>
-                  <th className="py-2.5 px-3">Teacher</th>
-                  <th className="py-2.5 px-3">Room</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {timetables.map((t) => (
-                  <tr key={t.id}>
-                    <td className="py-2.5 px-3 font-semibold text-slate-900">{t.day_of_week}</td>
-                    <td className="py-2.5 px-3 tabular-nums text-slate-600">P{t.period_number} ({t.start_time}–{t.end_time})</td>
-                    <td className="py-2.5 px-3 text-slate-700">{t.section_name}</td>
-                    <td className="py-2.5 px-3 font-semibold text-slate-900">{t.subject_name} ({t.subject_code})</td>
-                    <td className="py-2.5 px-3 text-slate-600">{t.teacher_name}</td>
-                    <td className="py-2.5 px-3 text-slate-600">{t.room_number}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {tab === 'attendance' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -592,7 +651,8 @@ export const StudentParentPortal: React.FC<{ mode: 'student' | 'parent' }> = ({ 
   const { currentUser } = useAuth();
   const { currentSchool, currentConfig, governancePolicy, formatSchoolMoney } = useTenant();
 
-  const [tab, setTab] = useState<'overview' | 'virtual_classroom' | 'past_questions' | 'ai_study' | 'results' | 'attendance' | 'finance' | 'assignments' | 'comms'>('overview');
+  const [tab, setTab] = useState<'overview' | 'timetable' | 'virtual_classroom' | 'past_questions' | 'ai_study' | 'results' | 'attendance' | 'finance' | 'assignments' | 'comms'>('overview');
+  const [stuTtBusy, setStuTtBusy] = useState(false);
   const [aiPastQuestion, setAiPastQuestion] = useState<PastQuestionItem | null>(null);
   const [students, setStudents] = useState<any[]>([]);
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
@@ -673,6 +733,24 @@ export const StudentParentPortal: React.FC<{ mode: 'student' | 'parent' }> = ({ 
   const averagePct = totalCoeff > 0 ? (weightedSum / totalCoeff).toFixed(1) : '0.0';
   const totalOutstanding = stuInvoices.reduce((s, i) => s + Number(i.balance_amount || 0), 0);
 
+  const handleDownloadStudentTimetable = async (inline: boolean) => {
+    setStuTtBusy(true);
+    try {
+      const qs = new URLSearchParams({ mode: 'class' });
+      if (activeStudent?.id) qs.set('studentId', activeStudent.id);
+      if (activeStudent?.currentSectionId) qs.set('classSectionId', activeStudent.currentSectionId);
+      await downloadPdfFromApi(
+        `/timetables/export.pdf?${qs.toString()}`,
+        activeStudent ? `Timetable-${activeStudent.firstName}-${activeStudent.lastName}.pdf` : 'Class-Timetable.pdf',
+        { inline, requiresAuth: true }
+      );
+    } catch (err: any) {
+      setStatusMsg(err?.message || 'Unable to download class timetable PDF.');
+    } finally {
+      setStuTtBusy(false);
+    }
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     await apiClient.post('/comms/messages', {
@@ -726,7 +804,7 @@ export const StudentParentPortal: React.FC<{ mode: 'student' | 'parent' }> = ({ 
               ))}
             </select>
           )}
-          {(['overview', 'virtual_classroom', 'past_questions', 'ai_study', 'results', 'attendance', 'finance', 'assignments', 'comms'] as const).map((t) => (
+          {(['overview', 'timetable', 'virtual_classroom', 'past_questions', 'ai_study', 'results', 'attendance', 'finance', 'assignments', 'comms'] as const).map((t) => (
             <button
               key={t}
               type="button"
@@ -739,6 +817,8 @@ export const StudentParentPortal: React.FC<{ mode: 'student' | 'parent' }> = ({ 
                 ? 'Messages'
                 : t === 'finance'
                 ? 'Fees & Receipts'
+                : t === 'timetable'
+                ? 'Timetable'
                 : t === 'virtual_classroom'
                 ? 'Classroom & Study Rooms'
                 : t === 'past_questions'
@@ -789,7 +869,18 @@ export const StudentParentPortal: React.FC<{ mode: 'student' | 'parent' }> = ({ 
       {tab === 'overview' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-            <h2 className="text-sm font-bold text-slate-900">Class Timetable</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-900">Class Timetable</h2>
+              <button
+                type="button"
+                disabled={stuTtBusy}
+                onClick={() => handleDownloadStudentTimetable(false)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg cursor-pointer disabled:opacity-60"
+              >
+                <Download className="w-3 h-3" />
+                {stuTtBusy ? 'Preparing...' : 'Download PDF'}
+              </button>
+            </div>
             <div className="divide-y divide-slate-100">
               {stuTimetable.map((t) => (
                 <div key={t.id} className="py-2 flex items-center justify-between text-xs">
@@ -833,6 +924,40 @@ export const StudentParentPortal: React.FC<{ mode: 'student' | 'parent' }> = ({ 
               ))}
             </div>
           </div>
+        </div>
+      )}
+
+      {tab === 'timetable' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Official Class Weekly Timetable</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {activeStudent ? `${activeStudent.firstName} ${activeStudent.lastName}` : 'Your class'} · Download a print-ready A4 landscape PDF anytime.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={stuTtBusy}
+                onClick={() => handleDownloadStudentTimetable(true)}
+                className="px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                Preview PDF
+              </button>
+              <button
+                type="button"
+                disabled={stuTtBusy}
+                onClick={() => handleDownloadStudentTimetable(false)}
+                className="px-3.5 py-1.5 text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {stuTtBusy ? 'Preparing PDF...' : 'Download Timetable (PDF)'}
+              </button>
+            </div>
+          </div>
+          <WeeklyTimetableGrid entries={stuTimetable} mode="class" />
         </div>
       )}
 

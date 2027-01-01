@@ -10,9 +10,15 @@ import {
   Search,
   Edit3,
   ShieldOff,
+  Copy,
+  Check,
 } from 'lucide-react';
 
-export const UserProvisioningCenter: React.FC = () => {
+interface UserProvisioningCenterProps {
+  portalLabel?: string;
+}
+
+export const UserProvisioningCenter: React.FC<UserProvisioningCenterProps> = ({ portalLabel }) => {
   const [users, setUsers] = useState<any[]>([]);
   const [staff, setStaff] = useState<any[]>([]);
   const [students, setStudents] = useState<any[]>([]);
@@ -47,7 +53,9 @@ export const UserProvisioningCenter: React.FC = () => {
     emailDelivered: boolean;
     expiresAt?: string;
     modeLabel?: string;
+    temporaryPassword?: string;
   } | null>(null);
+  const [copiedPwd, setCopiedPwd] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -55,11 +63,11 @@ export const UserProvisioningCenter: React.FC = () => {
     try {
       const [uRes, sRes, stRes, dpRes, sesRes, lghRes] = await Promise.all([
         apiClient.get('/users'),
-        apiClient.get('/staff'),
+        apiClient.get('/staff').catch(() => ({ staff: [] })),
         apiClient.get('/students').catch(() => ({ students: [] })),
-        apiClient.get('/rbac/duty-posts'),
-        apiClient.get('/auth/sessions'),
-        apiClient.get('/auth/login-history'),
+        apiClient.get('/rbac/duty-posts').catch(() => ({ dutyPosts: [] })),
+        apiClient.get('/auth/sessions').catch(() => ({ sessions: [] })),
+        apiClient.get('/auth/login-history').catch(() => ({ history: [] })),
       ]);
       setUsers(uRes.users || []);
       setStaff(sRes.staff || []);
@@ -106,11 +114,13 @@ export const UserProvisioningCenter: React.FC = () => {
         portal: res.portalResolution?.assignedPortal || 'portal_admin',
         emailDelivered: Boolean(res.emailDelivered),
         expiresAt: res.expiresAt,
+        temporaryPassword: res.temporaryPassword,
         modeLabel:
           provisioningMode === 'temporary_password'
             ? 'Temporary Password Issued (First-Login Change Enforced)'
-            : 'Single-Use Activation Link Dispatched (Zero Plaintext Passwords)',
+            : 'Single-Use Activation Link Dispatched',
       });
+      setCopiedPwd(false);
       setFullName('');
       setEmail('');
       setPhone('');
@@ -159,6 +169,27 @@ export const UserProvisioningCenter: React.FC = () => {
     try {
       await apiClient.post(`/users/${userId}/revoke-sessions`, {});
       setFeedback(`All active sessions revoked for ${userEmail}.`);
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const handleIssueTempPassword = async (userId: string, userEmail: string) => {
+    setError(null);
+    setActivationNotice(null);
+    setCopiedPwd(false);
+    try {
+      const res = await apiClient.post(`/users/${userId}/reset-password`, { mode: 'temporary_password' });
+      setActivationNotice({
+        email: userEmail,
+        portal: 'Temporary Password (Must Change on First Login)',
+        emailDelivered: Boolean(res.emailDelivered),
+        expiresAt: res.expiresAt,
+        temporaryPassword: res.temporaryPassword,
+        modeLabel: 'Temporary Password Issued — Share Securely With User',
+      });
+      setFeedback(`Issued a new temporary password for ${userEmail}. They must set their own password on login.`);
       await loadAll();
     } catch (err: any) {
       setError(err.message);
@@ -221,7 +252,7 @@ export const UserProvisioningCenter: React.FC = () => {
     <div className="p-6 max-w-7xl mx-auto space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
         <div>
-          <div className="text-xs text-slate-500 font-medium">Super Admin · Security & Provisioning</div>
+          <div className="text-xs text-slate-500 font-medium">{portalLabel || 'Super Admin · Security & Provisioning'}</div>
           <h1 className="text-2xl font-bold text-slate-900">User Provisioning & Session Center</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -263,8 +294,25 @@ export const UserProvisioningCenter: React.FC = () => {
             </div>
             <div className="text-xs text-slate-200">
               Recipient: <span className="font-mono font-bold">{activationNotice.email}</span> · Target:{' '}
-              <span className="font-mono">{activationNotice.portal}</span>
+              <span className="font-semibold text-white">{activationNotice.portal}</span>
             </div>
+            {activationNotice.temporaryPassword && (
+              <div className="mt-2 inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-md bg-slate-800 border border-slate-600">
+                <span className="text-[11px] text-slate-300">Temporary Password:</span>
+                <code className="font-mono text-xs font-bold text-amber-300 select-all">{activationNotice.temporaryPassword}</code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(activationNotice.temporaryPassword || '');
+                    setCopiedPwd(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded cursor-pointer"
+                >
+                  {copiedPwd ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  {copiedPwd ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            )}
             <div className="text-xs text-slate-300">
               Delivery:{' '}
               {activationNotice.emailDelivered
@@ -348,7 +396,7 @@ export const UserProvisioningCenter: React.FC = () => {
                   setSelectedStudentId(e.target.value);
                   if (st) {
                     setFullName(`${st.firstName} ${st.lastName}`.trim());
-                    setEmail(st.email || `${st.admissionNumber?.toLowerCase()}@oakridge.edu`);
+                    setEmail(st.email || '');
                     setDutyPostCode('student');
                   }
                 }}
@@ -475,15 +523,14 @@ export const UserProvisioningCenter: React.FC = () => {
             {provisioningMode === 'temporary_password' && (
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Temporary Password *
+                  Temporary Password (leave blank to auto-generate)
                 </label>
                 <input
-                  type="password"
-                  required
+                  type="text"
                   value={temporaryPassword}
                   onChange={(e) => setTemporaryPassword(e.target.value)}
-                  placeholder="Meets institutional password policy"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  placeholder="Optional — auto-generates a strong one-time password if blank"
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg bg-white"
                 />
               </div>
             )}
@@ -597,11 +644,19 @@ export const UserProvisioningCenter: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleResetPassword(u.id, u.email)}
-                          className="text-blue-600 hover:underline font-semibold inline-flex items-center gap-1"
+                          onClick={() => handleIssueTempPassword(u.id, u.email)}
+                          className="text-amber-700 hover:underline font-semibold inline-flex items-center gap-1 cursor-pointer"
                         >
                           <KeyRound className="w-3 h-3" />
-                          Reset
+                          Temp Password
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleResetPassword(u.id, u.email)}
+                          className="text-blue-600 hover:underline font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Mail className="w-3 h-3" />
+                          Reset Link
                         </button>
                         <button
                           type="button"

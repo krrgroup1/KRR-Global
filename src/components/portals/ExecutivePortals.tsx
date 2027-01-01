@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { ReportCardExportPanel } from '../reportcards/ReportCardExportPanel.tsx';
 import { PastQuestionsPanel } from '../modules/PastQuestionsPanel.tsx';
+import { TimetableWorkspace } from '../modules/TimetableWorkspace.tsx';
+import { UserProvisioningCenter } from '../superadmin/UserProvisioningCenter.tsx';
 
 // ============================================================================
 // PRINCIPAL EXECUTIVE PORTAL
@@ -28,7 +30,7 @@ export const PrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }> = 
   const [results, setResults] = useState<any[]>([]);
   const [comms, setComms] = useState<any>({ announcements: [], meetings: [], tasks: [] });
   const [discipline, setDiscipline] = useState<any[]>([]);
-  const [activeTab, setActiveTab] = useState<'overview' | 'approvals' | 'academics' | 'meetings' | 'announcements'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'approvals' | 'academics' | 'users' | 'meetings' | 'announcements'>('overview');
   const [announcementForm, setAnnouncementForm] = useState({ title: '', content: '', audience: 'all' });
   const [meetingForm, setMeetingForm] = useState({ title: '', meetingDate: new Date().toISOString().slice(0, 10), location: 'Boardroom A', agenda: '' });
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -122,7 +124,7 @@ export const PrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }> = 
           <h1 className="text-2xl font-bold text-slate-900">Executive School Oversight</h1>
         </div>
         <div className="flex flex-wrap gap-2">
-          {(['overview', 'approvals', 'academics', 'meetings', 'announcements'] as const).map((t) => (
+          {(['overview', 'approvals', 'academics', 'users', 'meetings', 'announcements'] as const).map((t) => (
             <button
               key={t}
               type="button"
@@ -131,7 +133,7 @@ export const PrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }> = 
                 activeTab === t ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
             >
-              {t === 'approvals' ? `Approvals (${pendingApprovals.length})` : t}
+              {t === 'approvals' ? `Approvals (${pendingApprovals.length})` : t === 'users' ? 'Users & Logins' : t}
             </button>
           ))}
           <button
@@ -357,6 +359,9 @@ export const PrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }> = 
           </div>
         </div>
       )}
+      {activeTab === 'users' && (
+        <UserProvisioningCenter portalLabel={`Principal · ${currentSchool.name} · User Provisioning`} />
+      )}
     </div>
   );
 };
@@ -372,7 +377,7 @@ export const VicePrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }
   const [studentAttendance, setStudentAttendance] = useState<any[]>([]);
   const [leaves, setLeaves] = useState<any[]>([]);
   const [staffList, setStaffList] = useState<any[]>([]);
-  const [vpTab, setVpTab] = useState<'operations' | 'past_questions'>('operations');
+  const [vpTab, setVpTab] = useState<'operations' | 'timetable' | 'users' | 'past_questions'>('operations');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -443,6 +448,24 @@ export const VicePrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }
           </button>
           <button
             type="button"
+            onClick={() => setVpTab('timetable')}
+            className={`min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+              vpTab === 'timetable' ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Timetable Builder
+          </button>
+          <button
+            type="button"
+            onClick={() => setVpTab('users')}
+            className={`min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+              vpTab === 'users' ? 'bg-indigo-700 text-white border-indigo-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Users &amp; Logins
+          </button>
+          <button
+            type="button"
             onClick={() => setVpTab('past_questions')}
             className={`min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
               vpTab === 'past_questions' ? 'bg-blue-700 text-white border-blue-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -453,9 +476,6 @@ export const VicePrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }
           <button type="button" onClick={() => onNavigate('super_report_cards')} className="min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
             Report Card Studio
           </button>
-          <button type="button" onClick={() => onNavigate('ops_timetable')} className="min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
-            Timetable Supervision
-          </button>
           <button type="button" onClick={() => onNavigate('ops_examinations')} className="min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
             Exam Coordination
           </button>
@@ -465,7 +485,11 @@ export const VicePrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }
       {statusMsg && <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800">{statusMsg}</div>}
       {errorMsg && <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">{errorMsg}</div>}
 
-      {vpTab === 'past_questions' ? (
+      {vpTab === 'timetable' ? (
+        <TimetableWorkspace compact />
+      ) : vpTab === 'users' ? (
+        <UserProvisioningCenter portalLabel={`Vice Principal · ${currentSchool.name} · User Provisioning`} />
+      ) : vpTab === 'past_questions' ? (
         <PastQuestionsPanel mode="manage" />
       ) : (
         <>

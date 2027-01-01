@@ -1518,18 +1518,48 @@ export function buildCoreRouter(): Router {
   // ============================================================================
   // SUPER ADMIN USER PROVISIONING CENTER
   // ============================================================================
-  router.get('/users', requireAuth, requirePasswordChanged, requirePerm('users', 'view'), async (req, res, next) => {
+  const generateReadableTempPassword = () => {
+    const part = crypto.randomBytes(4).toString('hex').toUpperCase();
+    return `Krr@${part}!`;
+  };
+
+  const isTenantLeadership = (auth: any) => {
+    if (!auth?.user) return false;
+    if (auth.isPlatformSuperAdmin) return true;
+    const role = String(auth.user.role || '');
+    const dp = String(auth.user.dutyPostCode || '');
+    return (
+      ['super_admin', 'principal', 'vice_principal', 'school_admin'].includes(role) ||
+      ['super_admin', 'principal', 'vice_principal', 'school_admin'].includes(dp)
+    );
+  };
+
+  const requireTenantUserManager = (action: 'view' | 'create' | 'edit' | 'assign' | 'manage') => {
+    const permFallback = requirePerm('users', action);
+    return (req: any, res: any, next: any) => {
+      if (isTenantLeadership(req.auth)) return next();
+      return permFallback(req, res, next);
+    };
+  };
+
+  const isTargetSuperAdmin = (target: any) =>
+    Boolean(target && (target.role === 'super_admin' || target.duty_post_code === 'super_admin'));
+
+  router.get('/users', requireAuth, requirePasswordChanged, requireTenantUserManager('view'), async (req, res, next) => {
     try {
       const rows = await dbQueryAll('SELECT * FROM users WHERE school_id = ? ORDER BY created_at DESC', [
         req.auth!.schoolId,
       ]);
-      res.json({ users: rows.map(sanitizeUserRow) });
+      const visible = req.auth!.isPlatformSuperAdmin
+        ? rows
+        : rows.filter((r: any) => !isTargetSuperAdmin(r));
+      res.json({ users: visible.map(sanitizeUserRow) });
     } catch (err) {
       next(err);
     }
   });
 
-  router.post('/users/provision', requireAuth, requirePasswordChanged, requirePerm('users', 'create'), async (req, res, next) => {
+  router.post('/users/provision', requireAuth, requirePasswordChanged, requireTenantUserManager('create'), async (req, res, next) => {
     try {
       const {
         staffId,
@@ -1595,7 +1625,9 @@ export function buildCoreRouter(): Router {
           requireSpecialChar: policy.requireSpecialChar,
         });
         if (pwdErr) return res.status(400).json({ error: pwdErr });
-        tempPwdToHash = String(temporaryPassword);
+        tempPwdToHash = String(temporaryPassword).trim();
+      } else if (isTempMode) {
+        tempPwdToHash = generateReadableTempPassword();
       } else {
         tempPwdToHash = crypto.randomBytes(24).toString('base64url');
       }
@@ -1745,26 +1777,30 @@ export function buildCoreRouter(): Router {
         emailDelivered: Boolean((emailResult as any)?.delivered),
         expiresAt,
         portalResolution,
+        ...(isTempMode ? { temporaryPassword: tempPwdToHash } : {}),
       });
     } catch (err) {
       next(err);
     }
   });
 
-  router.patch('/users/:id/status', requireAuth, requirePasswordChanged, requirePerm('users', 'edit'), async (req, res, next) => {
+  router.patch('/users/:id/status', requireAuth, requirePasswordChanged, requireTenantUserManager('edit'), async (req, res, next) => {
     try {
       const { status } = req.body || {};
       if (!['active', 'suspended', 'deactivated'].includes(status)) {
         return res.status(400).json({ error: 'Invalid status.' });
       }
       if (req.params.id === req.auth!.user.id && status !== 'active') {
-        return res.status(400).json({ error: 'Cannot suspend or deactivate your own active Super Admin account.' });
+        return res.status(400).json({ error: 'Cannot suspend or deactivate your own active account.' });
       }
       const target = await dbQueryOne<any>('SELECT * FROM users WHERE id = ? AND school_id = ?', [
         req.params.id,
         req.auth!.schoolId,
       ]);
       if (!target) return res.status(404).json({ error: 'User not found.' });
+      if (isTargetSuperAdmin(target) && !req.auth!.isPlatformSuperAdmin) {
+        return res.status(403).json({ error: 'Only a Platform Super Admin may modify a Super Admin account.' });
+      }
 
       const now = new Date().toISOString();
       await runInTransaction(async (tx) => {
@@ -1796,26 +1832,51 @@ export function buildCoreRouter(): Router {
     }
   });
 
-  router.post('/users/:id/reset-password', requireAuth, requirePasswordChanged, requirePerm('users', 'edit'), async (req, res, next) => {
+  router.post('/users/:id/reset-password', requireAuth, requirePasswordChanged, requireTenantUserManager('edit'), async (req, res, next) => {
     try {
       const target = await dbQueryOne<any>('SELECT * FROM users WHERE id = ? AND school_id = ?', [
         req.params.id,
         req.auth!.schoolId,
       ]);
       if (!target) return res.status(404).json({ error: 'User not found.' });
+      if (isTargetSuperAdmin(target) && !req.auth!.isPlatformSuperAdmin) {
+        return res.status(403).json({ error: 'Only a Platform Super Admin may reset a Super Admin password.' });
+      }
 
-      const unguessableSecret = crypto.randomBytes(24).toString('base64url');
+      const mode = String(req.body?.mode || 'activation_link');
+      const isTempMode = mode === 'temporary_password';
+      const suppliedTemp = String(req.body?.temporaryPassword || '').trim();
+      const policy = await getAuthPolicy();
+      let issuedTempPassword: string | undefined;
+      let secretToHash: string;
+
+      if (isTempMode) {
+        if (suppliedTemp) {
+          const pwdErr = validatePasswordStrength(suppliedTemp, {
+            minLength: policy.minPasswordLength,
+            requireMixedCaseAndDigit: policy.requireMixedCaseAndDigit,
+            requireSpecialChar: policy.requireSpecialChar,
+          });
+          if (pwdErr) return res.status(400).json({ error: pwdErr });
+          issuedTempPassword = suppliedTemp;
+        } else {
+          issuedTempPassword = generateReadableTempPassword();
+        }
+        secretToHash = issuedTempPassword;
+      } else {
+        secretToHash = crypto.randomBytes(24).toString('base64url');
+      }
+
       const rawToken = generateOpaqueToken(24);
       const tokenHash = hashToken(rawToken);
       const now = new Date().toISOString();
       const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
       await runInTransaction(async (tx) => {
-        await tx.execute('UPDATE users SET password_hash = ?, must_change_password = 1, updated_at = ? WHERE id = ?', [
-          hashPassword(unguessableSecret),
-          now,
-          target.id,
-        ]);
+        await tx.execute(
+          `UPDATE users SET password_hash = ?, must_change_password = 1, email_verified = CASE WHEN ? = 1 THEN 1 ELSE email_verified END, failed_attempts = 0, locked_until = NULL, status = 'active', updated_at = ? WHERE id = ?`,
+          [hashPassword(secretToHash), isTempMode ? 1 : 0, now, target.id]
+        );
         await tx.execute('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL', [
           now,
           target.id,
@@ -1833,40 +1894,49 @@ export function buildCoreRouter(): Router {
 
       const emailResult = await sendTransactionalEmail({
         to: target.email,
-        subject: 'KRR Global Password Reset & Reactivation Link',
-        text: `Hello ${target.display_name},\n\nAn administrator triggered a security reset for your KRR Global account. Use this single-use link (valid 24 hours) to set your new password:\n${resetUrl}\n\nAll prior sessions have been revoked.`,
+        subject: isTempMode ? 'Your Temporary KRR Global Login Password' : 'KRR Global Password Reset & Reactivation Link',
+        text: isTempMode
+          ? `Hello ${target.display_name},\n\nYour school administrator issued a temporary login password for your account:\n\nEmail: ${target.email}\nTemporary Password: ${issuedTempPassword}\n\nYou will be required to set your own new password immediately after signing in at ${baseDomain}/login.`
+          : `Hello ${target.display_name},\n\nAn administrator triggered a security reset for your KRR Global account. Use this single-use link (valid 24 hours) to set your new password:\n${resetUrl}\n\nAll prior sessions have been revoked.`,
       }).catch((e) => ({ delivered: false, reason: e?.message || 'email_dispatch_error' }));
 
       await writeAuditLog({
         schoolId: req.auth!.schoolId,
-        action: 'ADMIN_PASSWORD_RESET',
+        action: isTempMode ? 'ADMIN_TEMP_PASSWORD_ISSUED' : 'ADMIN_PASSWORD_RESET',
         entityType: 'user',
         entityId: target.id,
         actorUserId: req.auth!.user.id,
         actorEmail: req.auth!.user.email,
         actorName: req.auth!.user.displayName,
         actorRole: req.auth!.user.role,
-        details: `Issued single-use reset link for ${target.email}, revoked active sessions (emailDelivered=${Boolean((emailResult as any)?.delivered)}).`,
+        details: isTempMode
+          ? `Issued temporary login password for ${target.email}; must_change_password=1 enforced and prior sessions revoked (emailDelivered=${Boolean((emailResult as any)?.delivered)}).`
+          : `Issued single-use reset link for ${target.email}, revoked active sessions (emailDelivered=${Boolean((emailResult as any)?.delivered)}).`,
       });
 
       res.json({
         ok: true,
-        resetLinkSent: true,
+        mode,
+        resetLinkSent: !isTempMode,
         emailDelivered: Boolean((emailResult as any)?.delivered),
         expiresAt,
+        ...(isTempMode ? { temporaryPassword: issuedTempPassword } : {}),
       });
     } catch (err) {
       next(err);
     }
   });
 
-  router.post('/users/:id/send-activation', requireAuth, requirePasswordChanged, requirePerm('users', 'edit'), async (req, res, next) => {
+  router.post('/users/:id/send-activation', requireAuth, requirePasswordChanged, requireTenantUserManager('edit'), async (req, res, next) => {
     try {
       const target = await dbQueryOne<any>('SELECT * FROM users WHERE id = ? AND school_id = ?', [
         req.params.id,
         req.auth!.schoolId,
       ]);
       if (!target) return res.status(404).json({ error: 'User not found.' });
+      if (isTargetSuperAdmin(target) && !req.auth!.isPlatformSuperAdmin) {
+        return res.status(403).json({ error: 'Only a Platform Super Admin may send an activation link for a Super Admin account.' });
+      }
 
       const rawToken = generateOpaqueToken(24);
       const tokenHash = hashToken(rawToken);
@@ -1907,13 +1977,16 @@ export function buildCoreRouter(): Router {
     }
   });
 
-  router.put('/users/:id', requireAuth, requirePasswordChanged, requirePerm('users', 'edit'), async (req, res, next) => {
+  router.put('/users/:id', requireAuth, requirePasswordChanged, requireTenantUserManager('edit'), async (req, res, next) => {
     try {
       const target = await dbQueryOne<any>('SELECT * FROM users WHERE id = ? AND school_id = ?', [
         req.params.id,
         req.auth!.schoolId,
       ]);
       if (!target) return res.status(404).json({ error: 'User not found.' });
+      if (isTargetSuperAdmin(target) && !req.auth!.isPlatformSuperAdmin) {
+        return res.status(403).json({ error: 'Only a Platform Super Admin may modify a Super Admin account.' });
+      }
 
       const { displayName, username, email, mustChangePassword, status, dutyPostCode, role } = req.body || {};
       const nextEmail = email ? String(email).trim().toLowerCase() : target.email;
@@ -1988,13 +2061,16 @@ export function buildCoreRouter(): Router {
     }
   });
 
-  router.post('/users/:id/revoke-sessions', requireAuth, requirePasswordChanged, requirePerm('users', 'edit'), async (req, res, next) => {
+  router.post('/users/:id/revoke-sessions', requireAuth, requirePasswordChanged, requireTenantUserManager('edit'), async (req, res, next) => {
     try {
       const target = await dbQueryOne<any>('SELECT * FROM users WHERE id = ? AND school_id = ?', [
         req.params.id,
         req.auth!.schoolId,
       ]);
       if (!target) return res.status(404).json({ error: 'User not found.' });
+      if (isTargetSuperAdmin(target) && !req.auth!.isPlatformSuperAdmin) {
+        return res.status(403).json({ error: 'Only a Platform Super Admin may revoke Super Admin sessions.' });
+      }
       const now = new Date().toISOString();
       await dbExecute('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL', [now, target.id]);
       await writeAuditLog({
@@ -2014,7 +2090,7 @@ export function buildCoreRouter(): Router {
     }
   });
 
-  router.patch('/users/:id/roles', requireAuth, requirePasswordChanged, requirePerm('users', 'assign'), async (req, res, next) => {
+  router.patch('/users/:id/roles', requireAuth, requirePasswordChanged, requireTenantUserManager('assign'), async (req, res, next) => {
     try {
       const { role, dutyPostCode, additionalRoles, customPermissions, deniedPermissions } = req.body || {};
       const target = await dbQueryOne<any>('SELECT * FROM users WHERE id = ? AND school_id = ?', [
@@ -2022,6 +2098,9 @@ export function buildCoreRouter(): Router {
         req.auth!.schoolId,
       ]);
       if (!target) return res.status(404).json({ error: 'User not found.' });
+      if (isTargetSuperAdmin(target) && !req.auth!.isPlatformSuperAdmin) {
+        return res.status(403).json({ error: 'Only a Platform Super Admin may change Super Admin roles.' });
+      }
 
       const nextRole = role || target.role;
       const nextDuty = dutyPostCode || target.duty_post_code;
