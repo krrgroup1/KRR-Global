@@ -76,27 +76,27 @@ const CANONICAL_SITE_URL = 'https://krr-global-system.vercel.app';
 const PLATFORM_UPDATES: Array<{ badge: string; title: string; detail: string; accent: string }> = [
   {
     badge: 'TIMETABLES',
-    title: 'VP Teaching Timetable Builder',
-    detail: 'Mon-Sat scheduling across Nursery, Primary & Secondary with 3-way clash checks (teacher, class & room), edit/delete, and grid/list views.',
+    title: 'VP Timetables & A4 Landscape PDFs',
+    detail: 'Mon-Sat scheduling across Nursery, Primary & Secondary with 3-way clash checks plus one-click Master, Teacher & Student PDFs.',
     accent: COLORS.blue,
   },
   {
-    badge: 'PDF EXPORT',
-    title: 'A4 Landscape Timetable PDFs',
-    detail: 'One-click printable Master, Teacher personal schedule, and Class/Student timetable PDFs inside VP, Teacher & Student portals.',
-    accent: COLORS.emerald,
+    badge: 'STREAMING AI',
+    title: 'Fast Live-Streaming Student & Teacher AI',
+    detail: 'Sub-second streamed replies, Stop/Retry controls, one-tap starter prompts, clean Unicode math, resilient history & fallback model.',
+    accent: '#7c3aed',
   },
   {
-    badge: 'SECURITY',
-    title: 'Principal & VP User Provisioning',
-    detail: 'Direct Users & Logins tab to create accounts, issue copyable temp passwords (forced first-login change), reset links & revoke sessions.',
+    badge: 'ACCESS & LOGIN',
+    title: 'Provisioning & Instant Duty-Post Redirect',
+    detail: 'Principal/VP Users & Logins (temp passwords) plus immediate auto-redirect to the assigned portal after login or password change.',
     accent: COLORS.goldDark,
   },
   {
-    badge: 'GUIDES & API',
-    title: 'Role-Locked Guides & API v1 Controls',
-    detail: 'Public 8-page Navigation Guide vs. Super Admin-only 10-page Pitch Guide; Developer API app archiving, webhook pause/resume & secret rotation.',
-    accent: '#7c3aed',
+    badge: 'XAF & API v1',
+    title: 'XAF Default, Locked Guides & API v1',
+    detail: 'Platform-wide XAF default currency, public 8-page vs. Super Admin 10-page guides, app archiving & webhook secret rotation.',
+    accent: COLORS.emerald,
   },
 ];
 
@@ -318,10 +318,10 @@ function drawLatestUpdatesStrip(doc: PDFKit.PDFDocument, y: number) {
   doc.rect(MARGIN, y, CONTENT_W, 20).fill('#1e293b');
   doc.rect(MARGIN, y, 5, 20).fill(COLORS.gold);
   doc.fillColor(COLORS.gold).font('Helvetica-Bold').fontSize(7.6).text(
-    "LATEST PRODUCTION UPDATES  |  TIMETABLES, USER PROVISIONING & API v1",
+    "LATEST PRODUCTION UPDATES  |  STREAMING AI, DUTY-POST REDIRECT, XAF & TIMETABLES",
     MARGIN + 14,
     y + 6,
-    { width: CONTENT_W - 24, characterSpacing: 0.6 }
+    { width: CONTENT_W - 24, characterSpacing: 0.5 }
   );
 
   const cw = (CONTENT_W - 30) / 2;
@@ -473,7 +473,7 @@ function drawPortalsDirectoryPage(
     doc,
     kicker,
     'All 27 Dedicated Duty-Post Portals',
-    'Every employee, student, parent, and API partner signs in once and lands automatically in the workspace assigned to their role. Super Admins can customize permissions or create new duty posts anytime.',
+    'Every employee, student, parent, and API partner lands immediately inside their assigned workspace after login or first password change (27 system posts + 9 education-level posts). Super Admins can customize roles anytime.',
     48
   );
 
@@ -586,16 +586,16 @@ function drawClassroomAndAiPage(
       ],
     },
     {
-      tag: 'SMART AI ASSISTANTS',
+      tag: 'LIVE STREAMING AI',
       color: '#7c3aed',
-      title: 'Dedicated AI for Teachers & Students',
+      title: 'Fast Streaming AI for Teachers & Students',
       points: [
-        'Teacher Portal AI: lesson plans, quizzes, worked examples & rubrics',
-        'Student Portal AI: step-by-step explanations, study guides & revision help',
-        'Supports English & French academic terminology cleanly',
-        'Powered securely through server-side Gemini API proxy routes',
-        'API keys never exposed in the browser - strictly protected',
-        'Available across Nursery, Primary & Secondary levels',
+        'Sub-second live streaming replies with Stop & Retry controls',
+        'One-tap starter prompts for lesson plans, quizzes & study plans',
+        'Clean Unicode math & EN/FR bilingual terminology (no raw LaTeX)',
+        'Automatic fallback & non-fatal chat history saving for reliability',
+        'Fixed duty-post checks across Nursery, Primary & Secondary staff',
+        'Secured server-side Gemini proxy - API keys stay strictly private',
       ],
     },
   ];
@@ -647,7 +647,7 @@ function drawFinanceAndVerifyPage(
   );
 
   const flowSteps = [
-    { n: '1', title: 'Set Fee Schedules', desc: 'Configure Nursery, Primary & Secondary tuition, registration, exam, lab, transport & installment rules in XAF, USD, or EUR.', color: COLORS.blue },
+    { n: '1', title: 'Set Fee Schedules (XAF)', desc: 'Configure Nursery, Primary & Secondary tuition, registration, exam, lab, transport & installment rules in XAF (platform default currency).', color: COLORS.blue },
     { n: '2', title: 'Record & Verify Payments', desc: 'Accept Cash, Bank, MTN Mobile Money (MoMo) & Orange Money (OM). Parents submit references; Bursar reconciles & approves.', color: COLORS.emerald },
     { n: '3', title: 'Issue Numbered QR Receipts', desc: 'Every approved payment generates a unique receipt number & SHA-256 verification code ready to print or share.', color: COLORS.goldDark },
   ];
@@ -731,7 +731,7 @@ function drawCheatSheetsAndPwaPage(
         'Click Save Draft anytime; Submit once 100% complete',
         'Launch Live Virtual Classroom & full-screen whiteboard',
         'Record video + audio lessons to device for absent learners',
-        'Use AI Lesson Prep for lesson plans, exercises & quizzes',
+        'Use live-streaming AI Lesson Prep (starters, Stop/Retry, quizzes)',
         'Download personal A4 Landscape Timetable PDF anytime',
       ],
     },
@@ -745,7 +745,7 @@ function drawCheatSheetsAndPwaPage(
         'Join teacher live classes & view shared whiteboard notes',
         'Start or join Peer Study Rooms with classmates',
         'Download real past questions uploaded by the VP',
-        'Ask the AI Study Companion for clear explanations',
+        'Use live-streaming AI Tutor (starters, Unicode math & Stop/Retry)',
         'View fee statements & approved digital report cards',
         'Access securely on phone, tablet, or laptop',
       ],
@@ -997,15 +997,15 @@ export async function generateNavigationGuidePdf(): Promise<Buffer> {
     const setupSteps = [
       {
         step: 'STEP 1',
-        title: 'First Sign-In & Temporary Password Change',
+        title: 'First Sign-In, Password Change & Instant Redirect',
         where: 'Website -> School Login (/login)',
-        desc: 'Enter the email address and temporary password provided by your administrator or Super Admin. On your first login, you will be asked to enter and confirm a private new password before accessing the dashboard.',
+        desc: 'Sign in with the email and temporary password issued by your Principal, VP, or Super Admin. After setting your new private password, you are taken immediately to your assigned duty-post portal.',
       },
       {
         step: 'STEP 2',
-        title: 'Configure School Identity, Years & Terms',
+        title: 'Configure School Identity, Years & Terms (XAF)',
         where: 'Settings -> Branding, Academic Years & Terms',
-        desc: 'Upload your school crest, motto, ministry headers, default language (English, French, or Bilingual), currency, academic years, terms/sequences, and Nursery, Primary & Secondary class streams.',
+        desc: 'Upload your school crest, motto, ministry headers, default language (English, French, or Bilingual), XAF default currency, academic years, terms/sequences, and Nursery, Primary & Secondary class streams.',
       },
       {
         step: 'STEP 3',
@@ -1189,9 +1189,9 @@ export async function generatePresentationGuidePdf(): Promise<Buffer> {
       ['Report Cards', 'Days of manual Excel math, typos & printing delays', 'Automated CA + Exam (/100), weighted avg, rank & 1-click A4 PDF/Word'],
       ['Timetables', 'Double-booked teachers & messy paper wall charts', 'VP Builder (Mon-Sat), 3-way clash checks & A4 Landscape PDF downloads'],
       ['Fee Collection', 'Disputed cash books & fake paper receipts', 'MTN MoMo, Orange Money, Cash & Bank ledger with QR-verified receipts'],
-      ['User Access', 'Waiting on IT or shared weak staff passwords', 'Principal & VP Users & Logins tab with copyable temp passwords'],
+      ['User Access', 'Waiting on IT or wrong landing dashboards', 'Principal/VP Users & Logins + instant duty-post redirect on login'],
       ['Absent Students', 'Missed lessons lost forever when a child is sick', 'Live video class + offline recording + interactive whiteboard notes'],
-      ['Exam Prep', 'Students lack structured past questions', 'VP uploads real past papers + built-in AI study & lesson assistants'],
+      ['AI & Exam Prep', 'Slow study tools & missing past questions', 'VP past papers + sub-second live-streaming AI with starter prompts'],
     ];
 
     doc.rect(MARGIN, y, CONTENT_W, 24).fill(COLORS.navy);
@@ -1265,8 +1265,8 @@ export async function generatePresentationGuidePdf(): Promise<Buffer> {
 
     const launchSteps = [
       { step: 'STEP 1', title: 'Subscribe & Verify MoMo / OM Payment', where: 'Pricing -> Choose Plan -> Submit Proof', desc: 'Approve the payment reference to provision the isolated school tenant and issue an official KRR Subscription Receipt.' },
-      { step: 'STEP 2', title: 'Principal First Login & Password Setup', where: 'School Login (/login) -> Set New Password', desc: 'Principal signs in using the temporary password from Super Admin and sets their private strong password immediately.' },
-      { step: 'STEP 3', title: 'Configure Branding, Terms & Classes', where: 'School Settings | Levels & Terms', desc: 'Upload logo, motto, ministry headers, bilingual language mode, currency, and Nursery, Primary & Secondary class streams.' },
+      { step: 'STEP 2', title: 'First Login, Password & Duty-Post Redirect', where: 'School Login (/login) -> Set New Password', desc: 'Sign in with the temporary password, set a private strong password, and land immediately inside your assigned duty-post portal (all 27 system + 9 level posts).' },
+      { step: 'STEP 3', title: 'Configure Branding, Terms & XAF Defaults', where: 'School Settings | Levels & Terms', desc: 'Upload logo, motto, ministry headers, bilingual language mode, XAF platform-default currency, and Nursery, Primary & Secondary class streams.' },
       { step: 'STEP 4', title: 'Principal & VP Provision Users & Temp Passwords', where: 'Principal / VP -> Users & Logins', desc: 'Create staff, teacher, student & parent logins with auto-generated copyable temporary passwords (forced first-login change), reset links & session revocation - Super Admin protected.' },
       { step: 'STEP 5', title: 'Enroll Students & Publish Teaching Timetables', where: 'Student Directory | VP -> Timetable Builder', desc: 'Enroll real learners across Nursery, Primary & Secondary, then publish clash-checked Mon-Sat timetables downloadable as A4 Landscape PDFs in VP, Teacher & Student portals.' },
       { step: 'STEP 6', title: 'Marks Entry, Approval & Report Studio', where: 'Enter All Marks -> Live Results -> Studio', desc: 'Submit complete CA & Exam (/100) marks, approve official report card snapshots, and export QR-verified PDF or Word files.' },
