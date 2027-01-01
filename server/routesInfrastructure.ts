@@ -1953,7 +1953,7 @@ export function buildInfrastructureRouter(): Router {
           };
           await tx.execute(
             `INSERT INTO schools (id, tenant_code, name, short_name, motto, email, phone, website, country, default_language, allowed_languages_json, report_card_language_mode, default_currency, currency_display_format, allowed_currencies_json, multi_currency_enabled, decimal_precision, locale, is_initialized, status, payload_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'https://krrglobal.online', 'CM', 'en', '["en","fr"]', 'bilingual', 'XAF', 'FCFA', '["XAF","USD","EUR"]', 0, 0, 'fr-CM', 1, 'active', ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'https://krrglobal.online', 'CM', 'en', '["en","fr"]', 'bilingual', 'XAF', 'FCFA', '["XAF"]', 0, 0, 'fr-CM', 1, 'active', ?, ?, ?)`,
             [
               provisionedSchoolId, tenantCode, schoolObj.name, schoolObj.shortName, schoolObj.motto,
               sub.contact_email, sub.contact_phone, JSON.stringify(schoolObj), now, now,

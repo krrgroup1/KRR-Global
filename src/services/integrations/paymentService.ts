@@ -36,7 +36,7 @@ export class StripePaymentService implements IPaymentService {
     return {
       success: true,
       amount: 1500,
-      currency: 'USD',
+      currency: 'XAF',
       status: 'succeeded',
       reference,
       paidAt: new Date().toISOString(),
@@ -72,7 +72,7 @@ export class FlutterwavePaymentService implements IPaymentService {
     return {
       success: true,
       amount: 1500,
-      currency: 'USD',
+      currency: 'XAF',
       status: 'succeeded',
       reference,
       paidAt: new Date().toISOString(),

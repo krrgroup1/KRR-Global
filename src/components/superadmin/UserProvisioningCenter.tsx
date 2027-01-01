@@ -109,9 +109,12 @@ export const UserProvisioningCenter: React.FC<UserProvisioningCenterProps> = ({ 
       }
 
       const res = await apiClient.post('/users/provision', payload);
+      const resolvedPortalLabel = res.portalResolution?.routeSlug
+        ? `${res.portalResolution.dutyPostName || res.user.dutyPostCode} (${res.portalResolution.routeSlug})`
+        : res.portalResolution?.assignedPortal || 'portal_admin';
       setActivationNotice({
         email: res.user.email,
-        portal: res.portalResolution?.assignedPortal || 'portal_admin',
+        portal: resolvedPortalLabel,
         emailDelivered: Boolean(res.emailDelivered),
         expiresAt: res.expiresAt,
         temporaryPassword: res.temporaryPassword,
@@ -493,7 +496,7 @@ export const UserProvisioningCenter: React.FC<UserProvisioningCenterProps> = ({ 
                   .filter((dp) => dp.code !== 'super_admin')
                   .map((dp) => (
                     <option key={dp.id} value={dp.code}>
-                      {dp.name} ({dp.code})
+                      {dp.name} ({dp.code}) {dp.route_slug ? `→ ${dp.route_slug}` : ''}
                     </option>
                   ))}
               </select>

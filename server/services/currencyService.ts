@@ -40,7 +40,7 @@ export async function getSchoolCurrencyPolicy(schoolId: string): Promise<SchoolC
   }
 
   const country = String(row.country || 'CM').toUpperCase();
-  const defaultCurrency = row.default_currency || (country === 'CM' ? 'XAF' : 'USD');
+  const defaultCurrency = row.default_currency || 'XAF';
   return {
     schoolId: row.id,
     country,
@@ -53,7 +53,7 @@ export async function getSchoolCurrencyPolicy(schoolId: string): Promise<SchoolC
       : defaultCurrency === 'XAF'
       ? 0
       : 2,
-    locale: row.locale || (country === 'CM' ? 'fr-CM' : 'en-US'),
+    locale: row.locale || 'fr-CM',
   };
 }
 

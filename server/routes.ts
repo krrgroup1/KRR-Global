@@ -356,7 +356,7 @@ export function buildCoreRouter(): Router {
           } catch {
             allowedLanguages = ['en', 'fr'];
           }
-          let allowedCurrencies: string[] = ['XAF', 'USD', 'EUR'];
+          let allowedCurrencies: string[] = ['XAF'];
           try {
             allowedCurrencies = JSON.parse(r.allowed_currencies_json || '["XAF"]');
           } catch {
@@ -1193,8 +1193,41 @@ export function buildCoreRouter(): Router {
         details: 'User completed password change and invalidated prior sessions.',
       });
 
-      const updatedUser = sanitizeUserRow(await dbQueryOne('SELECT * FROM users WHERE id = ?', [row.id]));
-      res.json({ ok: true, user: updatedUser });
+      const updatedUser = sanitizeUserRow(await dbQueryOne('SELECT * FROM users WHERE id = ?', [row.id]))!;
+      const isPlatformSA = await isPlatformSuperAdminEmail(updatedUser.email);
+      const safeUpdatedUser = {
+        ...updatedUser,
+        isPlatformSuperAdmin: isPlatformSA,
+      };
+      if (isPlatformSA) {
+        safeUpdatedUser.role = 'super_admin';
+        safeUpdatedUser.dutyPostCode = 'super_admin';
+      }
+      const [perms, portalResolution] = await Promise.all([
+        resolveUserPermissions(safeUpdatedUser.schoolId, safeUpdatedUser),
+        resolveDutyPostPortal(
+          safeUpdatedUser.schoolId,
+          isPlatformSA ? 'super_admin' : safeUpdatedUser.dutyPostCode,
+          safeUpdatedUser
+        ),
+      ]);
+      let rawSubState: any = null;
+      try {
+        rawSubState = await syncAndGetSchoolSubscriptionState(safeUpdatedUser.schoolId);
+      } catch {
+        rawSubState = null;
+      }
+      const subscriptionState =
+        rawSubState && (isPlatformSA || safeUpdatedUser.role === 'developer')
+          ? { ...rawSubState, isBlocked: false }
+          : rawSubState;
+      res.json({
+        ok: true,
+        user: safeUpdatedUser,
+        permissions: serializePermissionMatrix(perms),
+        portalResolution,
+        ...(subscriptionState ? { subscriptionState } : {}),
+      });
     } catch (err) {
       next(err);
     }

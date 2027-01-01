@@ -90,6 +90,15 @@ const STATIC_PORTAL_ROUTE_MAP: Record<string, { portalId: string; label: string 
   '/developer': { portalId: 'portal_developer', label: 'Developer Marketplace Portal' },
   '/developers': { portalId: 'portal_developer', label: 'Developer Marketplace Portal' },
   '/marketplace': { portalId: 'portal_developer', label: 'Developer Marketplace Portal' },
+  '/proprietor': { portalId: 'portal_principal', label: 'School Proprietor Portal' },
+  '/head-teacher': { portalId: 'portal_principal', label: 'Head Teacher Portal' },
+  '/nursery-coordinator': { portalId: 'portal_academic_coordinator', label: 'Nursery Coordinator Portal' },
+  '/primary-coordinator': { portalId: 'portal_academic_coordinator', label: 'Primary Coordinator Portal' },
+  '/nursery-teacher': { portalId: 'portal_teacher', label: 'Nursery Teacher Portal' },
+  '/primary-teacher': { portalId: 'portal_teacher', label: 'Primary Teacher Portal' },
+  '/secondary-teacher': { portalId: 'portal_teacher', label: 'Secondary Teacher Portal' },
+  '/class-teacher': { portalId: 'portal_teacher', label: 'Class Teacher Portal' },
+  '/subject-teacher': { portalId: 'portal_teacher', label: 'Subject Teacher Portal' },
 };
 
 const PORTAL_TO_DEFAULT_SLUG: Record<string, string> = {
@@ -231,11 +240,16 @@ function MainApp() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Load dynamic configured portal route slugs
+  // Load dynamic configured portal route slugs for the active authenticated school (or selected tenant)
+  const activePortalSchoolId =
+    isAuthenticated && currentUser?.schoolId && currentUser.schoolId !== 'platform'
+      ? currentUser.schoolId
+      : currentSchool.id;
+
   useEffect(() => {
     let active = true;
     apiClient
-      .get(`/public/portal-context?schoolId=${encodeURIComponent(currentSchool.id)}`)
+      .get(`/public/portal-context?schoolId=${encodeURIComponent(activePortalSchoolId)}`)
       .then((res) => {
         if (active && Array.isArray(res?.portals)) {
           setDynamicPortals(res.portals);
@@ -245,7 +259,7 @@ function MainApp() {
     return () => {
       active = false;
     };
-  }, [currentSchool.id]);
+  }, [activePortalSchoolId]);
 
   // Combined route lookup for static + Super Admin custom duty-post portals
   const portalRouteIndex = useMemo(() => {
@@ -264,7 +278,7 @@ function MainApp() {
     return map;
   }, [dynamicPortals]);
 
-  // Automatic Duty-Post Portal Redirection upon login and Logout reset to /login
+  // Automatic Duty-Post Portal Redirection upon login, after temp password change, and logout reset to /login
   useEffect(() => {
     const wasAuth = prevAuthRef.current;
     prevAuthRef.current = isAuthenticated;
@@ -275,33 +289,34 @@ function MainApp() {
       setActivePortal(assigned);
       setAuthUtilityState(null);
 
-      // Update browser path to match assigned portal unless already on a matching portal route
+      // Update browser path immediately to match assigned duty post unless already on a matching portal route
       const currentEntry = portalRouteIndex.get(currentPath.toLowerCase());
       const alreadyMatchesAssigned = currentEntry?.portalId === assigned;
       if (!alreadyMatchesAssigned) {
-        const targetSlug =
-          portalResolution.routeSlug || PORTAL_TO_DEFAULT_SLUG[assigned] || '/admin';
+        const rawSlug = portalResolution.routeSlug || PORTAL_TO_DEFAULT_SLUG[assigned] || '/admin';
+        const targetSlug = rawSlug.startsWith('/') ? rawSlug : `/${rawSlug}`;
         navigatePath(targetSlug);
       }
     } else if (wasAuth && !isAuthenticated) {
       // Returned to signed-out state: cleanly navigate to /login
       navigatePath('/login');
     }
-  }, [isAuthenticated, currentUser?.id, portalResolution?.assignedPortal]);
+  }, [isAuthenticated, currentUser?.id, mustChangePassword, portalResolution?.assignedPortal, portalResolution?.routeSlug]);
 
   // Keep authenticated users who hit / or /login cleanly inside their exclusive portal route
   useEffect(() => {
-    if (!isAuthenticated || !portalResolution?.assignedPortal) return;
+    if (!isAuthenticated || mustChangePassword || !portalResolution?.assignedPortal) return;
     if (currentPath === '/' || currentPath === '/login') {
       const assigned = portalResolution.assignedPortal;
-      const targetSlug = portalResolution.routeSlug || PORTAL_TO_DEFAULT_SLUG[assigned] || '/admin';
+      const rawSlug = portalResolution.routeSlug || PORTAL_TO_DEFAULT_SLUG[assigned] || '/admin';
+      const targetSlug = rawSlug.startsWith('/') ? rawSlug : `/${rawSlug}`;
       setActiveTab(assigned);
       setActivePortal(assigned);
       if (targetSlug !== currentPath) {
         navigatePath(targetSlug);
       }
     }
-  }, [isAuthenticated, currentPath, portalResolution?.assignedPortal, portalResolution?.routeSlug]);
+  }, [isAuthenticated, mustChangePassword, currentPath, portalResolution?.assignedPortal, portalResolution?.routeSlug]);
 
   // Sync URL cleanly when switching top-level portals inside authenticated shell
   const handleNavigateTab = (nextTab: string) => {
@@ -505,7 +520,8 @@ function MainApp() {
     currentPath !== '/' &&
     currentPath !== '/login' &&
     !matchedAuthenticatedPortal &&
-    !isPublicSitePath(currentPath)
+    !isPublicSitePath(currentPath) &&
+    currentPath.toLowerCase() !== homeSlug.toLowerCase()
   ) {
     return (
       <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">

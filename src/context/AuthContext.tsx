@@ -165,6 +165,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const res = await apiClient.post('/auth/change-password', { currentPassword, newPassword });
     const mapped = mapServerUser(res.user);
     setCurrentUser(mapped);
+    setActiveRole(mapped.role);
+    if (res.permissions) setPermissions(res.permissions);
+    if (res.portalResolution) {
+      setPortalResolution(res.portalResolution);
+      setActivePortal(res.portalResolution.assignedPortal || 'portal_admin');
+    }
+    if (res.subscriptionState !== undefined) {
+      setSubscriptionState(res.subscriptionState);
+    }
     setMustChangePassword(false);
   };
 

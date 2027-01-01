@@ -205,7 +205,7 @@ export const ReportCardStudio: React.FC = () => {
           reportCardLanguageMode: govRes.school.reportCardLanguageMode || 'bilingual',
           defaultCurrency: govRes.school.defaultCurrency || 'XAF',
           currencyDisplayFormat: govRes.school.currencyDisplayFormat || 'FCFA',
-          allowedCurrencies: govRes.school.allowedCurrencies || ['XAF', 'USD', 'EUR'],
+          allowedCurrencies: govRes.school.allowedCurrencies || ['XAF'],
           multiCurrencyEnabled: Boolean(govRes.school.multiCurrencyEnabled),
           decimalPrecision: govRes.school.decimalPrecision ?? 0,
           locale: govRes.school.locale || 'fr-CM',
@@ -1126,7 +1126,7 @@ export const ReportCardStudio: React.FC = () => {
                   }}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
                 >
-                  {(currencies.length > 0 ? currencies : [{ code: 'XAF', name: 'CFA Franc' }, { code: 'USD', name: 'US Dollar' }]).map((c) => (
+                  {(currencies.length > 0 ? currencies : [{ code: 'XAF', name: 'CFA Franc (XAF)' }]).map((c) => (
                     <option key={c.code} value={c.code}>{c.code} — {c.name}</option>
                   ))}
                 </select>
