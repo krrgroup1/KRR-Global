@@ -29,6 +29,9 @@ import {
   XCircle,
   ScanLine,
   Upload,
+  Eye,
+  History,
+  X,
 } from 'lucide-react';
 import { OfficialReceiptModal } from '../common/OfficialPrintModals.tsx';
 import { ReportCardExportPanel } from '../reportcards/ReportCardExportPanel.tsx';
@@ -82,6 +85,14 @@ export const BursarPortal: React.FC<{ onNavigate: (tab: string) => void }> = ({ 
   const [refundAmount, setRefundAmount] = useState('');
   const [rejectTarget, setRejectTarget] = useState<any | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [rejectInternalNotes, setRejectInternalNotes] = useState('');
+  const [verifSearch, setVerifSearch] = useState('');
+  const [verifStatusFilter, setVerifStatusFilter] = useState<'queue' | 'all' | 'pending_bursar_approval' | 'under_review' | 'approved' | 'rejected'>('queue');
+  const [verifDateFrom, setVerifDateFrom] = useState('');
+  const [verifDateTo, setVerifDateTo] = useState('');
+  const [evidenceModal, setEvidenceModal] = useState<any | null>(null);
+  const [reviewModal, setReviewModal] = useState<{ payment: any; internalNotes: string } | null>(null);
+  const [historyModal, setHistoryModal] = useState<{ payment: any; history: any[]; internalReviewNotes: string } | null>(null);
   const [adjTarget, setAdjTarget] = useState<any | null>(null);
   const [adjForm, setAdjForm] = useState({ adjustmentType: 'Scholarship / Merit Aid', amount: '', reason: '' });
   const [summaryReport, setSummaryReport] = useState<any | null>(null);
@@ -240,25 +251,76 @@ export const BursarPortal: React.FC<{ onNavigate: (tab: string) => void }> = ({ 
     }
   };
 
-  const handleVerifyPayment = async (paymentId: string, action: 'approve' | 'reject', reason?: string) => {
+  const handleVerifyPayment = async (
+    paymentId: string,
+    action: 'approve' | 'reject',
+    reason?: string,
+    internalNotes?: string
+  ) => {
     setStatusMsg(null);
+    if (action === 'reject' && (!reason || reason.trim().length < 3)) {
+      setStatusMsg({ type: 'err', text: 'A clear rejection reason (minimum 3 characters) is required.' });
+      return;
+    }
     try {
       const res = await apiClient.patch(`/finance/payments/${paymentId}/verify`, {
         action,
-        rejectionReason: reason,
+        rejectionReason: reason?.trim(),
+        internalNotes: internalNotes?.trim(),
       });
       setStatusMsg({
         type: 'ok',
         text:
           action === 'approve'
             ? `Verified & approved! Official receipt ${res.payment?.receipt_number || ''} issued and invoice balance updated.`
-            : 'Pending payment rejected and parent notified.',
+            : 'Payment submission rejected and parent notified.',
       });
       setRejectTarget(null);
       setRejectReason('');
+      setRejectInternalNotes('');
       await load();
     } catch (err: any) {
       setStatusMsg({ type: 'err', text: err.message || 'Verification failed.' });
+    }
+  };
+
+  const handleOpenEvidence = async (payment: any) => {
+    setStatusMsg(null);
+    try {
+      const res = await apiClient.get(`/finance/payments/${payment.id}/evidence`);
+      setEvidenceModal({ payment, ...res });
+    } catch (err: any) {
+      setStatusMsg({ type: 'err', text: err.message || 'Unable to load proof of payment.' });
+    }
+  };
+
+  const handleStartReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reviewModal) return;
+    setStatusMsg(null);
+    try {
+      await apiClient.patch(`/finance/payments/${reviewModal.payment.id}/review`, {
+        internalNotes: reviewModal.internalNotes,
+      });
+      setStatusMsg({ type: 'ok', text: `Payment ${reviewModal.payment.receipt_number} marked Under Review.` });
+      setReviewModal(null);
+      await load();
+    } catch (err: any) {
+      setStatusMsg({ type: 'err', text: err.message || 'Unable to mark payment under review.' });
+    }
+  };
+
+  const handleOpenHistory = async (payment: any) => {
+    setStatusMsg(null);
+    try {
+      const res = await apiClient.get(`/finance/payments/${payment.id}/history`);
+      setHistoryModal({
+        payment,
+        history: res.history || [],
+        internalReviewNotes: res.internalReviewNotes || '',
+      });
+    } catch (err: any) {
+      setStatusMsg({ type: 'err', text: err.message || 'Unable to load payment history.' });
     }
   };
 
@@ -349,7 +411,52 @@ export const BursarPortal: React.FC<{ onNavigate: (tab: string) => void }> = ({ 
     }
   };
 
-  const pendingApprovals = payments.filter((p) => p.approval_status === 'pending_bursar_approval');
+  const pendingApprovals = payments.filter(
+    (p) => p.approval_status === 'pending_bursar_approval' || p.approval_status === 'under_review'
+  );
+  const submittedOnlyCount = payments.filter((p) => p.approval_status === 'pending_bursar_approval').length;
+  const underReviewCount = payments.filter((p) => p.approval_status === 'under_review').length;
+  const approvedCount = payments.filter((p) => p.approval_status === 'approved').length;
+  const rejectedCount = payments.filter((p) => p.approval_status === 'rejected').length;
+  const totalSubmittedAmt = payments
+    .filter((p) => p.entry_type === 'payment')
+    .reduce((s, p) => s + Number(p.amount || 0), 0);
+  const totalVerifiedAmt = payments
+    .filter((p) => p.entry_type === 'payment' && p.approval_status === 'approved')
+    .reduce((s, p) => s + Number(p.amount || 0), 0);
+
+  const methodTotals = payments
+    .filter((p) => p.entry_type === 'payment')
+    .reduce<Record<string, number>>((acc, p) => {
+      const key = String(p.payment_method || 'other').toUpperCase();
+      acc[key] = (acc[key] || 0) + Number(p.amount || 0);
+      return acc;
+    }, {});
+
+  const filteredVerificationRows = payments
+    .filter((p) => p.entry_type === 'payment')
+    .filter((p) => {
+      if (verifStatusFilter === 'queue') {
+        return p.approval_status === 'pending_bursar_approval' || p.approval_status === 'under_review';
+      }
+      if (verifStatusFilter !== 'all') {
+        return p.approval_status === verifStatusFilter;
+      }
+      return true;
+    })
+    .filter((p) => {
+      const q = verifSearch.trim().toLowerCase();
+      if (!q) return true;
+      return [p.student_name, p.admission_number, p.reference_code, p.receipt_number, p.invoice_number, p.payer_phone]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q));
+    })
+    .filter((p) => {
+      const d = String(p.payment_date || p.created_at || '').slice(0, 10);
+      if (verifDateFrom && d < verifDateFrom) return false;
+      if (verifDateTo && d > verifDateTo) return false;
+      return true;
+    });
 
   const exportCashbook = () => {
     downloadCsv(
@@ -462,67 +569,226 @@ export const BursarPortal: React.FC<{ onNavigate: (tab: string) => void }> = ({ 
       </div>
 
       {tab === 'verification' && (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Clock className="w-4 h-4 text-amber-600" />
-                Remote Parent Payment Verification Queue ({pendingApprovals.length} pending)
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Parent submissions remain Acknowledgements only until the Bursar verifies merchant settlement and approves the receipt.
-              </p>
+        <div className="space-y-4">
+          {/* Verification Summary Counters */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            <div className="bg-white border border-amber-200 rounded-xl p-3.5">
+              <div className="text-[11px] font-semibold text-amber-800">Submitted (Pending)</div>
+              <div className="text-2xl font-bold text-amber-900 tabular-nums mt-0.5">{submittedOnlyCount}</div>
+            </div>
+            <div className="bg-white border border-blue-200 rounded-xl p-3.5">
+              <div className="text-[11px] font-semibold text-blue-800">Under Review</div>
+              <div className="text-2xl font-bold text-blue-900 tabular-nums mt-0.5">{underReviewCount}</div>
+            </div>
+            <div className="bg-white border border-emerald-200 rounded-xl p-3.5">
+              <div className="text-[11px] font-semibold text-emerald-800">Verified</div>
+              <div className="text-2xl font-bold text-emerald-900 tabular-nums mt-0.5">{approvedCount}</div>
+            </div>
+            <div className="bg-white border border-rose-200 rounded-xl p-3.5">
+              <div className="text-[11px] font-semibold text-rose-800">Rejected</div>
+              <div className="text-2xl font-bold text-rose-900 tabular-nums mt-0.5">{rejectedCount}</div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 col-span-2 sm:col-span-1">
+              <div className="text-[11px] font-semibold text-slate-600">Submitted vs Verified</div>
+              <div className="text-xs font-bold text-slate-900 tabular-nums mt-1">
+                {formatSchoolMoney(totalVerifiedAmt)} / {formatSchoolMoney(totalSubmittedAmt)}
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+                {Object.entries(methodTotals)
+                  .slice(0, 3)
+                  .map(([m, amt]) => `${m}: ${Math.round(amt).toLocaleString()}`)
+                  .join(' · ') || 'No submissions'}
+              </div>
             </div>
           </div>
-          <div className="divide-y divide-slate-100">
-            {pendingApprovals.map((p) => (
-              <div key={p.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50">
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-bold text-slate-900">{p.student_name}</span>
-                    <span className="font-mono text-xs bg-slate-100 px-2 py-0.5 rounded">{p.receipt_number}</span>
-                    <span className="text-[11px] font-semibold uppercase px-2 py-0.5 rounded bg-amber-100 text-amber-900">
-                      {p.provider_status || 'pending_provider_confirmation'}
-                    </span>
-                  </div>
-                  <div className="text-xs text-slate-600 mt-1">
-                    Invoice: <strong className="font-mono">{p.invoice_number}</strong> · Amount:{' '}
-                    <strong className="text-slate-900">{p.currency} {Number(p.amount).toLocaleString()}</strong> · Channel:{' '}
-                    <strong className="uppercase">{p.payment_method}</strong> · Ref:{' '}
-                    <strong className="font-mono text-blue-800">{p.reference_code}</strong>
-                  </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    Submitted by {p.recorded_by_name} on {p.created_at.slice(0, 16).replace('T', ' ')} {p.notes ? `· ${p.notes}` : ''}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleVerifyPayment(p.id, 'approve')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Approve & Issue Receipt
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRejectTarget(p);
-                      setRejectReason('');
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100"
-                  >
-                    <XCircle className="w-3.5 h-3.5" />
-                    Reject
-                  </button>
+                  <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-amber-600" />
+                    Bursar Payment Evidence &amp; Verification Workspace
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Inspect proof-of-payment files, record internal audit notes, approve official QR receipts, or reject with a mandatory reason.
+                  </p>
                 </div>
               </div>
-            ))}
-            {pendingApprovals.length === 0 && (
-              <div className="p-8 text-center text-xs text-slate-500">
-                No remote parent payments are currently awaiting Bursar verification.
+
+              {/* Search & Filters */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={verifSearch}
+                    onChange={(e) => setVerifSearch(e.target.value)}
+                    placeholder="Search student, admission #, ref..."
+                    className="w-full pl-8 pr-3 py-1.5 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <select
+                  value={verifStatusFilter}
+                  onChange={(e) => setVerifStatusFilter(e.target.value as any)}
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="queue">Active Queue ({pendingApprovals.length})</option>
+                  <option value="pending_bursar_approval">Submitted Only ({submittedOnlyCount})</option>
+                  <option value="under_review">Under Review ({underReviewCount})</option>
+                  <option value="approved">Verified ({approvedCount})</option>
+                  <option value="rejected">Rejected ({rejectedCount})</option>
+                  <option value="all">All Submissions</option>
+                </select>
+                <input
+                  type="date"
+                  value={verifDateFrom}
+                  onChange={(e) => setVerifDateFrom(e.target.value)}
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg"
+                  title="From date"
+                />
+                <input
+                  type="date"
+                  value={verifDateTo}
+                  onChange={(e) => setVerifDateTo(e.target.value)}
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg"
+                  title="To date"
+                />
               </div>
-            )}
+            </div>
+
+            <div className="divide-y divide-slate-100">
+              {filteredVerificationRows.map((p) => {
+                const rawSt = String(p.approval_status || 'pending_bursar_approval');
+                const badgeClass =
+                  rawSt === 'approved'
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : rawSt === 'rejected'
+                      ? 'bg-rose-100 text-rose-800'
+                      : rawSt === 'under_review'
+                        ? 'bg-blue-100 text-blue-800'
+                        : 'bg-amber-100 text-amber-900';
+                const badgeLabel =
+                  rawSt === 'approved'
+                    ? 'Verified'
+                    : rawSt === 'rejected'
+                      ? 'Rejected'
+                      : rawSt === 'under_review'
+                        ? 'Under Review'
+                        : 'Submitted';
+                return (
+                  <div key={p.id} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-50">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-slate-900">{p.student_name}</span>
+                        {p.admission_number && (
+                          <span className="font-mono text-[11px] text-slate-500">({p.admission_number})</span>
+                        )}
+                        <span className="font-mono text-xs bg-slate-100 px-2 py-0.5 rounded">{p.receipt_number}</span>
+                        <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${badgeClass}`}>
+                          {badgeLabel}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-600">
+                        Invoice: <strong className="font-mono">{p.invoice_number}</strong> · Amount:{' '}
+                        <strong className="text-slate-900">{p.currency} {Number(p.amount).toLocaleString()}</strong> · Channel:{' '}
+                        <strong className="uppercase">{p.payment_provider || p.payment_method}</strong> · Ref:{' '}
+                        <strong className="font-mono text-blue-800">{p.reference_code || '—'}</strong>
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Paid: <strong>{p.payment_date || String(p.created_at || '').slice(0, 10)}</strong>
+                        {p.payer_phone ? ` · Payer Phone: ${p.payer_phone}` : ''}
+                        {p.merchant_account ? ` · Merchant: ${p.merchant_account}` : ''}
+                        {p.evidence_file_name ? ` · Proof: ${p.evidence_file_name}` : ''}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Submitted by {p.recorded_by_name} on {String(p.created_at || '').slice(0, 16).replace('T', ' ')}
+                        {p.notes ? ` · ${p.notes}` : ''}
+                      </div>
+                      {rawSt === 'rejected' && p.rejection_reason && (
+                        <div className="text-[11px] text-rose-700 font-medium">Rejection Reason: {p.rejection_reason}</div>
+                      )}
+                      {p.internal_review_notes && (
+                        <div className="text-[11px] text-blue-800 bg-blue-50 border border-blue-100 px-2 py-1 rounded inline-block">
+                          Internal Note: {p.internal_review_notes}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {p.evidence_file_id && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEvidence(p)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-800 text-xs font-semibold hover:bg-blue-100"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          View Evidence
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleOpenHistory(p)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100"
+                      >
+                        <History className="w-3.5 h-3.5" />
+                        History
+                      </button>
+                      {(rawSt === 'pending_bursar_approval' || rawSt === 'under_review') && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReviewModal({
+                                payment: p,
+                                internalNotes: p.internal_review_notes || '',
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-100"
+                          >
+                            {rawSt === 'under_review' ? 'Update Notes' : 'Start Review'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleVerifyPayment(p.id, 'approve')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Approve &amp; Issue Receipt
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRejectTarget(p);
+                              setRejectReason('');
+                              setRejectInternalNotes(p.internal_review_notes || '');
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            Reject
+                          </button>
+                        </>
+                      )}
+                      {rawSt === 'approved' && (
+                        <button
+                          type="button"
+                          onClick={() => setReceiptModal(p)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+                        >
+                          <Receipt className="w-3.5 h-3.5" />
+                          QR Receipt
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+              {filteredVerificationRows.length === 0 && (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  No payment submissions match the selected status and filter criteria.
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1332,29 +1598,180 @@ export const BursarPortal: React.FC<{ onNavigate: (tab: string) => void }> = ({ 
       {/* Reject Pending Parent Payment Modal */}
       {rejectTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-5 space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl">
             <h3 className="text-base font-bold text-slate-900">Reject Payment Submission</h3>
             <p className="text-xs text-slate-600">
-              Rejecting <strong>{rejectTarget.receipt_number}</strong> (Ref: {rejectTarget.reference_code}). The parent will be notified and invoice balance will remain unchanged.
+              Rejecting <strong>{rejectTarget.receipt_number}</strong> (Ref: {rejectTarget.reference_code}). The parent will see the rejection reason and invoice balance will remain unchanged.
             </p>
-            <textarea
-              rows={3}
-              value={rejectReason}
-              onChange={(e) => setRejectReason(e.target.value)}
-              placeholder="Explain why reference could not be matched..."
-              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            />
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Rejection Reason (visible to parent) *
+              </label>
+              <textarea
+                rows={3}
+                required
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="Explain clearly why the transaction reference or evidence could not be verified..."
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Internal Review Notes (staff only — never shown to parents)
+              </label>
+              <textarea
+                rows={2}
+                value={rejectInternalNotes}
+                onChange={(e) => setRejectInternalNotes(e.target.value)}
+                placeholder="Merchant statement check details or follow-up notes..."
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setRejectTarget(null)} className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg">
+              <button
+                type="button"
+                onClick={() => {
+                  setRejectTarget(null);
+                  setRejectReason('');
+                  setRejectInternalNotes('');
+                }}
+                className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg"
+              >
                 Cancel
               </button>
               <button
                 type="button"
-                onClick={() => handleVerifyPayment(rejectTarget.id, 'reject', rejectReason)}
-                className="px-4 py-1.5 text-xs font-bold bg-rose-600 text-white rounded-lg"
+                disabled={rejectReason.trim().length < 3}
+                onClick={() => handleVerifyPayment(rejectTarget.id, 'reject', rejectReason, rejectInternalNotes)}
+                className="px-4 py-1.5 text-xs font-bold bg-rose-600 text-white rounded-lg disabled:opacity-50"
               >
                 Confirm Rejection
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Evidence Preview Modal */}
+      {evidenceModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 truncate">
+                  Proof of Payment — {evidenceModal.fileName}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {evidenceModal.payment.student_name} · Ref: <span className="font-mono">{evidenceModal.payment.reference_code}</span> ·{' '}
+                  {(Number(evidenceModal.fileSize || 0) / 1024).toFixed(1)} KB · Uploaded by {evidenceModal.uploadedByName}
+                </p>
+              </div>
+              <button type="button" onClick={() => setEvidenceModal(null)} className="p-1 rounded hover:bg-slate-100">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {String(evidenceModal.mimeType || '').startsWith('image/') ? (
+              <img
+                src={evidenceModal.url}
+                alt={evidenceModal.fileName}
+                className="max-h-[60vh] w-auto mx-auto rounded-lg border border-slate-200 object-contain"
+              />
+            ) : (
+              <div className="p-6 text-center bg-slate-50 rounded-lg border border-slate-200 space-y-2">
+                <FileText className="w-8 h-8 text-blue-700 mx-auto" />
+                <p className="text-xs text-slate-700">PDF proof of payment document ready for review or download.</p>
+              </div>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              <a
+                href={evidenceModal.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3.5 py-1.5 bg-blue-700 hover:bg-blue-800 text-white rounded-lg text-xs font-semibold"
+              >
+                Open / Download Evidence
+              </a>
+              <button
+                type="button"
+                onClick={() => setEvidenceModal(null)}
+                className="px-3.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Start Review / Internal Notes Modal */}
+      {reviewModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form onSubmit={handleStartReview} className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl">
+            <h3 className="text-base font-bold text-slate-900">Bursar Review Notes</h3>
+            <p className="text-xs text-slate-600">
+              Marking <strong>{reviewModal.payment.receipt_number}</strong> ({reviewModal.payment.student_name}) as{' '}
+              <strong>Under Review</strong>. Internal notes are strictly hidden from parents.
+            </p>
+            <textarea
+              rows={4}
+              value={reviewModal.internalNotes}
+              onChange={(e) => setReviewModal({ ...reviewModal, internalNotes: e.target.value })}
+              placeholder="Record merchant reconciliation check, statement line ID, or questions..."
+              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setReviewModal(null)} className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg">
+                Cancel
+              </button>
+              <button type="submit" className="px-4 py-1.5 text-xs font-bold bg-blue-700 text-white rounded-lg hover:bg-blue-800">
+                Save &amp; Mark Under Review
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Payment Status History Modal */}
+      {historyModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full p-5 space-y-4 shadow-xl max-h-[85vh] overflow-y-auto">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-2.5">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Verification &amp; Status History</h3>
+                <p className="text-[11px] text-slate-500">
+                  {historyModal.payment.receipt_number} · {historyModal.payment.student_name}
+                </p>
+              </div>
+              <button type="button" onClick={() => setHistoryModal(null)} className="p-1 rounded hover:bg-slate-100">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2.5">
+              {historyModal.history.map((h) => (
+                <div key={h.id} className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold uppercase text-slate-900">
+                      {h.fromStatus ? `${h.fromStatus} → ` : ''}{h.toStatus}
+                    </span>
+                    <span className="text-[10px] text-slate-500 tabular-nums">
+                      {String(h.createdAt || '').slice(0, 16).replace('T', ' ')}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    By <strong>{h.actorName || 'System'}</strong> ({h.actorRole || 'staff'})
+                  </div>
+                  {h.reason && <div className="text-slate-800">{h.reason}</div>}
+                  {h.internalNotes && (
+                    <div className="text-[11px] text-blue-800 bg-blue-50 border border-blue-100 rounded px-2 py-1">
+                      Internal Note: {h.internalNotes}
+                    </div>
+                  )}
+                </div>
+              ))}
+              {historyModal.history.length === 0 && (
+                <p className="text-xs text-slate-500 text-center py-4">No status transition entries recorded yet.</p>
+              )}
             </div>
           </div>
         </div>

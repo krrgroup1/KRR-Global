@@ -286,10 +286,11 @@ export function buildReportCardsRouter(): Router {
   router.patch('/finance/payments/:id/verify', requireAuth, requireModule('finance'), requirePerm('finance', 'approve'), async (req, res, next) => {
     try {
       const sid = getScopeSchoolId(req);
-      const { action, rejectionReason } = req.body || {};
+      const { action, rejectionReason, internalNotes } = req.body || {};
       if (!['approve', 'reject'].includes(action)) {
         return res.status(400).json({ error: 'Action must be approve or reject.' });
       }
+      const cleanInternalNotes = internalNotes !== undefined ? String(internalNotes || '').trim().slice(0, 1000) : undefined;
 
       const payment = await dbQueryOne<any>(`SELECT * FROM payments WHERE id = ? AND school_id = ?`, [req.params.id, sid]);
       if (!payment) return res.status(404).json({ error: 'Payment record not found.' });
@@ -335,6 +336,7 @@ export function buildReportCardsRouter(): Router {
         const verifyCode = payment.verification_code || `VRF-${officialReceipt}`;
         const prevBal = Number(invoice.balance_amount || 0);
         const nextBal = Math.max(0, Math.round((prevBal - Number(payment.amount)) * 100) / 100);
+        const nextInternalNotes = cleanInternalNotes !== undefined ? cleanInternalNotes : (payment.internal_review_notes || '');
 
         await runInTransaction(async (tx) => {
           await tx.execute(
@@ -343,6 +345,7 @@ export function buildReportCardsRouter(): Router {
                  verification_code = ?, verified_by_user_id = ?,
                  bursar_signatory_name = ?, bursar_signatory_title = ?, bursar_signature_data_url = ?,
                  fee_category_label = ?, previous_balance = ?, remaining_balance = ?, receipt_template_snapshot_json = ?,
+                 internal_review_notes = ?,
                  approved_at = ?
              WHERE id = ?`,
             [
@@ -356,8 +359,28 @@ export function buildReportCardsRouter(): Router {
               prevBal,
               nextBal,
               JSON.stringify(activeTpl || {}),
+              nextInternalNotes,
               now,
               payment.id,
+            ]
+          );
+
+          await tx.execute(
+            `INSERT INTO payment_status_history (
+               id, school_id, payment_id, from_status, to_status,
+               actor_user_id, actor_name, actor_role, reason, internal_notes, created_at
+             ) VALUES (?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?, ?)`,
+            [
+              `psh_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              sid,
+              payment.id,
+              String(payment.approval_status || ''),
+              req.auth!.user.id,
+              req.auth!.user.displayName,
+              req.auth!.user.role,
+              `Verified and approved by Bursar. Official receipt ${officialReceipt} issued.`,
+              nextInternalNotes,
+              now,
             ]
           );
 
@@ -420,11 +443,45 @@ export function buildReportCardsRouter(): Router {
           // Email delivery is strictly non-fatal when SMTP is not yet configured
         }
       } else {
-        const reason = String(rejectionReason || 'Transaction reference could not be matched in merchant statement.').trim();
-        await dbExecute(
-          `UPDATE payments SET approval_status = 'rejected', rejection_reason = ?, verified_by_user_id = ? WHERE id = ?`,
-          [reason, req.auth!.user.id, payment.id]
-        );
+        const reason = String(rejectionReason || '').trim();
+        if (reason.length < 3) {
+          return res.status(400).json({
+            error: 'A clear rejection reason (minimum 3 characters) is required when rejecting a payment submission.',
+            code: 'REJECTION_REASON_REQUIRED',
+          });
+        }
+        const nextInternalNotes = cleanInternalNotes !== undefined ? cleanInternalNotes : (payment.internal_review_notes || '');
+
+        await runInTransaction(async (tx) => {
+          await tx.execute(
+            `UPDATE payments
+             SET approval_status = 'rejected',
+                 rejection_reason = ?,
+                 internal_review_notes = ?,
+                 verified_by_user_id = ?
+             WHERE id = ?`,
+            [reason, nextInternalNotes, req.auth!.user.id, payment.id]
+          );
+          await tx.execute(
+            `INSERT INTO payment_status_history (
+               id, school_id, payment_id, from_status, to_status,
+               actor_user_id, actor_name, actor_role, reason, internal_notes, created_at
+             ) VALUES (?, ?, ?, ?, 'rejected', ?, ?, ?, ?, ?, ?)`,
+            [
+              `psh_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              sid,
+              payment.id,
+              String(payment.approval_status || ''),
+              req.auth!.user.id,
+              req.auth!.user.displayName,
+              req.auth!.user.role,
+              reason,
+              nextInternalNotes,
+              now,
+            ]
+          );
+        });
+
         if (payment.submitted_by_user_id) {
           await dbExecute(
             `INSERT INTO notifications (id, school_id, target_user_id, target_role, title, message, category, is_read, created_at)
@@ -438,6 +495,27 @@ export function buildReportCardsRouter(): Router {
             ]
           );
         }
+
+        // Best-effort transactional email notification on rejection when SMTP is configured
+        try {
+          if (payment.submitted_by_user_id) {
+            const payerUser = await dbQueryOne<any>(`SELECT email, display_name FROM users WHERE id = ?`, [payment.submitted_by_user_id]);
+            if (payerUser?.email) {
+              const escHtml = (v: string) =>
+                v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+              const { sendTransactionalEmail } = await import('./services/emailService.ts');
+              await sendTransactionalEmail({
+                to: String(payerUser.email),
+                subject: `Payment Submission Rejected: ${payment.reference_code || payment.receipt_number}`,
+                html: `<p>Dear ${escHtml(String(payerUser.display_name || 'Parent / Guardian'))},</p><p>Your payment submission of <strong>${escHtml(String(payment.currency))} ${Number(payment.amount).toLocaleString()}</strong> (Ref: ${escHtml(String(payment.reference_code || '-'))}) was rejected by the School Bursar.</p><p><strong>Reason:</strong> ${escHtml(reason)}</p><p>Please sign in to your Parent Portal to review and submit corrected payment proof if needed.</p>`,
+                text: `Your payment submission (${payment.reference_code || payment.receipt_number}) was rejected by the Bursar. Reason: ${reason}.`,
+              }).catch(() => {});
+            }
+          }
+        } catch {
+          // Non-fatal when SMTP is not configured
+        }
+
         await writeAuditLog({
           schoolId: sid,
           action: 'PAYMENT_VERIFIED_REJECTED',

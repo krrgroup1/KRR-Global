@@ -4,17 +4,22 @@ import {
   BookOpen,
   Check,
   Copy,
+  FileText,
+  Image as ImageIcon,
   Loader2,
   MessageSquarePlus,
+  Paperclip,
   Printer,
   RotateCcw,
   Send,
   Sparkles,
   Square,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { apiClient, getApiAuthToken, getApiBaseUrl } from '../../services/api/apiClient.ts';
+import { SafeMarkdown } from '../common/SafeMarkdown.tsx';
 import type { PastQuestionItem } from './PastQuestionsPanel.tsx';
 
 interface AiAssistantPanelProps {
@@ -50,6 +55,29 @@ interface StarterPrompt {
   label: string;
   toolMode: string;
   text: string;
+}
+
+interface PendingAttachment {
+  localId: string;
+  serverId?: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  status: 'uploading' | 'ready' | 'ocr_required' | 'unsupported' | 'corrupted' | 'password_protected' | 'failed';
+  note?: string;
+  cloudStored?: boolean;
+  storageNotice?: string;
+  requiresInlineBinary?: boolean;
+  base64Content?: string;
+}
+
+const ACCEPTED_AI_EXTENSIONS =
+  '.pdf,.doc,.docx,.txt,.csv,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.webp';
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 const STUDENT_MODES = [
@@ -117,110 +145,7 @@ const TEACHER_STARTERS: StarterPrompt[] = [
   },
 ];
 
-// Safe React JSX renderer for AI markdown-lite responses (never uses dangerouslySetInnerHTML)
-function renderInline(text: string): React.ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return <strong key={idx} className="font-semibold text-slate-900">{part.slice(2, -2)}</strong>;
-    }
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      return (
-        <code key={idx} className="px-1 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[11px] text-slate-800">
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
-  });
-}
-
-function SafeAiText({ content }: { content: string }) {
-  const lines = content.split(/\r?\n/);
-  const blocks: React.ReactNode[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-    if (line.trim().startsWith('```')) {
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i].trim().startsWith('```')) {
-        codeLines.push(lines[i]);
-        i++;
-      }
-      blocks.push(
-        <pre key={`code-${i}`} className="bg-slate-900 text-slate-100 text-[11px] font-mono rounded-xl p-3 overflow-x-auto my-2">
-          <code>{codeLines.join('\n')}</code>
-        </pre>
-      );
-      i++;
-      continue;
-    }
-
-    if (/^#{1,3}\s+/.test(line)) {
-      const level = line.match(/^(#{1,3})/)?.[1].length || 2;
-      const text = line.replace(/^#{1,3}\s+/, '');
-      blocks.push(
-        <div
-          key={`h-${i}`}
-          className={`font-bold text-slate-900 mt-3 mb-1 ${level === 1 ? 'text-sm' : 'text-xs'}`}
-        >
-          {renderInline(text)}
-        </div>
-      );
-      i++;
-      continue;
-    }
-
-    if (/^\s*[-*•]\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*[-*•]\s+/, ''));
-        i++;
-      }
-      blocks.push(
-        <ul key={`ul-${i}`} className="list-disc pl-5 space-y-1 my-1.5">
-          {items.map((it, idx) => (
-            <li key={idx} className="text-xs leading-relaxed text-slate-700">{renderInline(it)}</li>
-          ))}
-        </ul>
-      );
-      continue;
-    }
-
-    if (/^\s*\d+[.)]\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*\d+[.)]\s+/, ''));
-        i++;
-      }
-      blocks.push(
-        <ol key={`ol-${i}`} className="list-decimal pl-5 space-y-1 my-1.5">
-          {items.map((it, idx) => (
-            <li key={idx} className="text-xs leading-relaxed text-slate-700">{renderInline(it)}</li>
-          ))}
-        </ol>
-      );
-      continue;
-    }
-
-    if (!line.trim()) {
-      blocks.push(<div key={`sp-${i}`} className="h-1.5" />);
-      i++;
-      continue;
-    }
-
-    blocks.push(
-      <p key={`p-${i}`} className="text-xs leading-relaxed text-slate-700">
-        {renderInline(line)}
-      </p>
-    );
-    i++;
-  }
-
-  return <div className="space-y-0.5">{blocks}</div>;
-}
+// Rich Markdown rendering is delegated to SafeMarkdown (react-markdown + remark-gfm, HTML disabled)
 
 export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   mode,
@@ -249,10 +174,15 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [historyNotice, setHistoryNotice] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [responseLength, setResponseLength] = useState<'concise' | 'standard' | 'detailed'>('standard');
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const [dragOver, setDragOver] = useState(false);
 
   const subjectEditedRef = useRef(false);
   const classEditedRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Keep context fields synchronized if parent portal loads class/subject asynchronously
@@ -384,10 +314,126 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     }
   };
 
+  const handleUploadFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList).slice(0, Math.max(0, 5 - attachments.length));
+    if (files.length === 0) {
+      if (attachments.length >= 5) setErrorMsg('You can attach up to 5 files per message.');
+      return;
+    }
+    setErrorMsg(null);
+
+    for (const file of files) {
+      if (file.size > 10 * 1024 * 1024) {
+        setErrorMsg(`"${file.name}" exceeds the 10 MB upload limit.`);
+        continue;
+      }
+
+      const localId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const controller = new AbortController();
+      uploadControllersRef.current.set(localId, controller);
+
+      setAttachments((prev) => [
+        ...prev,
+        {
+          localId,
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          fileSize: file.size,
+          status: 'uploading',
+          note: 'Validating & extracting text...',
+        },
+      ]);
+
+      try {
+        const base64Content = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Could not read file.'));
+          reader.readAsDataURL(file);
+        });
+
+        const token = getApiAuthToken();
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) headers.Authorization = `Bearer ${token}`;
+
+        const resp = await fetch(`${getApiBaseUrl()}/ai/attachments`, {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify({
+            portalMode: mode,
+            sessionId: activeSessionId || undefined,
+            fileName: file.name,
+            mimeType: file.type || '',
+            base64Content,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data?.error || 'Upload failed.');
+        }
+
+        const att = data.attachment;
+        setAttachments((prev) =>
+          prev.map((item) =>
+            item.localId === localId
+              ? {
+                  ...item,
+                  serverId: att.id || undefined,
+                  fileName: att.fileName,
+                  mimeType: att.mimeType,
+                  fileSize: att.fileSize,
+                  status: att.extractionStatus || 'ready',
+                  note: att.extractionNote,
+                  cloudStored: Boolean(att.cloudStored),
+                  storageNotice: att.storageNotice || '',
+                  requiresInlineBinary: Boolean(att.requiresInlineBinary),
+                  base64Content: att.requiresInlineBinary || !att.id ? base64Content : undefined,
+                }
+              : item
+          )
+        );
+      } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          setAttachments((prev) => prev.filter((item) => item.localId !== localId));
+        } else {
+          setAttachments((prev) =>
+            prev.map((item) =>
+              item.localId === localId
+                ? { ...item, status: 'failed', note: err?.message || 'Upload failed.' }
+                : item
+            )
+          );
+        }
+      } finally {
+        uploadControllersRef.current.delete(localId);
+      }
+    }
+  };
+
+  const handleRemoveAttachment = async (att: PendingAttachment) => {
+    const activeCtrl = uploadControllersRef.current.get(att.localId);
+    if (activeCtrl) {
+      activeCtrl.abort();
+      uploadControllersRef.current.delete(att.localId);
+    }
+    setAttachments((prev) => prev.filter((item) => item.localId !== att.localId));
+    if (att.serverId) {
+      await apiClient.delete(`/ai/attachments/${encodeURIComponent(att.serverId)}`).catch(() => {});
+    }
+  };
+
   const sendMessage = useCallback(
     async (rawText: string, overrideToolMode?: string) => {
       const clean = rawText.trim();
-      if (!clean || sending) return;
+      const readyAttachments = attachments.filter((a) => a.status !== 'uploading' && a.status !== 'failed');
+      if ((!clean && readyAttachments.length === 0) || sending) return;
+      if (attachments.some((a) => a.status === 'uploading')) {
+        setErrorMsg('Please wait for file uploads to finish before sending.');
+        return;
+      }
+      const effectivePrompt =
+        clean || `Please analyze and summarize the attached file(s): ${readyAttachments.map((a) => a.fileName).join(', ')}.`;
 
       const effectiveToolMode = overrideToolMode || toolMode;
       if (overrideToolMode && overrideToolMode !== toolMode) {
@@ -406,7 +452,10 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
       const optimisticUser: ChatMessageItem = {
         id: userTmpId,
         role: 'user',
-        content: clean,
+        content:
+          readyAttachments.length > 0
+            ? `${effectivePrompt}\n\n[Attached: ${readyAttachments.map((a) => a.fileName).join(', ')}]`
+            : effectivePrompt,
         created_at: nowIso,
       };
       const optimisticBot: ChatMessageItem = {
@@ -419,6 +468,15 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
 
       setMessages((prev) => [...prev, optimisticUser, optimisticBot]);
       setPrompt('');
+      const attachmentIds = readyAttachments.map((a) => a.serverId).filter(Boolean) as string[];
+      const inlineAttachments = readyAttachments
+        .filter((a) => a.base64Content && (a.requiresInlineBinary || !a.serverId))
+        .map((a) => ({
+          fileName: a.fileName,
+          mimeType: a.mimeType,
+          base64Content: a.base64Content,
+        }));
+      setAttachments([]);
       requestAnimationFrame(() => scrollToBottom('auto'));
 
       const controller = new AbortController();
@@ -435,21 +493,27 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                 sessionId: activeSessionId || undefined,
                 toolMode: effectiveToolMode,
                 language,
+                responseLength,
                 subjectName: subjectName.trim() || undefined,
                 classLevelName: classLevelName.trim() || undefined,
                 pastQuestionId: linkedPastQuestion?.id || undefined,
-                message: clean,
+                attachmentIds,
+                inlineAttachments,
+                message: effectivePrompt,
                 stream: true,
               }
             : {
                 sessionId: activeSessionId || undefined,
                 toolMode: effectiveToolMode,
                 language,
+                responseLength,
                 subjectName: subjectName.trim() || undefined,
                 classLevelName: classLevelName.trim() || undefined,
                 educationLevel,
                 duration,
-                message: clean,
+                attachmentIds,
+                inlineAttachments,
+                message: effectivePrompt,
                 stream: true,
               };
 
@@ -613,6 +677,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     },
     [
       activeSessionId,
+      attachments,
       classLevelName,
       duration,
       educationLevel,
@@ -620,6 +685,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
       linkedPastQuestion?.id,
       loadSessions,
       mode,
+      responseLength,
       scrollToBottom,
       sending,
       subjectName,
@@ -790,15 +856,35 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                   value={language}
                   onChange={(e) => setLanguage(e.target.value as any)}
                   className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white"
+                  title="Response language"
                 >
                   <option value="en">EN</option>
                   <option value="fr">FR</option>
                   <option value="bilingual">EN/FR</option>
                 </select>
+                <select
+                  value={responseLength}
+                  onChange={(e) => setResponseLength(e.target.value as any)}
+                  className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white"
+                  title="Response length"
+                >
+                  <option value="concise">Short</option>
+                  <option value="standard">Balanced</option>
+                  <option value="detailed">Detailed</option>
+                </select>
               </div>
             ) : (
-              <div className="text-[11px] text-slate-500 flex items-center justify-end px-1">
-                {aiConfigured === false ? 'Setup required' : 'Ready'}
+              <div className="flex items-center justify-end gap-2">
+                <select
+                  value={responseLength}
+                  onChange={(e) => setResponseLength(e.target.value as any)}
+                  className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
+                  title="Response length"
+                >
+                  <option value="concise">Short Answer</option>
+                  <option value="standard">Balanced</option>
+                  <option value="detailed">Detailed Guide</option>
+                </select>
               </div>
             )}
           </div>
@@ -888,7 +974,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      <SafeAiText content={m.content} />
+                      <SafeMarkdown content={m.content} />
                       {m.streaming ? (
                         <div className="inline-flex items-center gap-1.5 text-[10px] text-indigo-600 font-semibold pt-1">
                           <Loader2 className="w-3 h-3 animate-spin" />
@@ -952,41 +1038,146 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
           </div>
         )}
 
-        {/* Prompt Input */}
-        <form onSubmit={handleSubmit} className="p-4 border-t border-slate-200 bg-white flex flex-col sm:flex-row gap-2">
-          <textarea
-            rows={2}
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void sendMessage(prompt);
-              }
-            }}
-            placeholder={currentModeObj.hint}
-            className="flex-1 border border-slate-300 rounded-xl px-3 py-2 text-xs resize-none focus:outline-none focus:border-indigo-500"
-          />
-          {sending ? (
+        {/* Drag-and-Drop Attachment Tray + Prompt Input */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            if (e.dataTransfer.files?.length) {
+              void handleUploadFiles(e.dataTransfer.files);
+            }
+          }}
+          className={`p-4 border-t border-slate-200 transition-colors space-y-2.5 ${
+            dragOver ? 'bg-indigo-50 ring-2 ring-inset ring-indigo-400' : 'bg-white'
+          }`}
+        >
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {attachments.map((att) => (
+                <div
+                  key={att.localId}
+                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] max-w-full ${
+                    att.status === 'failed' || att.status === 'corrupted' || att.status === 'password_protected'
+                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                      : att.status === 'ocr_required' || att.status === 'unsupported'
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-800'
+                  }`}
+                >
+                  {att.status === 'uploading' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 shrink-0" />
+                  ) : att.mimeType.startsWith('image/') ? (
+                    <ImageIcon className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-semibold truncate max-w-[200px]">
+                      {att.fileName}{' '}
+                      <span className="font-normal text-slate-500">({formatBytes(att.fileSize)})</span>
+                    </div>
+                    <div className="text-[10px] opacity-80 truncate max-w-[260px]">
+                      {att.status === 'uploading'
+                        ? 'Processing...'
+                        : att.note || (att.cloudStored ? 'Saved privately' : 'Ready for analysis')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleRemoveAttachment(att)}
+                    className="p-0.5 rounded hover:bg-black/5 cursor-pointer shrink-0"
+                    title="Remove file"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {attachments.some((a) => a.storageNotice) && (
+            <p className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+              {attachments.find((a) => a.storageNotice)?.storageNotice}
+            </p>
+          )}
+
+          <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={ACCEPTED_AI_EXTENSIONS}
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  void handleUploadFiles(e.target.files);
+                }
+                e.target.value = '';
+              }}
+            />
             <button
               type="button"
-              onClick={handleStopStreaming}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shrink-0"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={attachments.length >= 5 || sending}
+              title="Attach PDF, Word, Excel, PowerPoint, TXT, CSV, or image (max 10 MB)"
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0"
             >
-              <Square className="w-3.5 h-3.5 fill-current" />
-              <span>Stop</span>
+              <Paperclip className="w-4 h-4" />
+              <span className="sm:hidden">Attach File</span>
             </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!prompt.trim()}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
-            >
-              <Send className="w-4 h-4" />
-              <span>Send</span>
-            </button>
-          )}
-        </form>
+            <textarea
+              rows={2}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void sendMessage(prompt);
+                }
+              }}
+              placeholder={
+                dragOver
+                  ? 'Drop your PDF, Office doc, or image here...'
+                  : `${currentModeObj.hint} (or attach files)`
+              }
+              className="flex-1 border border-slate-300 rounded-xl px-3 py-2 text-xs resize-none focus:outline-none focus:border-indigo-500"
+            />
+            {sending ? (
+              <button
+                type="button"
+                onClick={handleStopStreaming}
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shrink-0"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>Stop</span>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={
+                  (!prompt.trim() && !attachments.some((a) => a.status !== 'uploading' && a.status !== 'failed')) ||
+                  attachments.some((a) => a.status === 'uploading')
+                }
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <Send className="w-4 h-4" />
+                <span>Send</span>
+              </button>
+            )}
+          </form>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
+            <span className="inline-flex items-center gap-1">
+              <Upload className="w-3 h-3" />
+              Drag &amp; drop or attach PDF, DOC, DOCX, TXT, CSV, XLSX, PPT, PPTX, JPG, PNG, WEBP (max 10 MB each).
+            </span>
+            <span>Enter to send · Shift+Enter for new line</span>
+          </div>
+        </div>
       </div>
     </div>
   );

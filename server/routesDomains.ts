@@ -2234,11 +2234,13 @@ export function buildDomainsRouter(): Router {
           req.auth!.schoolId,
           u.linkedStudentId || '',
         ]);
+        rows = rows.map(({ internal_review_notes, under_review_by, ...pub }) => pub);
       } else if (u.role === 'guardian' || u.dutyPostCode === 'guardian') {
         rows = await dbQueryAll(
           `${baseSql} JOIN student_guardians sg ON sg.student_id = s.id WHERE p.school_id = ? AND sg.guardian_id = ? ORDER BY p.created_at DESC`,
           [req.auth!.schoolId, u.linkedGuardianId || '']
         );
+        rows = rows.map(({ internal_review_notes, under_review_by, ...pub }) => pub);
       } else {
         rows = await dbQueryAll(`${baseSql} WHERE p.school_id = ? ORDER BY p.created_at DESC`, [req.auth!.schoolId]);
       }

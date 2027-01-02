@@ -498,7 +498,7 @@ export async function getTableCounts(): Promise<Record<string, number>> {
   return counts;
 }
 
-export const CORE_SCHEMA_VERSION = '2027-01-02-v14';
+export const CORE_SCHEMA_VERSION = '2027-01-02-v15';
 
 export async function initializeSchemaOnExecutor(
   exec: DbExecutor
@@ -4065,6 +4065,139 @@ async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS idx_honour_rolls_school ON honour_roll_awards (school_id, education_level_code, term_id, status);
     CREATE INDEX IF NOT EXISTS idx_honour_rolls_student ON honour_roll_awards (school_id, student_id);
+
+    -- v15: AI Portal Attachments (strict owner + tenant isolation)
+    CREATE TABLE IF NOT EXISTS ai_chat_attachments (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      session_id TEXT DEFAULT '',
+      message_id TEXT DEFAULT '',
+      user_id TEXT NOT NULL,
+      portal_mode TEXT NOT NULL DEFAULT 'student',
+      file_id TEXT DEFAULT '',
+      storage_provider TEXT NOT NULL DEFAULT 'ephemeral',
+      original_filename TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_extension TEXT DEFAULT '',
+      file_size INTEGER NOT NULL DEFAULT 0,
+      checksum_sha256 TEXT DEFAULT '',
+      extracted_text TEXT DEFAULT '',
+      extraction_status TEXT NOT NULL DEFAULT 'ready',
+      extraction_note TEXT DEFAULT '',
+      page_count INTEGER DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_attachments_owner ON ai_chat_attachments (school_id, user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ai_attachments_session ON ai_chat_attachments (session_id);
+
+    -- v15: Server-side Mathematical Anti-Bot Challenges
+    CREATE TABLE IF NOT EXISTS math_antibot_challenges (
+      id TEXT PRIMARY KEY,
+      answer_hash TEXT NOT NULL,
+      prompt_en TEXT NOT NULL,
+      prompt_fr TEXT NOT NULL,
+      purpose TEXT NOT NULL DEFAULT 'general',
+      ip_address TEXT DEFAULT '',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 5,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_math_challenges_exp ON math_antibot_challenges (expires_at);
+
+    -- v15: Parent Email / Phone Verification OTPs (hashed only — never plaintext)
+    CREATE TABLE IF NOT EXISTS verification_otps (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      school_id TEXT NOT NULL,
+      channel TEXT NOT NULL DEFAULT 'email',
+      destination TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      token_hash TEXT DEFAULT '',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 5,
+      resend_count INTEGER NOT NULL DEFAULT 0,
+      last_sent_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_verif_otps_user ON verification_otps (user_id, channel, used_at);
+
+    -- v15: Parent Verification & Approval History
+    CREATE TABLE IF NOT EXISTS parent_verification_history (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      from_status TEXT DEFAULT '',
+      to_status TEXT NOT NULL,
+      channel TEXT DEFAULT '',
+      actor_user_id TEXT DEFAULT '',
+      actor_name TEXT DEFAULT '',
+      reason TEXT DEFAULT '',
+      metadata_json TEXT DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_parent_verif_hist_user ON parent_verification_history (school_id, user_id, created_at DESC);
+
+    -- v15: Mandatory Payment Evidence Attachments (private cloud storage refs)
+    CREATE TABLE IF NOT EXISTS payment_evidence (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      payment_id TEXT NOT NULL,
+      file_id TEXT DEFAULT '',
+      storage_provider TEXT NOT NULL DEFAULT 'supabase',
+      original_filename TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_size INTEGER NOT NULL DEFAULT 0,
+      checksum_sha256 TEXT DEFAULT '',
+      uploaded_by_user_id TEXT NOT NULL,
+      uploaded_by_name TEXT DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_payment_evidence_payment ON payment_evidence (school_id, payment_id);
+
+    -- v15: Payment Status & Bursar Review Audit Trail
+    CREATE TABLE IF NOT EXISTS payment_status_history (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      payment_id TEXT NOT NULL,
+      from_status TEXT DEFAULT '',
+      to_status TEXT NOT NULL,
+      actor_user_id TEXT NOT NULL,
+      actor_name TEXT DEFAULT '',
+      actor_role TEXT DEFAULT '',
+      reason TEXT DEFAULT '',
+      internal_notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_payment_status_hist ON payment_status_history (school_id, payment_id, created_at DESC);
+
+    -- v15: Safe idempotent columns on users & payments
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS phone_verified INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_status TEXT DEFAULT 'pending_verification';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS approval_status TEXT DEFAULT 'pending_approval';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS approval_reason TEXT DEFAULT '';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS approved_by_user_id TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS approved_at TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT DEFAULT '';
+
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_date TEXT DEFAULT '';
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS payer_phone TEXT DEFAULT '';
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS merchant_account TEXT DEFAULT '';
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_provider TEXT DEFAULT '';
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS internal_review_notes TEXT DEFAULT '';
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS evidence_file_id TEXT DEFAULT '';
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS evidence_file_name TEXT DEFAULT '';
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS evidence_mime_type TEXT DEFAULT '';
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS under_review_by TEXT;
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS under_review_at TEXT;
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS rejection_reason TEXT DEFAULT '';
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS payer_name TEXT DEFAULT '';
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS admission_number_snapshot TEXT DEFAULT '';
   `);
 
   // Stamp schema version so subsequent serverless cold starts complete in 1 single query

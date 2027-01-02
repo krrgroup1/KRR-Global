@@ -18,6 +18,9 @@ import {
   Receipt,
   Calendar,
   Video,
+  Eye,
+  X,
+  Paperclip,
 } from 'lucide-react';
 import { apiClient, downloadProtectedFile } from '../../services/api/apiClient.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
@@ -55,8 +58,24 @@ export const ParentSelfServicePortal: React.FC = () => {
     amount: '',
     referenceCode: '',
     payerPhone: '',
+    paymentDate: new Date().toISOString().slice(0, 10),
+    merchantAccount: '',
+    paymentProvider: '',
     notes: '',
   });
+  const [evidenceFile, setEvidenceFile] = useState<{
+    fileName: string;
+    mimeType: string;
+    base64Content: string;
+    fileSize: number;
+    previewUrl: string | null;
+  } | null>(null);
+  const [parentEvidenceModal, setParentEvidenceModal] = useState<{
+    url: string;
+    fileName: string;
+    mimeType: string;
+    fileSize: number;
+  } | null>(null);
   const [paying, setPaying] = useState(false);
 
   const [scanFile, setScanFile] = useState<{ name: string; mimeType: string; base64: string } | null>(null);
@@ -150,10 +169,13 @@ export const ParentSelfServicePortal: React.FC = () => {
 
   const totalFamilyBalance = invoices.reduce((sum: number, i: any) => sum + Number(i.balance_amount || 0), 0);
   const overdueInstallmentsCount = installments.filter((ins: any) => ins.status === 'overdue').length;
-  const pendingApprovalPayments = payments.filter((p: any) => p.approval_status === 'pending_bursar_approval').length;
+  const pendingApprovalPayments = payments.filter(
+    (p: any) => p.approval_status === 'pending_bursar_approval' || p.approval_status === 'under_review'
+  ).length;
 
   const selectedInvoice = invoices.find((i: any) => i.id === payForm.invoiceId) || openInvoices[0];
   const selectedChannel = paymentMethods.find((pm: any) => pm.code === payForm.paymentMethod) || paymentMethods[0];
+  const isMobileMoneyChannel = /momo|orange|\bom\b/i.test(String(payForm.paymentMethod || ''));
 
   const handleRequestLink = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -173,10 +195,63 @@ export const ParentSelfServicePortal: React.FC = () => {
     }
   };
 
+  const handleEvidenceFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+    if (!allowed.includes(file.type)) {
+      setError('Proof of payment must be JPG, JPEG, PNG, WEBP, or PDF.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setError('Proof of payment file must be 8 MB or smaller.');
+      e.target.value = '';
+      return;
+    }
+    setError('');
+    const reader = new FileReader();
+    reader.onload = () => {
+      const resultStr = String(reader.result || '');
+      const base64Content = resultStr.includes(',') ? resultStr.split(',')[1] : resultStr;
+      setEvidenceFile({
+        fileName: file.name,
+        mimeType: file.type,
+        base64Content,
+        fileSize: file.size,
+        previewUrl: file.type.startsWith('image/') ? resultStr : null,
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleViewEvidence = async (paymentId: string) => {
+    setError('');
+    try {
+      const res = await apiClient.get(`/finance/payments/${paymentId}/evidence`);
+      setParentEvidenceModal({
+        url: res.url,
+        fileName: res.fileName,
+        mimeType: res.mimeType,
+        fileSize: Number(res.fileSize || 0),
+      });
+    } catch (err: any) {
+      setError(err.message || 'Unable to load payment evidence.');
+    }
+  };
+
   const handlePaymentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!payForm.invoiceId) {
       setError('Select an open fee invoice first.');
+      return;
+    }
+    if (isMobileMoneyChannel && !payForm.payerPhone.trim()) {
+      setError('Payer mobile money phone number is required for MTN MoMo / Orange Money submissions.');
+      return;
+    }
+    if (!evidenceFile) {
+      setError('Please attach a proof-of-payment screenshot or PDF receipt before submitting.');
       return;
     }
     setPaying(true);
@@ -189,15 +264,28 @@ export const ParentSelfServicePortal: React.FC = () => {
         paymentMethod: payForm.paymentMethod,
         referenceCode: payForm.referenceCode.trim(),
         payerPhone: payForm.payerPhone.trim(),
+        paymentDate: payForm.paymentDate,
+        merchantAccount: payForm.merchantAccount.trim() || selectedChannel?.accountNumber || '',
+        paymentProvider: payForm.paymentProvider.trim() || selectedChannel?.name || '',
         notes: payForm.notes.trim(),
+        evidence: {
+          fileName: evidenceFile.fileName,
+          mimeType: evidenceFile.mimeType,
+          base64Content: evidenceFile.base64Content,
+        },
       });
       setNotice(
         res.message ||
-          'Payment Acknowledgement submitted. Invoice balance updates after School Bursar verification.'
+          'Payment submitted with proof of payment. Your official QR receipt unlocks only after Bursar verification.'
       );
-      setPayForm((prev) => ({ ...prev, referenceCode: '', notes: '' }));
+      setPayForm((prev) => ({
+        ...prev,
+        referenceCode: '',
+        notes: '',
+        paymentDate: new Date().toISOString().slice(0, 10),
+      }));
+      setEvidenceFile(null);
       await loadDashboard();
-      if (res.payment) setReceiptModal(res.payment);
     } catch (err: any) {
       setError(err.message || 'Payment submission failed.');
     } finally {
@@ -830,7 +918,14 @@ export const ParentSelfServicePortal: React.FC = () => {
                         <button
                           key={pm.id}
                           type="button"
-                          onClick={() => setPayForm({ ...payForm, paymentMethod: pm.code })}
+                          onClick={() =>
+                            setPayForm({
+                              ...payForm,
+                              paymentMethod: pm.code,
+                              merchantAccount: pm.accountNumber || '',
+                              paymentProvider: pm.name || '',
+                            })
+                          }
                           className={`p-2.5 rounded-lg border text-left text-xs transition-colors ${
                             payForm.paymentMethod === pm.code
                               ? 'border-blue-600 bg-blue-50 text-blue-950 font-semibold'
@@ -875,20 +970,49 @@ export const ParentSelfServicePortal: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">Payer Phone</label>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Payment Date *</label>
+                      <input
+                        type="date"
+                        required
+                        max={new Date().toISOString().slice(0, 10)}
+                        value={payForm.paymentDate}
+                        onChange={(e) => setPayForm({ ...payForm, paymentDate: e.target.value })}
+                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Payer Phone {isMobileMoneyChannel ? '*' : '(Optional)'}
+                      </label>
                       <input
                         type="text"
+                        required={isMobileMoneyChannel}
                         value={payForm.payerPhone}
                         onChange={(e) => setPayForm({ ...payForm, payerPhone: e.target.value })}
                         placeholder="677XXXXXX"
                         className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
                       />
                     </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Merchant Account / #
+                      </label>
+                      <input
+                        type="text"
+                        value={payForm.merchantAccount || selectedChannel?.accountNumber || ''}
+                        onChange={(e) => setPayForm({ ...payForm, merchantAccount: e.target.value })}
+                        placeholder="Recipient account"
+                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg font-mono"
+                      />
+                    </div>
                   </div>
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      MoMo / OM Transaction Reference *
+                      Transaction / Deposit Reference *
                     </label>
                     <input
                       type="text"
@@ -898,6 +1022,56 @@ export const ParentSelfServicePortal: React.FC = () => {
                       placeholder="e.g. MP260412.1422.B9910"
                       className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg font-mono"
                     />
+                  </div>
+
+                  {/* Mandatory Proof-of-Payment Upload */}
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Proof of Payment (Screenshot or PDF Receipt) *
+                    </label>
+                    {evidenceFile ? (
+                      <div className="p-2.5 rounded-lg border border-emerald-200 bg-emerald-50 space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0 flex items-center gap-1.5">
+                            <Paperclip className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                            <span className="font-semibold text-emerald-950 truncate">{evidenceFile.fileName}</span>
+                            <span className="text-[10px] text-emerald-800 shrink-0">
+                              ({(evidenceFile.fileSize / 1024).toFixed(1)} KB)
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setEvidenceFile(null)}
+                            className="p-1 text-emerald-900 hover:bg-emerald-100 rounded"
+                            aria-label="Remove proof of payment"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        {evidenceFile.previewUrl && (
+                          <img
+                            src={evidenceFile.previewUrl}
+                            alt="Proof of payment preview"
+                            className="max-h-36 w-auto rounded border border-emerald-200 object-contain bg-white"
+                          />
+                        )}
+                      </div>
+                    ) : (
+                      <label className="flex flex-col items-center justify-center p-4 border-2 border-dashed border-slate-300 hover:border-blue-500 rounded-lg bg-slate-50 cursor-pointer text-center transition-colors">
+                        <Upload className="w-5 h-5 text-slate-500 mb-1" />
+                        <span className="text-xs font-semibold text-slate-700">Upload Receipt / Screenshot</span>
+                        <span className="text-[10px] text-slate-500 mt-0.5">JPG, PNG, WEBP, or PDF (max 8 MB)</span>
+                        <input
+                          type="file"
+                          accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
+                          onChange={handleEvidenceFileChange}
+                          className="sr-only"
+                        />
+                      </label>
+                    )}
+                    <p className="text-[10px] text-slate-500">
+                      Uploading a screenshot never auto-approves payment. The School Bursar must inspect and verify it first.
+                    </p>
                   </div>
 
                   <div>
@@ -913,10 +1087,10 @@ export const ParentSelfServicePortal: React.FC = () => {
 
                   <button
                     type="submit"
-                    disabled={paying || openInvoices.length === 0}
+                    disabled={paying || openInvoices.length === 0 || !evidenceFile}
                     className="w-full py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg disabled:opacity-50"
                   >
-                    {paying ? 'Recording Submission...' : 'Submit Payment for Bursar Verification'}
+                    {paying ? 'Uploading Evidence & Submitting...' : 'Submit Payment for Bursar Verification'}
                   </button>
                 </form>
               </div>
@@ -936,48 +1110,99 @@ export const ParentSelfServicePortal: React.FC = () => {
                         <th className="py-2.5 px-3">Channel & Ref</th>
                         <th className="py-2.5 px-3 text-right">Amount</th>
                         <th className="py-2.5 px-3">Verification Status</th>
-                        <th className="py-2.5 px-3 text-right">Slip / Receipt</th>
+                        <th className="py-2.5 px-3 text-right">Proof & Receipt</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {payments.map((p: any) => (
-                        <tr key={p.id}>
-                          <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{p.receipt_number}</td>
-                          <td className="py-2.5 px-3">
-                            <div className="font-semibold text-slate-900">{p.student_name}</div>
-                            <div className="text-[11px] text-slate-500 font-mono">{p.invoice_number}</div>
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <span className="uppercase font-semibold">{p.payment_method}</span>
-                            {p.reference_code && <div className="text-[11px] font-mono text-slate-500">{p.reference_code}</div>}
-                          </td>
-                          <td className="py-2.5 px-3 text-right tabular-nums font-bold">
-                            {p.currency} {Number(p.amount).toLocaleString()}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <span
-                              className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                                p.approval_status === 'approved'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : p.approval_status === 'rejected'
-                                    ? 'bg-rose-100 text-rose-800'
-                                    : 'bg-amber-100 text-amber-800'
-                              }`}
-                            >
-                              {String(p.approval_status || 'approved').replace(/_/g, ' ')}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => setReceiptModal(p)}
-                              className="px-2.5 py-1 border border-slate-300 hover:bg-slate-50 rounded-lg text-[11px] font-semibold"
-                            >
-                              {p.approval_status === 'approved' ? 'Official QR Receipt' : 'View Acknowledgement'}
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {payments.map((p: any) => {
+                        const rawSt = String(p.approval_status || 'pending_bursar_approval');
+                        const statusLabel =
+                          rawSt === 'approved'
+                            ? 'Verified'
+                            : rawSt === 'under_review'
+                              ? 'Under Review'
+                              : rawSt === 'rejected'
+                                ? 'Rejected'
+                                : rawSt === 'refunded'
+                                  ? 'Refunded'
+                                  : 'Submitted';
+                        return (
+                          <tr key={p.id}>
+                            <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
+                              <div>{p.receipt_number}</div>
+                              {p.payment_date && (
+                                <div className="text-[10px] font-normal text-slate-500">{p.payment_date}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="font-semibold text-slate-900">{p.student_name}</div>
+                              <div className="text-[11px] text-slate-500 font-mono">{p.invoice_number}</div>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span className="uppercase font-semibold">{p.payment_method}</span>
+                              {p.reference_code && (
+                                <div className="text-[11px] font-mono text-slate-500">{p.reference_code}</div>
+                              )}
+                              {p.evidence_file_name && (
+                                <div className="text-[10px] text-blue-700 truncate max-w-[160px]" title={p.evidence_file_name}>
+                                  Proof: {p.evidence_file_name}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right tabular-nums font-bold">
+                              {p.currency} {Number(p.amount).toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span
+                                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                                  rawSt === 'approved'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : rawSt === 'rejected'
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : rawSt === 'under_review'
+                                        ? 'bg-blue-100 text-blue-800'
+                                        : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {statusLabel}
+                              </span>
+                              {rawSt === 'rejected' && p.rejection_reason && (
+                                <div className="text-[11px] text-rose-700 mt-1 max-w-[200px] leading-snug">
+                                  Reason: {p.rejection_reason}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
+                              {p.evidence_file_id && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleViewEvidence(p.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 border border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100 rounded-lg text-[11px] font-semibold"
+                                >
+                                  <Eye className="w-3 h-3" /> Proof
+                                </button>
+                              )}
+                              {rawSt === 'approved' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setReceiptModal(p)}
+                                  className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[11px] font-semibold"
+                                >
+                                  Download Receipt
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setReceiptModal(p)}
+                                  className="px-2.5 py-1 border border-slate-300 hover:bg-slate-50 rounded-lg text-[11px] font-semibold"
+                                >
+                                  Acknowledgement
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                       {payments.length === 0 && (
                         <tr>
                           <td colSpan={6} className="py-6 text-center text-slate-500">
@@ -989,6 +1214,57 @@ export const ParentSelfServicePortal: React.FC = () => {
                   </table>
                 </div>
               </div>
+
+              {parentEvidenceModal && (
+                <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
+                  <div className="bg-white rounded-xl max-w-xl w-full p-5 space-y-3 shadow-2xl border border-slate-200">
+                    <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-2.5">
+                      <div className="min-w-0">
+                        <h4 className="text-sm font-bold text-slate-900 truncate">{parentEvidenceModal.fileName}</h4>
+                        <p className="text-[11px] text-slate-500">
+                          {parentEvidenceModal.mimeType} · {(parentEvidenceModal.fileSize / 1024).toFixed(1)} KB
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setParentEvidenceModal(null)}
+                        className="p-1 rounded hover:bg-slate-100"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    {parentEvidenceModal.mimeType.startsWith('image/') ? (
+                      <img
+                        src={parentEvidenceModal.url}
+                        alt={parentEvidenceModal.fileName}
+                        className="max-h-[60vh] w-auto mx-auto rounded-lg border border-slate-200 object-contain"
+                      />
+                    ) : (
+                      <div className="p-6 text-center bg-slate-50 rounded-lg border border-slate-200 space-y-2">
+                        <FileText className="w-8 h-8 text-blue-700 mx-auto" />
+                        <p className="text-xs text-slate-700">PDF proof of payment document ready to open or download.</p>
+                      </div>
+                    )}
+                    <div className="flex justify-end gap-2 pt-1">
+                      <a
+                        href={parentEvidenceModal.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3.5 py-1.5 bg-blue-700 text-white rounded-lg text-xs font-semibold hover:bg-blue-800"
+                      >
+                        Open / Download File
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => setParentEvidenceModal(null)}
+                        className="px-3.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

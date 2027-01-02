@@ -344,7 +344,7 @@ export function buildInfrastructureRouter(): Router {
       if (!checkRateLimit(`public_contact:${ip}`, 8, 60_000)) {
         return res.status(429).json({ error: 'Too many inquiries submitted. Please wait a minute and try again.' });
       }
-      const { fullName, email, schoolName, subject, message } = req.body || {};
+      const { fullName, email, schoolName, subject, message, mathChallengeId, mathChallengeAnswer } = req.body || {};
       const cleanName = String(fullName || '').trim();
       const cleanEmail = String(email || '').trim().toLowerCase();
       const cleanSchool = String(schoolName || '').trim();
@@ -359,6 +359,17 @@ export function buildInfrastructureRouter(): Router {
       }
       if (cleanMessage.length > 5000 || cleanSubject.length > 200) {
         return res.status(400).json({ error: 'Subject or message exceeds maximum allowed length.' });
+      }
+      if (mathChallengeId !== undefined && mathChallengeId !== null && String(mathChallengeId).trim() !== '') {
+        const { verifyAndConsumeMathChallenge } = await import('./services/mathChallengeService.ts');
+        const check = await verifyAndConsumeMathChallenge({
+          challengeId: String(mathChallengeId),
+          answer: String(mathChallengeAnswer ?? ''),
+          purpose: 'public_contact',
+        });
+        if (!check.ok) {
+          return res.status(400).json({ error: check.error || 'Incorrect security math answer.', code: check.code });
+        }
       }
 
       // Strictly enforce SMTP-only delivery configured in Super Admin dashboard

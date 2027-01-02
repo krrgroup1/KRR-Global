@@ -20,10 +20,97 @@ import {
   getInstitutionalGovernance,
   renderAuthTemplate,
 } from './routes.ts';
-import { storeFileUnified } from './services/storageRouter.ts';
+import { storeFileUnified, getSignedOrLocalAccess } from './services/storageRouter.ts';
 import { extractReportBookletWithGemini } from './services/ocrService.ts';
 import { syncInstallmentStatuses } from './services/reminderScheduler.ts';
-import { sendTransactionalEmail } from './services/emailService.ts';
+import { sendTransactionalEmail, resolveSmtpConfig } from './services/emailService.ts';
+import { issueMathChallenge, verifyAndConsumeMathChallenge } from './services/mathChallengeService.ts';
+
+const PAYMENT_EVIDENCE_ALLOWED_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+]);
+
+async function recordParentVerifHistory(params: {
+  schoolId: string;
+  userId: string;
+  eventType: string;
+  fromStatus?: string;
+  toStatus: string;
+  channel?: string;
+  actorUserId?: string;
+  actorName?: string;
+  reason?: string;
+  metadata?: Record<string, any>;
+}) {
+  try {
+    await dbExecute(
+      `INSERT INTO parent_verification_history (
+         id, school_id, user_id, event_type, from_status, to_status, channel,
+         actor_user_id, actor_name, reason, metadata_json, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        `pvh_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+        params.schoolId,
+        params.userId,
+        params.eventType,
+        params.fromStatus || '',
+        params.toStatus,
+        params.channel || '',
+        params.actorUserId || '',
+        params.actorName || '',
+        params.reason || '',
+        JSON.stringify(params.metadata || {}),
+        new Date().toISOString(),
+      ]
+    );
+  } catch {
+    // Non-fatal if migration hasn't run yet
+  }
+}
+
+async function recordPaymentStatusHistory(params: {
+  schoolId: string;
+  paymentId: string;
+  fromStatus?: string;
+  toStatus: string;
+  actorUserId: string;
+  actorName: string;
+  actorRole: string;
+  reason?: string;
+  internalNotes?: string;
+}) {
+  try {
+    await dbExecute(
+      `INSERT INTO payment_status_history (
+         id, school_id, payment_id, from_status, to_status, actor_user_id,
+         actor_name, actor_role, reason, internal_notes, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        `psh_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+        params.schoolId,
+        params.paymentId,
+        params.fromStatus || '',
+        params.toStatus,
+        params.actorUserId,
+        params.actorName,
+        params.actorRole,
+        params.reason || '',
+        params.internalNotes || '',
+        new Date().toISOString(),
+      ]
+    );
+  } catch {
+    // Non-fatal if migration hasn't run yet
+  }
+}
+
+function generateSixDigitOtp(): string {
+  return String(crypto.randomInt(100000, 1000000));
+}
 
 function getScopeSchoolId(req: Request): string {
   if (req.auth?.isPlatformSuperAdmin && req.query.schoolId) {
@@ -103,6 +190,24 @@ export function buildParentServicesRouter(): Router {
   const router = Router();
 
   // ==========================================================================
+  // 0. PUBLIC MATHEMATICAL ANTI-BOT CHALLENGE
+  // ==========================================================================
+  router.get('/public/security/math-challenge', async (req, res, next) => {
+    try {
+      const ip = req.ip || req.socket.remoteAddress || '';
+      if (!checkRateLimit(`math_issue:${ip}`, 30, 60_000)) {
+        return res.status(429).json({ error: 'Too many security questions requested. Please wait a minute.' });
+      }
+      const purpose = String(req.query.purpose || 'general').trim().slice(0, 48);
+      const lang = req.query.lang === 'fr' ? 'fr' : 'en';
+      const issued = await issueMathChallenge({ purpose, ipAddress: ip, lang });
+      res.json(issued);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ==========================================================================
   // 1. PUBLIC PARENT SELF-REGISTRATION
   // ==========================================================================
   router.get('/public/parent-portal/policy', async (req, res, next) => {
@@ -155,6 +260,8 @@ export function buildParentServicesRouter(): Router {
         admissionNumber = '',
         dateOfBirth = '',
         language = 'en',
+        mathChallengeId = '',
+        mathChallengeAnswer = '',
       } = req.body || {};
 
       const cleanEmail = String(email || '').trim().toLowerCase();
@@ -163,6 +270,19 @@ export function buildParentServicesRouter(): Router {
       }
       if (!checkRateLimit(`parent_reg:${ip}:${cleanEmail}`, 6, 60_000)) {
         return res.status(429).json({ error: 'Too many registration requests. Please wait a minute.' });
+      }
+
+      // Mandatory server-side mathematical anti-bot verification
+      const mathCheck = await verifyAndConsumeMathChallenge({
+        challengeId: String(mathChallengeId || ''),
+        answer: String(mathChallengeAnswer ?? ''),
+        purpose: 'parent_register',
+      });
+      if (!mathCheck.ok) {
+        return res.status(400).json({
+          error: mathCheck.error || 'Mathematical anti-bot verification failed.',
+          code: mathCheck.code || 'MATH_CHALLENGE_FAILED',
+        });
       }
 
       const school = await dbQueryOne<any>(`SELECT id, name FROM schools WHERE id = ?`, [schoolId]);
@@ -225,17 +345,16 @@ export function buildParentServicesRouter(): Router {
       const guardianId = `grd_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
       const passwordHash = hashPassword(String(password));
 
-      const requireEmailVerif = Boolean(policy.requireEmailVerification);
-      const requireManualApproval = Boolean(policy.requireManualParentApproval);
-      const initialStatus = requireEmailVerif
-        ? 'pending_verification'
-        : requireManualApproval
-        ? 'pending_approval'
-        : 'active';
-      const initialEmailVerified = requireEmailVerif ? 0 : 1;
+      // Always require verification before school approval; NEVER auto-approve parent accounts on registration!
+      const requireEmailVerif = true;
+      const requireManualApproval = Boolean(policy.requireManualParentApproval !== false);
+      const initialStatus = 'pending_verification';
+      const initialEmailVerified = 0;
 
-      const rawVerificationToken = requireEmailVerif ? generateOpaqueToken(24) : null;
-      const verifExpiresAt = new Date(Date.now() + policy.activationTokenExpiryHours * 60 * 60 * 1000).toISOString();
+      const rawVerificationToken = generateOpaqueToken(24);
+      const rawOtpCode = generateSixDigitOtp();
+      const verifExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      const otpExpiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
       await runInTransaction(async (tx) => {
         await tx.execute(
@@ -247,8 +366,9 @@ export function buildParentServicesRouter(): Router {
         await tx.execute(
           `INSERT INTO users (
              id, school_id, email, username, display_name, password_hash, role, duty_post_code,
-             additional_roles_json, status, must_change_password, email_verified, linked_guardian_id, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, 'guardian', 'guardian', '[]', ?, 0, ?, ?, ?, ?)`,
+             additional_roles_json, status, must_change_password, email_verified, phone_verified,
+             verification_status, approval_status, phone, linked_guardian_id, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, 'guardian', 'guardian', '[]', ?, 0, ?, 0, 'pending_verification', 'pending_approval', ?, ?, ?, ?)`,
           [
             userId,
             schoolId,
@@ -258,19 +378,48 @@ export function buildParentServicesRouter(): Router {
             passwordHash,
             initialStatus,
             initialEmailVerified,
+            String(phone || '').trim(),
             guardianId,
             now,
             now,
           ]
         );
 
-        if (rawVerificationToken) {
-          await tx.execute(
-            `INSERT INTO password_reset_tokens (id, user_id, school_id, token_hash, expires_at, requested_by, purpose, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'email_verification', ?)`,
-            [`ver_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`, userId, schoolId, hashToken(rawVerificationToken), verifExpiresAt, cleanEmail, now]
-          );
-        }
+        await tx.execute(
+          `INSERT INTO password_reset_tokens (id, user_id, school_id, token_hash, expires_at, requested_by, purpose, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'email_verification', ?)`,
+          [`ver_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`, userId, schoolId, hashToken(rawVerificationToken), verifExpiresAt, cleanEmail, now]
+        );
+
+        await tx.execute(
+          `INSERT INTO verification_otps (
+             id, user_id, school_id, channel, destination, code_hash, token_hash,
+             attempts, max_attempts, resend_count, last_sent_at, expires_at, used_at, created_at
+           ) VALUES (?, ?, ?, 'email', ?, ?, ?, 0, 5, 0, ?, ?, NULL, ?)`,
+          [
+            `otp_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+            userId,
+            schoolId,
+            cleanEmail,
+            hashToken(`${userId}:${rawOtpCode}`),
+            hashToken(rawVerificationToken),
+            now,
+            otpExpiresAt,
+            now,
+          ]
+        );
+      });
+
+      await recordParentVerifHistory({
+        schoolId,
+        userId,
+        eventType: 'REGISTERED',
+        fromStatus: '',
+        toStatus: 'PENDING_VERIFICATION',
+        channel: 'email',
+        actorUserId: userId,
+        actorName: String(fullName).trim(),
+        reason: 'Parent self-registered with mathematical anti-bot verification passed.',
       });
 
       // Strict initial child link attempt using admission_number + date_of_birth (never exposes student PII to caller)
@@ -284,12 +433,7 @@ export function buildParentServicesRouter(): Router {
         );
         const dobMatched = Boolean(matchedStudent && dobClean && matchedStudent.date_of_birth === dobClean);
         const score = matchedStudent ? (dobMatched ? 100 : 50) : 0;
-        const autoApprove = Boolean(
-          initialStatus === 'active' &&
-          matchedStudent &&
-          dobMatched &&
-          !cfg.require_manual_link_approval
-        );
+        const autoApprove = false;
         const linkStatus = autoApprove ? 'approved' : 'pending_approval';
         const linkId = `plr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
 
@@ -339,119 +483,269 @@ export function buildParentServicesRouter(): Router {
         linkRequestResult = { id: linkId, status: linkStatus, verificationScore: score };
       }
 
-      if (rawVerificationToken) {
-        const { getPrimaryDomain } = await import('./services/domainConfigService.ts');
-        const baseDomain = await getPrimaryDomain();
-        const verificationUrl = `${baseDomain}/activate?verifyEmail=${encodeURIComponent(rawVerificationToken)}`;
-        const langKey = language === 'fr' ? 'fr' : 'en';
-        const tpl = gov.emailTemplates?.parent_verification?.[langKey];
-        const subject = tpl?.subject
-          ? renderAuthTemplate(tpl.subject, { schoolName: school.name, displayName: String(fullName).trim() })
-          : `Verify Your Email — ${school.name}`;
-        const text = tpl?.body
-          ? renderAuthTemplate(tpl.body, {
-              schoolName: school.name,
-              displayName: String(fullName).trim(),
-              verificationUrl,
-              token: rawVerificationToken,
-            })
-          : `Hello ${String(fullName).trim()},\n\nThank you for registering with ${school.name}.\nPlease verify your email address using this link:\n${verificationUrl}\n\nVerification Token: ${rawVerificationToken}`;
+      const { getPrimaryDomain } = await import('./services/domainConfigService.ts');
+      const baseDomain = await getPrimaryDomain();
+      const verificationUrl = `${baseDomain}/activate?verifyEmail=${encodeURIComponent(rawVerificationToken)}`;
+      const smtpCfg = await resolveSmtpConfig().catch(() => ({ configured: false }));
+      const langKey = language === 'fr' ? 'fr' : 'en';
+      const subject =
+        langKey === 'fr'
+          ? `Code de vérification (${rawOtpCode}) — ${school.name}`
+          : `Verify Your Email (${rawOtpCode}) — ${school.name}`;
+      const text =
+        langKey === 'fr'
+          ? `Bonjour ${String(fullName).trim()},\n\nMerci pour votre inscription auprès de ${school.name}.\n\nVotre code de vérification à 6 chiffres (valide 15 min) : ${rawOtpCode}\n\nOu cliquez sur ce lien sécurisé :\n${verificationUrl}\n\nNote : La vérification de l'e-mail ne valide pas encore l'accès. Votre compte restera en attente d'approbation par l'administration de l'école.`
+          : `Hello ${String(fullName).trim()},\n\nThank you for registering with ${school.name}.\n\nYour 6-digit email verification code (valid for 15 minutes): ${rawOtpCode}\n\nOr click this secure link:\n${verificationUrl}\n\nNote: Email verification confirms your contact address. After verification, your account will remain pending approval by school administration.`;
 
-        const mailResult = await sendTransactionalEmail({ to: cleanEmail, subject, text }).catch(() => ({ delivered: false }));
-
-        await writeAuditLog({
-          schoolId,
-          action: 'PARENT_SELF_REGISTERED_PENDING_VERIFICATION',
-          entityType: 'guardian',
-          entityId: guardianId,
-          actorUserId: userId,
-          actorEmail: cleanEmail,
-          actorName: String(fullName).trim(),
-          actorRole: 'guardian',
-          details: `Parent self-registered on ${school.name}; email verification required before portal access.`,
-          ipAddress: ip,
-        });
-
-        return res.status(201).json({
-          requiresEmailVerification: true,
-          requiresManualApproval: requireManualApproval,
-          status: initialStatus,
-          emailDelivered: Boolean((mailResult as any)?.delivered),
-          message: 'Registration received. Please check your email to verify your address before signing in.',
-          linkRequest: linkRequestResult,
-        });
-      }
-
-      if (initialStatus === 'pending_approval') {
-        await dbExecute(
-          `INSERT INTO notifications (id, school_id, target_role, title, message, category, is_read, created_at)
-           VALUES (?, ?, 'super_admin', 'New Parent Account Pending Approval', ?, 'parent_portal', 0, ?)`,
-          [
-            `ntf_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
-            schoolId,
-            `${fullName} (${cleanEmail}) registered as a parent/guardian and awaits manual approval.`,
-            now,
-          ]
-        );
-
-        await writeAuditLog({
-          schoolId,
-          action: 'PARENT_SELF_REGISTERED_PENDING_APPROVAL',
-          entityType: 'guardian',
-          entityId: guardianId,
-          actorUserId: userId,
-          actorEmail: cleanEmail,
-          actorName: String(fullName).trim(),
-          actorRole: 'guardian',
-          details: `Parent self-registered on ${school.name}; awaiting manual administrator approval.`,
-          ipAddress: ip,
-        });
-
-        return res.status(201).json({
-          requiresEmailVerification: false,
-          requiresManualApproval: true,
-          status: initialStatus,
-          message: 'Registration submitted and awaiting administrator approval before sign-in.',
-          linkRequest: linkRequestResult,
-        });
-      }
-
-      // Active immediately — issue authenticated session
-      const rawToken = generateOpaqueToken(32);
-      const tokenHash = hashToken(rawToken);
-      const sessionId = `ses_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-      const expiresAt = new Date(Date.now() + policy.sessionExpiryHours * 60 * 60 * 1000).toISOString();
-
-      await dbExecute(
-        `INSERT INTO sessions (id, user_id, school_id, token_hash, ip_address, user_agent, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [sessionId, userId, schoolId, tokenHash, ip, String(req.headers['user-agent'] || '').slice(0, 200), expiresAt, now]
-      );
-
-      const userRow = await dbQueryOne<any>(`SELECT * FROM users WHERE id = ?`, [userId]);
-      const safeUser = sanitizeUserRow(userRow)!;
-      const perms = await resolveUserPermissions(schoolId, safeUser);
-      const portalResolution = await resolveDutyPostPortal(schoolId, 'guardian', safeUser);
+      const mailResult = await sendTransactionalEmail({ to: cleanEmail, subject, text }).catch(() => ({
+        delivered: false,
+      }));
+      const emailDelivered = Boolean((mailResult as any)?.delivered);
 
       await writeAuditLog({
         schoolId,
-        action: 'PARENT_SELF_REGISTERED',
+        action: 'PARENT_SELF_REGISTERED_PENDING_VERIFICATION',
         entityType: 'guardian',
         entityId: guardianId,
         actorUserId: userId,
         actorEmail: cleanEmail,
         actorName: String(fullName).trim(),
         actorRole: 'guardian',
-        details: `Parent self-registered on ${school.name}${linkRequestResult ? ` with initial child link (${linkRequestResult.status})` : ''}.`,
+        details: `Parent self-registered on ${school.name}. Email OTP issued (delivered=${emailDelivered}). Separate school approval required after verification.`,
         ipAddress: ip,
       });
 
-      res.status(201).json({
-        token: rawToken,
-        user: safeUser,
-        permissions: serializePermissionMatrix(perms),
-        portalResolution,
+      return res.status(201).json({
+        requiresEmailVerification: true,
+        requiresManualApproval: requireManualApproval,
+        status: 'PENDING_VERIFICATION',
+        verificationStatus: 'PENDING_VERIFICATION',
+        approvalStatus: 'PENDING_APPROVAL',
+        smtpConfigured: Boolean(smtpCfg?.configured),
+        emailDelivered,
+        smsConfigured: false,
+        smsDelivered: false,
+        message: emailDelivered
+          ? 'Registration received. Enter the 6-digit verification code sent to your email. After verification, your account will wait for school administrator approval.'
+          : 'Registration received, but email delivery is not configured on this server (SMTP missing). Please ask the school administrator to configure SMTP or verify your address.',
         linkRequest: linkRequestResult,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Verify 6-digit Email OTP — transitions PENDING_VERIFICATION -> VERIFIED_PENDING_APPROVAL (NEVER auto-approves!)
+  router.post('/public/parent/verify-otp', async (req, res, next) => {
+    try {
+      const ip = req.ip || req.socket.remoteAddress || '';
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const otpCode = String(req.body?.otpCode || '').trim().replace(/\s+/g, '');
+
+      if (!email || !/^\d{6}$/.test(otpCode)) {
+        return res.status(400).json({ error: 'Please provide your registered email and 6-digit verification code.' });
+      }
+      if (!checkRateLimit(`parent_otp_verify:${ip}:${email}`, 10, 60_000)) {
+        return res.status(429).json({ error: 'Too many verification attempts. Please wait a minute.' });
+      }
+
+      const user = await dbQueryOne<any>(
+        `SELECT id, school_id, email, display_name, status, email_verified, role
+         FROM users WHERE LOWER(email) = ? AND (role = 'guardian' OR duty_post_code = 'guardian') LIMIT 1`,
+        [email]
+      );
+      if (!user) {
+        return res.status(400).json({ error: 'Invalid or expired verification code.' });
+      }
+      if (user.email_verified === 1) {
+        return res.json({
+          ok: true,
+          alreadyVerified: true,
+          status: 'VERIFIED_PENDING_APPROVAL',
+          message: 'Your email is already verified. Your account status is controlled by school administration.',
+        });
+      }
+
+      const otpRow = await dbQueryOne<any>(
+        `SELECT * FROM verification_otps WHERE user_id = ? AND channel = 'email' AND used_at IS NULL ORDER BY created_at DESC LIMIT 1`,
+        [user.id]
+      );
+      if (!otpRow) {
+        return res.status(400).json({ error: 'No active verification code found. Please click Resend Code.' });
+      }
+      const now = new Date().toISOString();
+      if (otpRow.expires_at <= now) {
+        return res.status(400).json({ error: 'Verification code expired. Please click Resend Code.' });
+      }
+      if (Number(otpRow.attempts || 0) >= Number(otpRow.max_attempts || 5)) {
+        return res.status(429).json({ error: 'Too many incorrect attempts. Please request a new verification code.' });
+      }
+
+      const expectedHash = String(otpRow.code_hash || '');
+      const providedHash = hashToken(`${user.id}:${otpCode}`);
+      const matches =
+        expectedHash.length === providedHash.length &&
+        crypto.timingSafeEqual(Buffer.from(expectedHash), Buffer.from(providedHash));
+
+      if (!matches) {
+        await dbExecute(`UPDATE verification_otps SET attempts = attempts + 1 WHERE id = ?`, [otpRow.id]);
+        const left = Math.max(0, Number(otpRow.max_attempts || 5) - (Number(otpRow.attempts || 0) + 1));
+        return res.status(400).json({
+          error: `Incorrect verification code. ${left} attempt${left === 1 ? '' : 's'} remaining.`,
+        });
+      }
+
+      await runInTransaction(async (tx) => {
+        await tx.execute(`UPDATE verification_otps SET used_at = ? WHERE id = ?`, [now, otpRow.id]);
+        if (otpRow.token_hash) {
+          await tx.execute(`UPDATE password_reset_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL`, [
+            now,
+            otpRow.token_hash,
+          ]);
+        }
+        await tx.execute(
+          `UPDATE users
+           SET email_verified = 1,
+               status = 'pending_approval',
+               verification_status = 'verified',
+               approval_status = 'pending_approval',
+               updated_at = ?
+           WHERE id = ?`,
+          [now, user.id]
+        );
+      });
+
+      await dbExecute(
+        `INSERT INTO notifications (id, school_id, target_role, title, message, category, is_read, created_at)
+         VALUES (?, ?, 'super_admin', 'Verified Parent Awaiting Approval', ?, 'parent_portal', 0, ?)`,
+        [
+          `ntf_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+          user.school_id,
+          `${user.display_name} (${user.email}) verified their email and is now awaiting school approval.`,
+          now,
+        ]
+      ).catch(() => {});
+
+      await recordParentVerifHistory({
+        schoolId: user.school_id,
+        userId: user.id,
+        eventType: 'EMAIL_VERIFIED',
+        fromStatus: 'PENDING_VERIFICATION',
+        toStatus: 'VERIFIED_PENDING_APPROVAL',
+        channel: 'email',
+        actorUserId: user.id,
+        actorName: user.display_name,
+        reason: '6-digit email OTP verified successfully. Account awaits school administration approval.',
+      });
+
+      await writeAuditLog({
+        schoolId: user.school_id,
+        action: 'PARENT_EMAIL_OTP_VERIFIED',
+        entityType: 'user',
+        entityId: user.id,
+        actorUserId: user.id,
+        actorEmail: user.email,
+        actorName: user.display_name,
+        actorRole: 'guardian',
+        details: 'Verified email OTP; status transitioned to pending_approval (separate school approval still required).',
+        ipAddress: ip,
+      });
+
+      res.json({
+        ok: true,
+        status: 'VERIFIED_PENDING_APPROVAL',
+        verificationStatus: 'VERIFIED',
+        approvalStatus: 'PENDING_APPROVAL',
+        message: 'Email verified! Your account is now pending school administrator approval. You will be notified once approved.',
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Resend 6-digit Email OTP with 60s cooldown & anti-enumeration response
+  router.post('/public/parent/resend-otp', async (req, res, next) => {
+    try {
+      const ip = req.ip || req.socket.remoteAddress || '';
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const lang = req.body?.language === 'fr' ? 'fr' : 'en';
+      if (!email) {
+        return res.status(400).json({ error: 'Email address is required.' });
+      }
+      if (!checkRateLimit(`parent_otp_resend:${ip}:${email}`, 5, 60_000)) {
+        return res.status(429).json({ error: 'Please wait before requesting another verification code.' });
+      }
+
+      const neutral = {
+        ok: true,
+        message: 'If this email has a pending verification request, a new 6-digit code has been sent.',
+      };
+
+      const user = await dbQueryOne<any>(
+        `SELECT u.id, u.school_id, u.email, u.display_name, u.email_verified, s.name as school_name
+         FROM users u
+         LEFT JOIN schools s ON s.id = u.school_id
+         WHERE LOWER(u.email) = ? AND (u.role = 'guardian' OR u.duty_post_code = 'guardian') LIMIT 1`,
+        [email]
+      );
+      if (!user || user.email_verified === 1) {
+        return res.json(neutral);
+      }
+
+      const lastOtp = await dbQueryOne<any>(
+        `SELECT * FROM verification_otps WHERE user_id = ? AND channel = 'email' ORDER BY created_at DESC LIMIT 1`,
+        [user.id]
+      );
+      if (lastOtp && lastOtp.last_sent_at) {
+        const elapsed = Date.now() - new Date(lastOtp.last_sent_at).getTime();
+        if (elapsed < 60_000) {
+          const waitSec = Math.ceil((60_000 - elapsed) / 1000);
+          return res.status(429).json({
+            error: `Please wait ${waitSec} seconds before requesting a new code.`,
+            retryAfterSec: waitSec,
+          });
+        }
+      }
+
+      const now = new Date().toISOString();
+      const rawOtpCode = generateSixDigitOtp();
+      const otpExpiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      await dbExecute(`UPDATE verification_otps SET used_at = ? WHERE user_id = ? AND channel = 'email' AND used_at IS NULL`, [
+        now,
+        user.id,
+      ]);
+      await dbExecute(
+        `INSERT INTO verification_otps (
+           id, user_id, school_id, channel, destination, code_hash, token_hash,
+           attempts, max_attempts, resend_count, last_sent_at, expires_at, used_at, created_at
+         ) VALUES (?, ?, ?, 'email', ?, ?, '', 0, 5, ?, ?, ?, NULL, ?)`,
+        [
+          `otp_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          user.id,
+          user.school_id,
+          user.email,
+          hashToken(`${user.id}:${rawOtpCode}`),
+          Number(lastOtp?.resend_count || 0) + 1,
+          now,
+          otpExpiresAt,
+          now,
+        ]
+      );
+
+      const schoolName = user.school_name || 'School';
+      const mailResult = await sendTransactionalEmail({
+        to: user.email,
+        subject: lang === 'fr' ? `Nouveau code de vérification (${rawOtpCode}) — ${schoolName}` : `New Verification Code (${rawOtpCode}) — ${schoolName}`,
+        text:
+          lang === 'fr'
+            ? `Bonjour ${user.display_name},\n\nVotre nouveau code de vérification à 6 chiffres (valide 15 min) : ${rawOtpCode}`
+            : `Hello ${user.display_name},\n\nYour new 6-digit email verification code (valid for 15 minutes): ${rawOtpCode}`,
+      }).catch(() => ({ delivered: false }));
+
+      return res.json({
+        ...neutral,
+        emailDelivered: Boolean((mailResult as any)?.delivered),
+        cooldownSeconds: 60,
       });
     } catch (err) {
       next(err);
@@ -509,7 +803,7 @@ export function buildParentServicesRouter(): Router {
             )
           : [];
 
-      const payments =
+      const rawPayments =
         childIds.length > 0
           ? await dbQueryAll<any>(
               `SELECT p.*, s.first_name || ' ' || s.last_name as student_name, s.admission_number,
@@ -532,6 +826,7 @@ export function buildParentServicesRouter(): Router {
               [sid, ...childIds]
             )
           : [];
+      const payments = rawPayments.map(({ internal_review_notes, under_review_by, ...pub }) => pub);
 
       const installments =
         childIds.length > 0
@@ -755,7 +1050,7 @@ export function buildParentServicesRouter(): Router {
     }
   });
 
-  // Parent Remote Payment Submission -> enters 'pending_bursar_approval' (NEVER updates invoice paid balance until Bursar approves!)
+  // Parent Remote Payment Submission -> MANDATORY Proof of Payment + enters 'pending_bursar_approval' (NEVER updates invoice paid balance until Bursar verifies!)
   router.post('/parent/payments/submit', requireAuth, requireModule('finance'), async (req, res, next) => {
     try {
       const sid = getScopeSchoolId(req);
@@ -763,19 +1058,51 @@ export function buildParentServicesRouter(): Router {
       const cfg = await getOrCreatePortalConfig(sid);
       const guardian = await resolveGuardianForUser(u, sid);
 
-      const { invoiceId, amount, paymentMethod, referenceCode, payerPhone, notes } = req.body || {};
+      const {
+        invoiceId,
+        amount,
+        paymentMethod,
+        referenceCode,
+        payerPhone,
+        paymentDate,
+        merchantAccount,
+        paymentProvider,
+        notes,
+        evidence,
+      } = req.body || {};
+
       const payAmount = Number(amount);
       const cleanRef = String(referenceCode || '').trim();
+      const cleanPhone = String(payerPhone || '').trim();
+      const cleanDate = String(paymentDate || new Date().toISOString().slice(0, 10)).trim();
 
       if (!invoiceId || !payAmount || payAmount <= 0 || !paymentMethod || !cleanRef) {
         return res.status(400).json({
-          error: 'Invoice, positive payment amount, active payment channel (MoMo/OM), and transaction reference are required.',
+          error: 'Invoice, positive payment amount, active payment channel, and transaction reference ID are required.',
+        });
+      }
+
+      // Mandatory proof-of-payment attachment (filename or text alone is NEVER accepted!)
+      const evName = String(evidence?.fileName || '').trim();
+      const evMime = String(evidence?.mimeType || '').split(';')[0].trim().toLowerCase();
+      const evBase64 = String(evidence?.base64Content || '').trim();
+      if (!evName || !evBase64 || evBase64.length < 32) {
+        return res.status(400).json({
+          error: 'Proof of payment attachment (screenshot or PDF receipt) is mandatory before submitting.',
+          code: 'PAYMENT_EVIDENCE_REQUIRED',
+        });
+      }
+      if (!PAYMENT_EVIDENCE_ALLOWED_MIMES.has(evMime)) {
+        return res.status(400).json({
+          error: 'Proof of payment must be JPG, JPEG, PNG, WEBP, or PDF.',
+          code: 'INVALID_EVIDENCE_FORMAT',
         });
       }
 
       const invoice = await dbQueryOne<any>(
-        `SELECT i.*
+        `SELECT i.*, s.first_name || ' ' || s.last_name as student_name, s.admission_number
          FROM invoices i
+         JOIN students s ON s.id = i.student_id
          JOIN student_guardians sg ON sg.student_id = i.student_id
          WHERE i.id = ? AND i.school_id = ? AND sg.guardian_id = ?`,
         [invoiceId, sid, guardian.id]
@@ -800,13 +1127,51 @@ export function buildParentServicesRouter(): Router {
         return res.status(400).json({ error: `Payment channel '${paymentMethod}' is not enabled.` });
       }
 
+      // Conditional mandatory phone for Mobile Money / Orange Money
+      const methodCodeLower = String(methodRow.code || '').toLowerCase();
+      if ((methodCodeLower.includes('momo') || methodCodeLower.includes('orange') || methodCodeLower === 'om') && !cleanPhone) {
+        return res.status(400).json({
+          error: 'Payer mobile money phone number is required for MTN MoMo / Orange Money submissions.',
+          code: 'PAYER_PHONE_REQUIRED',
+        });
+      }
+
+      // Duplicate transaction reference / provider ID protection across ALL students in tenant
       const dupRef = await dbQueryOne<any>(
-        `SELECT id, approval_status FROM payments WHERE school_id = ? AND LOWER(reference_code) = LOWER(?) AND approval_status != 'rejected'`,
-        [sid, cleanRef]
+        `SELECT id, approval_status, student_id FROM payments
+         WHERE school_id = ?
+           AND (LOWER(reference_code) = LOWER(?) OR LOWER(COALESCE(provider_tx_id, '')) = LOWER(?))
+           AND approval_status != 'rejected'`,
+        [sid, cleanRef, cleanRef]
       );
       if (dupRef) {
         return res.status(409).json({
           error: `Transaction reference '${cleanRef}' has already been submitted (${dupRef.approval_status}). Duplicate references are blocked.`,
+          code: 'DUPLICATE_TRANSACTION_REF',
+        });
+      }
+
+      // Store evidence securely in PRIVATE cloud storage (never public, never fake upload!)
+      let storedEvidence;
+      try {
+        storedEvidence = await storeFileUnified({
+          schoolId: sid,
+          originalName: evName,
+          mimeType: evMime,
+          base64Content: evBase64,
+          bucket: 'financial-documents',
+          entityType: 'payment_evidence',
+          accessLevel: 'private',
+          ownerUserId: u.id,
+          maxBytes: 8 * 1024 * 1024,
+        });
+      } catch (storageErr: any) {
+        return res.status(storageErr?.status || 503).json({
+          error:
+            storageErr?.code === 'CLOUD_STORAGE_REQUIRED'
+              ? 'Private cloud storage (Supabase Storage or Cloudinary) is not configured yet. Payment evidence cannot be safely archived until cloud storage is configured.'
+              : storageErr?.message || 'Unable to store proof-of-payment file securely.',
+          code: storageErr?.code || 'EVIDENCE_STORAGE_FAILED',
         });
       }
 
@@ -815,46 +1180,92 @@ export function buildParentServicesRouter(): Router {
       const now = new Date().toISOString();
       const noteText = [
         notes ? String(notes).trim() : '',
-        payerPhone ? `Payer Phone: ${String(payerPhone).trim()}` : '',
-        'Submitted via Parent Portal — awaiting Bursar verification',
+        cleanPhone ? `Payer Phone: ${cleanPhone}` : '',
+        'Submitted via Parent Portal with proof of payment — awaiting Bursar verification',
       ]
         .filter(Boolean)
         .join(' | ');
 
-      await dbExecute(
-        `INSERT INTO payments (
-           id, school_id, receipt_number, invoice_id, student_id, entry_type, parent_payment_id,
-           amount, currency, payment_method, reference_code, notes, recorded_by_user_id, recorded_by_name,
-           verified_by_user_id, approval_status, provider_status, provider_tx_id, verification_code,
-           duplicate_print_count, submitted_by_user_id, created_at
-         ) VALUES (?, ?, ?, ?, ?, 'payment', NULL, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending_bursar_approval', 'pending_provider_confirmation', ?, '', 0, ?, ?)`,
-        [
-          paymentId,
-          sid,
-          ackRef,
-          invoice.id,
-          invoice.student_id,
-          payAmount,
-          invoice.currency,
-          methodRow.code,
-          cleanRef,
-          noteText,
-          u.id,
-          u.displayName,
-          cleanRef,
-          u.id,
-          now,
-        ]
-      );
+      await runInTransaction(async (tx) => {
+        await tx.execute(
+          `INSERT INTO payments (
+             id, school_id, receipt_number, invoice_id, student_id, entry_type, parent_payment_id,
+             amount, currency, payment_method, reference_code, notes, recorded_by_user_id, recorded_by_name,
+             verified_by_user_id, approval_status, provider_status, provider_tx_id, verification_code,
+             duplicate_print_count, submitted_by_user_id, payment_date, payer_phone, merchant_account,
+             payment_provider, evidence_file_id, evidence_file_name, evidence_mime_type,
+             payer_name, admission_number_snapshot, created_at
+           ) VALUES (?, ?, ?, ?, ?, 'payment', NULL, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending_bursar_approval', 'pending_provider_confirmation', ?, '', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            paymentId,
+            sid,
+            ackRef,
+            invoice.id,
+            invoice.student_id,
+            payAmount,
+            invoice.currency,
+            methodRow.code,
+            cleanRef,
+            noteText,
+            u.id,
+            u.displayName,
+            cleanRef,
+            u.id,
+            cleanDate,
+            cleanPhone,
+            String(merchantAccount || methodRow.account_number || '').trim(),
+            String(paymentProvider || methodRow.name || '').trim(),
+            storedEvidence.id,
+            storedEvidence.originalFilename,
+            storedEvidence.mimeType,
+            guardian.full_name || u.displayName,
+            invoice.admission_number || '',
+            now,
+          ]
+        );
 
-      // Notify Bursar for manual/webhook reconciliation
+        await tx.execute(
+          `INSERT INTO payment_evidence (
+             id, school_id, payment_id, file_id, storage_provider, original_filename, mime_type,
+             file_size, checksum_sha256, uploaded_by_user_id, uploaded_by_name, is_active, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+          [
+            `pev_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+            sid,
+            paymentId,
+            storedEvidence.id,
+            storedEvidence.storageProvider,
+            storedEvidence.originalFilename,
+            storedEvidence.mimeType,
+            storedEvidence.fileSize,
+            storedEvidence.checksumSha256,
+            u.id,
+            u.displayName,
+            now,
+          ]
+        );
+
+        await tx.execute(`UPDATE files SET entity_id = ? WHERE id = ?`, [paymentId, storedEvidence.id]);
+      });
+
+      await recordPaymentStatusHistory({
+        schoolId: sid,
+        paymentId,
+        fromStatus: '',
+        toStatus: 'submitted',
+        actorUserId: u.id,
+        actorName: u.displayName,
+        actorRole: u.role,
+        reason: `Submitted with evidence "${storedEvidence.originalFilename}" and reference ${cleanRef}.`,
+      });
+
       await dbExecute(
         `INSERT INTO notifications (id, school_id, target_role, title, message, category, is_read, created_at)
          VALUES (?, ?, 'bursar', 'Remote Parent Fee Payment Pending Verification', ?, 'finance_verification', 0, ?)`,
         [
           `ntf_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
           sid,
-          `${u.displayName} submitted ${invoice.currency} ${payAmount} via ${methodRow.name} (Ref: ${cleanRef}) for ${invoice.invoice_number}.`,
+          `${u.displayName} submitted ${invoice.currency} ${payAmount} via ${methodRow.name} (Ref: ${cleanRef}) with proof of payment for ${invoice.invoice_number}.`,
           now,
         ]
       );
@@ -868,15 +1279,140 @@ export function buildParentServicesRouter(): Router {
         actorEmail: u.email,
         actorName: u.displayName,
         actorRole: u.role,
-        details: `Submitted pending fee payment ${ackRef} (${invoice.currency} ${payAmount}, ${methodRow.code}, ref ${cleanRef}). Awaiting Bursar approval.`,
+        details: `Submitted pending fee payment ${ackRef} (${invoice.currency} ${payAmount}, ${methodRow.code}, ref ${cleanRef}, evidence ${storedEvidence.originalFilename}). Awaiting Bursar approval.`,
       });
 
       const created = await dbQueryOne<any>(`SELECT * FROM payments WHERE id = ?`, [paymentId]);
       res.status(201).json({
         payment: created,
         acknowledgementOnly: true,
-        message: 'Payment Acknowledgement recorded. Official QR receipt will be issued once verified by the School Bursar.',
+        message: 'Payment submitted with proof of payment. An official QR receipt will only be generated after Bursar verification.',
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Authorized Payment Evidence Preview / Download (Bursar, Admin, or owning Parent only)
+  router.get('/finance/payments/:id/evidence', requireAuth, async (req, res, next) => {
+    try {
+      const sid = getScopeSchoolId(req);
+      const u = req.auth!.user;
+      const payment = await dbQueryOne<any>(`SELECT * FROM payments WHERE id = ? AND school_id = ?`, [req.params.id, sid]);
+      if (!payment) return res.status(404).json({ error: 'Payment not found.' });
+
+      const role = String(u.role || '').toLowerCase();
+      const duty = String((u as any).dutyPostCode || '').toLowerCase();
+      const isFinanceStaff =
+        req.auth?.isPlatformSuperAdmin ||
+        ['super_admin', 'school_admin', 'school_proprietor', 'principal', 'vice_principal', 'bursar', 'accountant'].includes(role) ||
+        ['bursar', 'accountant', 'principal', 'vice_principal', 'school_proprietor'].includes(duty);
+
+      if (!isFinanceStaff) {
+        if (payment.submitted_by_user_id !== u.id) {
+          return res.status(403).json({ error: 'You are not authorized to view this payment evidence.' });
+        }
+      }
+
+      const evRows = await dbQueryAll<any>(
+        `SELECT * FROM payment_evidence WHERE school_id = ? AND payment_id = ? ORDER BY created_at DESC`,
+        [sid, payment.id]
+      ).catch(() => []);
+
+      const targetFileId = evRows[0]?.file_id || payment.evidence_file_id;
+      if (!targetFileId) {
+        return res.status(404).json({ error: 'No proof-of-payment file is attached to this payment.' });
+      }
+
+      const access = await getSignedOrLocalAccess(targetFileId, sid, 300);
+      res.json({
+        url: access.url,
+        fileName: evRows[0]?.original_filename || payment.evidence_file_name || 'payment-evidence',
+        mimeType: evRows[0]?.mime_type || payment.evidence_mime_type || 'application/octet-stream',
+        fileSize: Number(evRows[0]?.file_size || 0),
+        uploadedAt: evRows[0]?.created_at || payment.created_at,
+        uploadedByName: evRows[0]?.uploaded_by_name || payment.recorded_by_name,
+        history: evRows.map((r) => ({
+          id: r.id,
+          fileName: r.original_filename,
+          mimeType: r.mime_type,
+          fileSize: Number(r.file_size || 0),
+          uploadedByName: r.uploaded_by_name,
+          createdAt: r.created_at,
+        })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Payment Status History (strips internal Bursar review notes for parents!)
+  router.get('/finance/payments/:id/history', requireAuth, async (req, res, next) => {
+    try {
+      const sid = getScopeSchoolId(req);
+      const u = req.auth!.user;
+      const payment = await dbQueryOne<any>(`SELECT * FROM payments WHERE id = ? AND school_id = ?`, [req.params.id, sid]);
+      if (!payment) return res.status(404).json({ error: 'Payment not found.' });
+
+      const role = String(u.role || '').toLowerCase();
+      const isFinanceStaff =
+        req.auth?.isPlatformSuperAdmin ||
+        ['super_admin', 'school_admin', 'school_proprietor', 'principal', 'vice_principal', 'bursar', 'accountant'].includes(role);
+
+      if (!isFinanceStaff && payment.submitted_by_user_id !== u.id) {
+        return res.status(403).json({ error: 'Access denied.' });
+      }
+
+      const rows = await dbQueryAll<any>(
+        `SELECT * FROM payment_status_history WHERE school_id = ? AND payment_id = ? ORDER BY created_at DESC`,
+        [sid, payment.id]
+      ).catch(() => []);
+
+      res.json({
+        history: rows.map((r) => ({
+          id: r.id,
+          fromStatus: r.from_status,
+          toStatus: r.to_status,
+          actorName: r.actor_name,
+          actorRole: r.actor_role,
+          reason: r.reason,
+          internalNotes: isFinanceStaff ? r.internal_notes : undefined,
+          createdAt: r.created_at,
+        })),
+        internalReviewNotes: isFinanceStaff ? payment.internal_review_notes || '' : undefined,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Bursar marks payment Under Review & saves internal review notes
+  router.patch('/finance/payments/:id/review', requireAuth, requireModule('finance'), requirePerm('finance', 'approve'), async (req, res, next) => {
+    try {
+      const sid = getScopeSchoolId(req);
+      const payment = await dbQueryOne<any>(`SELECT * FROM payments WHERE id = ? AND school_id = ?`, [req.params.id, sid]);
+      if (!payment) return res.status(404).json({ error: 'Payment not found.' });
+      if (payment.approval_status === 'approved' || payment.approval_status === 'refunded') {
+        return res.status(400).json({ error: 'Verified or refunded payments cannot be moved back to under review.' });
+      }
+      const internalNotes = String(req.body?.internalNotes || '').trim().slice(0, 1000);
+      const now = new Date().toISOString();
+      await dbExecute(
+        `UPDATE payments SET approval_status = 'under_review', internal_review_notes = ?, under_review_by = ?, under_review_at = ? WHERE id = ?`,
+        [internalNotes, req.auth!.user.displayName, now, payment.id]
+      );
+      await recordPaymentStatusHistory({
+        schoolId: sid,
+        paymentId: payment.id,
+        fromStatus: payment.approval_status,
+        toStatus: 'under_review',
+        actorUserId: req.auth!.user.id,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        reason: 'Bursar opened payment evidence for review.',
+        internalNotes,
+      });
+      res.json({ ok: true, payment: await dbQueryOne(`SELECT * FROM payments WHERE id = ?`, [payment.id]) });
     } catch (err) {
       next(err);
     }
@@ -1216,7 +1752,9 @@ export function buildParentServicesRouter(): Router {
       const cfg = await getOrCreatePortalConfig(sid);
       const [parents, linkRequests, pendingPayments, approvedRemotePayments, docRequests, booklets] = await Promise.all([
         dbQueryAll<any>(
-          `SELECT u.id, u.email, u.display_name, u.status, u.last_login_at, u.created_at, g.id as guardian_id, g.phone,
+          `SELECT u.id, u.email, u.display_name, u.status, u.email_verified, u.phone_verified,
+                  u.verification_status, u.approval_status, u.approval_reason, u.approved_at,
+                  u.last_login_at, u.created_at, g.id as guardian_id, g.phone,
                   (SELECT CAST(COUNT(*) AS INTEGER) FROM student_guardians sg WHERE sg.guardian_id = g.id) as linked_children_count
            FROM users u
            LEFT JOIN guardians g ON g.id = u.linked_guardian_id
@@ -1233,7 +1771,7 @@ export function buildParentServicesRouter(): Router {
           [sid]
         ),
         dbQueryOne<{ c: number | string }>(
-          `SELECT CAST(COUNT(*) AS INTEGER) as c FROM payments WHERE school_id = ? AND approval_status = 'pending_bursar_approval'`,
+          `SELECT CAST(COUNT(*) AS INTEGER) as c FROM payments WHERE school_id = ? AND approval_status IN ('pending_bursar_approval', 'under_review', 'submitted')`,
           [sid]
         ),
         dbQueryOne<{ c: number | string }>(
@@ -1346,21 +1884,119 @@ export function buildParentServicesRouter(): Router {
   router.patch('/admin/parents/:userId/status', requireAuth, requirePerm('administration', 'manage'), async (req, res, next) => {
     try {
       const sid = getScopeSchoolId(req);
-      const { status } = req.body || {};
-      if (!['active', 'suspended'].includes(status)) {
-        return res.status(400).json({ error: 'Status must be active or suspended.' });
+      const rawStatus = String(req.body?.status || '').toLowerCase();
+      const reason = String(req.body?.reason || '').trim().slice(0, 500);
+      const statusMap: Record<string, string> = {
+        active: 'active',
+        approved: 'active',
+        rejected: 'rejected',
+        suspended: 'suspended',
+        disabled: 'deactivated',
+        deactivated: 'deactivated',
+      };
+      const nextStatus = statusMap[rawStatus];
+      if (!nextStatus) {
+        return res.status(400).json({ error: 'Status must be approved/active, rejected, suspended, or disabled.' });
       }
-      await dbExecute(
-        `UPDATE users SET status = ?, updated_at = ? WHERE id = ? AND school_id = ? AND (role = 'guardian' OR duty_post_code = 'guardian')`,
-        [status, new Date().toISOString(), req.params.userId, sid]
+
+      const parentUser = await dbQueryOne<any>(
+        `SELECT id, school_id, email, display_name, status, email_verified, phone_verified
+         FROM users WHERE id = ? AND school_id = ? AND (role = 'guardian' OR duty_post_code = 'guardian')`,
+        [req.params.userId, sid]
       );
-      if (status === 'suspended') {
+      if (!parentUser) {
+        return res.status(404).json({ error: 'Parent account not found in this school.' });
+      }
+
+      // CRITICAL: Unverified parents CANNOT be approved!
+      if (nextStatus === 'active' && parentUser.email_verified !== 1) {
+        return res.status(400).json({
+          error: 'This parent must complete email verification before their account can be approved.',
+          code: 'EMAIL_VERIFICATION_REQUIRED',
+        });
+      }
+
+      const now = new Date().toISOString();
+      const approvalCol =
+        nextStatus === 'active'
+          ? 'approved'
+          : nextStatus === 'rejected'
+          ? 'rejected'
+          : nextStatus === 'suspended'
+          ? 'suspended'
+          : 'disabled';
+
+      await dbExecute(
+        `UPDATE users
+         SET status = ?,
+             approval_status = ?,
+             approval_reason = ?,
+             approved_by_user_id = CASE WHEN ? = 'active' THEN ? ELSE approved_by_user_id END,
+             approved_at = CASE WHEN ? = 'active' THEN ? ELSE approved_at END,
+             updated_at = ?
+         WHERE id = ? AND school_id = ?`,
+        [
+          nextStatus,
+          approvalCol,
+          reason,
+          nextStatus,
+          req.auth!.user.id,
+          nextStatus,
+          now,
+          now,
+          parentUser.id,
+          sid,
+        ]
+      );
+
+      if (nextStatus !== 'active') {
         await dbExecute(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, [
-          new Date().toISOString(),
-          req.params.userId,
+          now,
+          parentUser.id,
         ]);
       }
-      res.json({ ok: true });
+
+      await recordParentVerifHistory({
+        schoolId: sid,
+        userId: parentUser.id,
+        eventType: `ADMIN_${approvalCol.toUpperCase()}`,
+        fromStatus: parentUser.status,
+        toStatus: approvalCol.toUpperCase(),
+        actorUserId: req.auth!.user.id,
+        actorName: req.auth!.user.displayName,
+        reason,
+      });
+
+      await writeAuditLog({
+        schoolId: sid,
+        action: `PARENT_ACCOUNT_${approvalCol.toUpperCase()}`,
+        entityType: 'user',
+        entityId: parentUser.id,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName,
+        actorRole: req.auth!.user.role,
+        details: `Updated parent ${parentUser.email} status to ${approvalCol}${reason ? ` (reason: ${reason})` : ''}.`,
+      });
+
+      // Notify parent via email when SMTP is configured
+      let emailDelivered = false;
+      if (parentUser.email && (nextStatus === 'active' || nextStatus === 'rejected')) {
+        const subject =
+          nextStatus === 'active'
+            ? 'Your Parent Portal Account Has Been Approved'
+            : 'Update on Your Parent Portal Registration';
+        const text =
+          nextStatus === 'active'
+            ? `Hello ${parentUser.display_name},\n\nYour Parent Portal account has been approved by the school administration. You can now sign in to access your family portal.`
+            : `Hello ${parentUser.display_name},\n\nYour Parent Portal registration was not approved.${reason ? ` Reason: ${reason}` : ''}\nPlease contact the school office if you need assistance.`;
+        const mailRes = await sendTransactionalEmail({ to: parentUser.email, subject, text }).catch(() => ({
+          delivered: false,
+        }));
+        emailDelivered = Boolean((mailRes as any)?.delivered);
+      }
+
+      res.json({ ok: true, status: nextStatus, approvalStatus: approvalCol, emailDelivered });
     } catch (err) {
       next(err);
     }

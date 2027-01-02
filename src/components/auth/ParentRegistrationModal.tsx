@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { X, Users, ShieldCheck, AlertCircle, CheckCircle2, RefreshCw, MailCheck, Clock } from 'lucide-react';
+import { X, Users, ShieldCheck, AlertCircle, CheckCircle2, RefreshCw, MailCheck, Clock, KeyRound } from 'lucide-react';
 import { apiClient } from '../../services/api/apiClient.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useTenant } from '../../context/TenantContext.tsx';
+import { MathChallengeWidget, MathChallengeValue } from '../common/MathChallengeWidget.tsx';
 
 interface ParentRegistrationModalProps {
   isOpen: boolean;
@@ -26,9 +27,23 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [mathChallenge, setMathChallenge] = useState<MathChallengeValue>({ challengeId: '', answer: '' });
+  const [mathRefreshSignal, setMathRefreshSignal] = useState(0);
+
+  const [otpCode, setOtpCode] = useState('');
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpError, setOtpError] = useState<string | null>(null);
+  const [otpNotice, setOtpNotice] = useState<string | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
+
   const [pendingState, setPendingState] = useState<{
     requiresEmailVerification: boolean;
     requiresManualApproval: boolean;
+    emailVerified: boolean;
+    smtpConfigured: boolean;
+    emailDelivered: boolean;
+    smsConfigured: boolean;
+    smsDelivered: boolean;
     message: string;
     email: string;
   } | null>(null);
@@ -47,11 +62,23 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
   });
 
   useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = window.setInterval(() => {
+      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [resendCooldown]);
+
+  useEffect(() => {
     if (!isOpen) return;
     let active = true;
     setPolicyLoading(true);
     setErrorMsg(null);
     setPendingState(null);
+    setOtpCode('');
+    setOtpError(null);
+    setOtpNotice(null);
+    setResendCooldown(0);
     apiClient
       .get(`/public/parent-portal/policy?schoolId=${encodeURIComponent(schoolId)}`)
       .then((res) => {
@@ -91,6 +118,10 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
       setErrorMsg('To request immediate child linking, both Admission Number and Child Date of Birth are required.');
       return;
     }
+    if (!mathChallenge.challengeId || !mathChallenge.answer.trim()) {
+      setErrorMsg('Please solve the mathematical anti-bot verification question.');
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -105,6 +136,8 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
         address: form.address.trim(),
         admissionNumber: form.admissionNumber.trim(),
         dateOfBirth: form.dateOfBirth.trim(),
+        mathChallengeId: mathChallenge.challengeId,
+        mathChallengeAnswer: mathChallenge.answer.trim(),
       });
 
       if (res.token && res.user) {
@@ -122,17 +155,84 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
       setPendingState({
         requiresEmailVerification: Boolean(res.requiresEmailVerification),
         requiresManualApproval: Boolean(res.requiresManualApproval),
+        emailVerified: false,
+        smtpConfigured: Boolean(res.smtpConfigured),
+        emailDelivered: Boolean(res.emailDelivered),
+        smsConfigured: Boolean(res.smsConfigured),
+        smsDelivered: Boolean(res.smsDelivered),
         message:
           res.message ||
           (res.requiresEmailVerification
-            ? 'Please check your email inbox to verify your email address before signing in.'
+            ? 'Please enter the 6-digit verification code sent to your email address.'
             : 'Your registration was submitted and awaits manual administrator approval.'),
         email: form.email.trim(),
       });
+      setResendCooldown(60);
     } catch (err: any) {
       setErrorMsg(err.message || 'Registration failed.');
+      // Refresh math challenge after a failed attempt so consumed/expired challenges recover smoothly
+      setMathRefreshSignal((n) => n + 1);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingState) return;
+    const cleanCode = otpCode.trim().replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(cleanCode)) {
+      setOtpError('Enter the exact 6-digit verification code.');
+      return;
+    }
+    setOtpBusy(true);
+    setOtpError(null);
+    setOtpNotice(null);
+    try {
+      const res = await apiClient.post('/public/parent/verify-otp', {
+        email: pendingState.email,
+        otpCode: cleanCode,
+      });
+      setPendingState((prev) =>
+        prev
+          ? {
+              ...prev,
+              emailVerified: true,
+              requiresEmailVerification: false,
+              message:
+                res.message ||
+                'Email verified! Your account is now pending school administrator approval. You will be notified once approved.',
+            }
+          : prev
+      );
+      setOtpNotice('Email address verified successfully. School administrator approval is now required before sign-in.');
+    } catch (err: any) {
+      setOtpError(err.message || 'Invalid or expired verification code.');
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (!pendingState || resendCooldown > 0) return;
+    setOtpBusy(true);
+    setOtpError(null);
+    setOtpNotice(null);
+    try {
+      const res = await apiClient.post('/public/parent/resend-otp', {
+        email: pendingState.email,
+      });
+      setOtpNotice(
+        res.message || 'If this email has a pending verification request, a new 6-digit code has been sent.'
+      );
+      setResendCooldown(60);
+    } catch (err: any) {
+      setOtpError(err.message || 'Unable to resend verification code.');
+      if (typeof err?.retryAfterSec === 'number') {
+        setResendCooldown(err.retryAfterSec);
+      }
+    } finally {
+      setOtpBusy(false);
     }
   };
 
@@ -165,41 +265,122 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
 
         {pendingState ? (
           <div className="space-y-4">
-            <div className="p-5 rounded-xl bg-blue-50 border border-blue-200 text-slate-900 space-y-2.5">
-              <div className="flex items-center gap-2 text-blue-800 font-bold text-sm">
-                {pendingState.requiresEmailVerification ? (
-                  <MailCheck className="w-5 h-5" />
-                ) : (
-                  <Clock className="w-5 h-5" />
-                )}
-                <span>
-                  {pendingState.requiresEmailVerification
-                    ? 'Email Verification Required'
-                    : 'Administrator Approval Pending'}
-                </span>
+            {/* Separate Verification vs Approval Status Strip */}
+            <div className="grid sm:grid-cols-2 gap-3 text-xs">
+              <div
+                className={`p-3 rounded-xl border ${
+                  pendingState.emailVerified
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                <div className="font-bold flex items-center gap-1.5">
+                  {pendingState.emailVerified ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                  ) : (
+                    <MailCheck className="w-4 h-4 text-amber-700" />
+                  )}
+                  Step 1: Email Verification
+                </div>
+                <div className="mt-0.5 text-[11px]">
+                  {pendingState.emailVerified ? 'VERIFIED' : 'PENDING VERIFICATION'}
+                </div>
               </div>
-              <p className="text-xs text-slate-700 leading-relaxed">{pendingState.message}</p>
+              <div className="p-3 rounded-xl border bg-slate-50 border-slate-200 text-slate-800">
+                <div className="font-bold flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 text-slate-600" />
+                  Step 2: School Admin Approval
+                </div>
+                <div className="mt-0.5 text-[11px]">PENDING APPROVAL (required separately)</div>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-slate-900 space-y-2">
+              <p className="text-xs text-slate-800 leading-relaxed">{pendingState.message}</p>
               <p className="text-xs text-slate-600">
                 Registered Email: <span className="font-mono font-semibold text-slate-900">{pendingState.email}</span>
               </p>
+              {!pendingState.emailDelivered && !pendingState.emailVerified && (
+                <div className="p-2.5 rounded-lg bg-amber-100/80 border border-amber-300 text-[11px] text-amber-950">
+                  <strong>Delivery Notice:</strong> Email delivery (SMTP) is not configured on this server yet, so the verification email was not dispatched. Ask your school administrator to configure SMTP or assist with verification.
+                </div>
+              )}
+              {!pendingState.smsConfigured && !pendingState.emailVerified && (
+                <div className="text-[11px] text-slate-600">
+                  Note: Phone SMS verification is not configured on this server. Only email verification is active.
+                </div>
+              )}
             </div>
+
+            {!pendingState.emailVerified && pendingState.requiresEmailVerification && (
+              <form onSubmit={handleVerifyOtp} className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-3">
+                <label className="block text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4 text-blue-700" />
+                  Enter 6-Digit Email Verification Code
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="000000"
+                    className="flex-1 px-3 py-2 text-sm font-mono tracking-widest border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-blue-600"
+                  />
+                  <button
+                    type="submit"
+                    disabled={otpBusy || otpCode.length !== 6}
+                    className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg disabled:opacity-50"
+                  >
+                    {otpBusy ? 'Verifying...' : 'Verify Code'}
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <span>Codes expire after 15 minutes (max 5 attempts).</span>
+                  <button
+                    type="button"
+                    disabled={otpBusy || resendCooldown > 0}
+                    onClick={handleResendOtp}
+                    className="font-semibold text-blue-700 hover:underline disabled:text-slate-400 disabled:no-underline"
+                  >
+                    {resendCooldown > 0 ? `Resend code in ${resendCooldown}s` : 'Resend verification code'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {otpNotice && (
+              <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{otpNotice}</span>
+              </div>
+            )}
+            {otpError && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{otpError}</span>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-end gap-2">
-              {pendingState.requiresEmailVerification && onOpenVerifyEmail && (
+              {!pendingState.emailVerified && pendingState.requiresEmailVerification && onOpenVerifyEmail && (
                 <button
                   type="button"
                   onClick={() => {
                     onClose();
                     onOpenVerifyEmail();
                   }}
-                  className="px-4 py-2 text-xs font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded-lg"
+                  className="px-4 py-2 text-xs font-semibold border border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100 rounded-lg"
                 >
-                  Enter Verification Token
+                  Use Verification Link Token
                 </button>
               )}
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 text-xs font-semibold border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50"
+                className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800"
               >
                 Return to Sign In
               </button>
@@ -418,6 +599,13 @@ export const ParentRegistrationModal: React.FC<ParentRegistrationModalProps> = (
                     )}
                   </div>
                 )}
+
+                <MathChallengeWidget
+                  purpose="parent_register"
+                  value={mathChallenge}
+                  onChange={setMathChallenge}
+                  refreshSignal={mathRefreshSignal}
+                />
 
                 <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
                   <input

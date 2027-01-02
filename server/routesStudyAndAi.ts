@@ -4,12 +4,19 @@ import { dbExecute, dbQueryAll, dbQueryOne } from './db.ts';
 import { requireAuth, requirePasswordChanged } from './routes.ts';
 import { storeFileUnified, getSignedOrLocalAccess, deleteFileUnified } from './services/storageRouter.ts';
 import {
+  buildSafeAiCacheKey,
   generateStudyAiReply,
   isStudyAiConfigured,
   streamStudyAiReply,
   STUDY_AI_MODEL,
   type AiChatTurn,
+  type AiMultimodalAttachment,
+  type AiResponseLength,
 } from './services/geminiStudyService.ts';
+import {
+  extractDocumentTextForAi,
+  validateAiFileUpload,
+} from './services/aiDocumentService.ts';
 
 const PAST_QUESTION_UPLOAD_ROLES = new Set([
   'super_admin',
@@ -77,6 +84,112 @@ function checkAiRateLimit(userId: string): { allowed: boolean; retryAfterSec?: n
   prev.push(now);
   aiRateBuckets.set(userId, prev);
   return { allowed: true };
+}
+
+// Per-user concurrency limiter (max 2 simultaneous AI generations)
+const activeAiCalls = new Map<string, number>();
+const MAX_CONCURRENT_AI_CALLS = 2;
+
+function acquireAiSlot(userId: string): boolean {
+  const cur = activeAiCalls.get(userId) || 0;
+  if (cur >= MAX_CONCURRENT_AI_CALLS) return false;
+  activeAiCalls.set(userId, cur + 1);
+  return true;
+}
+
+function releaseAiSlot(userId: string) {
+  const cur = activeAiCalls.get(userId) || 0;
+  if (cur <= 1) activeAiCalls.delete(userId);
+  else activeAiCalls.set(userId, cur - 1);
+}
+
+// Resolve attachments strictly owned by this user & school tenant
+async function resolveUserAiAttachments(params: {
+  schoolId: string;
+  userId: string;
+  attachmentIds: string[];
+  inlineAttachments?: Array<{ fileName?: string; mimeType?: string; base64Content?: string }>;
+}): Promise<{ aiAttachments: AiMultimodalAttachment[]; linkedIds: string[]; summaryLabels: string[] }> {
+  const aiAttachments: AiMultimodalAttachment[] = [];
+  const linkedIds: string[] = [];
+  const summaryLabels: string[] = [];
+
+  const cleanIds = params.attachmentIds.filter((id) => typeof id === 'string' && id.trim()).slice(0, 5);
+  for (const attId of cleanIds) {
+    const row = await dbQueryOne<any>(
+      `SELECT * FROM ai_chat_attachments WHERE id = ? AND school_id = ? AND user_id = ?`,
+      [attId.trim(), params.schoolId, params.userId]
+    ).catch(() => null);
+    if (!row) continue;
+
+    linkedIds.push(row.id);
+    summaryLabels.push(row.original_filename);
+
+    let base64Data: string | undefined;
+    const needsBinary =
+      row.mime_type?.startsWith('image/') ||
+      (row.mime_type === 'application/pdf' && row.extraction_status === 'ocr_required');
+
+    if (needsBinary && row.file_id) {
+      try {
+        const access = await getSignedOrLocalAccess(row.file_id, params.schoolId, 300);
+        const upstream = await fetch(access.url);
+        if (upstream.ok) {
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          if (buf.length <= 6 * 1024 * 1024) {
+            base64Data = buf.toString('base64');
+          }
+        }
+      } catch {
+        // Leave base64Data undefined if cloud retrieval fails; fall back to extracted text/note
+      }
+    }
+
+    aiAttachments.push({
+      fileName: row.original_filename,
+      mimeType: row.mime_type,
+      extractedText: row.extracted_text || '',
+      base64Data,
+      extractionNote: row.extraction_note || '',
+    });
+  }
+
+  // Also support validated inline base64 payloads for immediate analysis (e.g. images/scanned PDFs when cloud storage isn't configured)
+  const inlines = Array.isArray(params.inlineAttachments) ? params.inlineAttachments.slice(0, 3) : [];
+  for (const raw of inlines) {
+    if (!raw?.fileName || !raw?.base64Content) continue;
+    try {
+      const validated = validateAiFileUpload({
+        fileName: raw.fileName,
+        mimeType: raw.mimeType || '',
+        base64Content: raw.base64Content,
+        maxBytes: 6 * 1024 * 1024,
+      });
+      if (validated.isImage || validated.isPdf) {
+        aiAttachments.push({
+          fileName: validated.safeFileName,
+          mimeType: validated.mimeType,
+          base64Data: validated.buffer.toString('base64'),
+          extractionNote: validated.isImage ? 'Direct image analysis' : 'Direct PDF vision/OCR analysis',
+        });
+      } else {
+        const extracted = await extractDocumentTextForAi(validated);
+        aiAttachments.push({
+          fileName: validated.safeFileName,
+          mimeType: validated.mimeType,
+          extractedText: extracted.extractedText,
+          extractionNote: extracted.extractionNote,
+        });
+      }
+      if (!summaryLabels.includes(validated.safeFileName)) {
+        summaryLabels.push(validated.safeFileName);
+      }
+    } catch {
+      // Skip invalid inline attachment silently
+    }
+  }
+
+  return { aiAttachments, linkedIds, summaryLabels };
 }
 
 function getUserDutyPostCode(req: Request): string {
@@ -778,6 +891,152 @@ export function buildStudyAndAiRouter(): Router {
     res.json({ ok: true });
   });
 
+  // Upload & securely extract educational documents/images for AI Teacher & Student portals
+  router.post('/ai/attachments', async (req: Request, res: Response) => {
+    const body = req.body || {};
+    const portalMode = body.portalMode === 'teacher' ? 'teacher' : 'student';
+    if (portalMode === 'teacher' && !canUseTeacherAi(req)) {
+      return res.status(403).json({ error: 'Teacher AI attachments are restricted to teachers and academic leadership.' });
+    }
+
+    const schoolId = req.auth!.schoolId;
+    const userId = req.auth!.user.id;
+    const sessionId = String(body.sessionId || '').trim();
+    const fileName = String(body.fileName || '').trim();
+    const mimeType = String(body.mimeType || '').trim();
+    const base64Content = String(body.base64Content || '');
+
+    let validated;
+    try {
+      validated = validateAiFileUpload({ fileName, mimeType, base64Content, maxBytes: 10 * 1024 * 1024 });
+    } catch (err: any) {
+      return res.status(err?.status || 400).json({ error: err?.message || 'Invalid file upload.', code: err?.code });
+    }
+
+    const extraction = await extractDocumentTextForAi(validated);
+
+    // Attempt private cloud storage via configured provider (Supabase / Cloudinary)
+    let fileId = '';
+    let storageProvider = 'ephemeral_analysis_only';
+    let cloudStored = false;
+    let storageNotice = '';
+
+    try {
+      const stored = await storeFileUnified({
+        schoolId,
+        originalName: validated.safeFileName,
+        mimeType: validated.mimeType,
+        base64Content,
+        bucket: portalMode === 'teacher' ? 'teacher-documents' : 'student-documents',
+        entityType: `ai_${portalMode}_attachment`,
+        entityId: sessionId,
+        accessLevel: 'private',
+        ownerUserId: userId,
+        maxBytes: 10 * 1024 * 1024,
+      });
+      fileId = stored.id;
+      storageProvider = stored.storageProvider;
+      cloudStored = true;
+    } catch (cloudErr: any) {
+      storageNotice =
+        cloudErr?.code === 'CLOUD_STORAGE_REQUIRED'
+          ? 'Cloud storage (Supabase/Cloudinary) is not configured yet. Document text/analysis works for this session; configure cloud storage for permanent file archiving.'
+          : cloudErr?.message || 'Could not archive file in cloud storage.';
+    }
+
+    const attId = `aia_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const now = new Date().toISOString();
+    let dbSaved = false;
+    try {
+      await dbExecute(
+        `INSERT INTO ai_chat_attachments (
+           id, school_id, session_id, message_id, user_id, portal_mode, file_id, storage_provider,
+           original_filename, mime_type, file_extension, file_size, checksum_sha256,
+           extracted_text, extraction_status, extraction_note, page_count, created_at
+         ) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          attId,
+          schoolId,
+          sessionId,
+          userId,
+          portalMode,
+          fileId,
+          storageProvider,
+          validated.safeFileName,
+          validated.mimeType,
+          validated.ext,
+          validated.buffer.length,
+          validated.sha256,
+          extraction.extractedText,
+          extraction.extractionStatus,
+          extraction.extractionNote,
+          extraction.pageCount,
+          now,
+        ]
+      );
+      dbSaved = true;
+    } catch {
+      // Allow graceful response when DB isn't migrated yet
+    }
+
+    res.status(201).json({
+      ok: true,
+      attachment: {
+        id: dbSaved ? attId : '',
+        fileName: validated.safeFileName,
+        mimeType: validated.mimeType,
+        fileExtension: validated.ext,
+        fileSize: validated.buffer.length,
+        pageCount: extraction.pageCount,
+        extractionStatus: extraction.extractionStatus,
+        extractionNote: extraction.extractionNote,
+        extractedCharCount: extraction.extractedText.length,
+        storageProvider,
+        cloudStored,
+        storageNotice,
+        requiresInlineBinary: !cloudStored && (validated.isImage || (validated.isPdf && extraction.extractionStatus === 'ocr_required')),
+        previewText: extraction.extractedText.slice(0, 320),
+        createdAt: now,
+      },
+    });
+  });
+
+  router.get('/ai/attachments/:id/download', async (req: Request, res: Response) => {
+    const att = await dbQueryOne<any>(
+      `SELECT * FROM ai_chat_attachments WHERE id = ?`,
+      [req.params.id]
+    ).catch(() => null);
+    if (!att) return res.status(404).json({ error: 'Attachment not found.' });
+    if (att.school_id !== req.auth!.schoolId || (att.user_id !== req.auth!.user.id && !req.auth?.isPlatformSuperAdmin)) {
+      return res.status(403).json({ error: 'You do not have permission to access this private file.' });
+    }
+    if (!att.file_id) {
+      return res.status(404).json({ error: 'Original file was not archived in cloud storage (configure Supabase/Cloudinary for permanent storage).' });
+    }
+    try {
+      const access = await getSignedOrLocalAccess(att.file_id, att.school_id, 300);
+      res.json({ url: access.url, fileName: att.original_filename, mimeType: att.mime_type });
+    } catch (err: any) {
+      res.status(err?.status || 500).json({ error: err?.message || 'Unable to generate secure file link.' });
+    }
+  });
+
+  router.delete('/ai/attachments/:id', async (req: Request, res: Response) => {
+    const att = await dbQueryOne<any>(
+      `SELECT * FROM ai_chat_attachments WHERE id = ?`,
+      [req.params.id]
+    ).catch(() => null);
+    if (!att) return res.status(404).json({ error: 'Attachment not found.' });
+    if (att.school_id !== req.auth!.schoolId || (att.user_id !== req.auth!.user.id && !req.auth?.isPlatformSuperAdmin)) {
+      return res.status(403).json({ error: 'You do not have permission to delete this attachment.' });
+    }
+    if (att.file_id) {
+      await deleteFileUnified(att.file_id, att.school_id).catch(() => {});
+    }
+    await dbExecute(`DELETE FROM ai_chat_attachments WHERE id = ?`, [att.id]);
+    res.json({ ok: true });
+  });
+
   router.post('/ai/student-study', async (req: Request, res: Response) => {
     const limit = checkAiRateLimit(req.auth!.user.id);
     if (!limit.allowed) {
@@ -786,10 +1045,17 @@ export function buildStudyAndAiRouter(): Router {
       });
     }
 
+    if (!acquireAiSlot(req.auth!.user.id)) {
+      return res.status(429).json({
+        error: 'You already have 2 active AI requests running. Please wait for one to finish or click Stop.',
+      });
+    }
+
     const schoolId = req.auth!.schoolId;
     const body = req.body || {};
     const message = String(body.message || '').trim().slice(0, 4000);
     if (!message) {
+      releaseAiSlot(req.auth!.user.id);
       return res.status(400).json({ error: 'Please type a question or topic for the Study AI.' });
     }
 
@@ -797,9 +1063,14 @@ export function buildStudyAndAiRouter(): Router {
       ? String(body.toolMode)
       : 'tutor';
     const language = ['en', 'fr', 'bilingual'].includes(String(body.language)) ? String(body.language) : 'en';
+    const responseLength: AiResponseLength = ['concise', 'standard', 'detailed'].includes(String(body.responseLength))
+      ? (String(body.responseLength) as AiResponseLength)
+      : 'standard';
     const subjectName = String(body.subjectName || '').trim().slice(0, 120);
     const classLevelName = String(body.classLevelName || '').trim().slice(0, 120);
     const pastQuestionId = String(body.pastQuestionId || '').trim();
+    const attachmentIds: string[] = Array.isArray(body.attachmentIds) ? body.attachmentIds : [];
+    const inlineAttachments = Array.isArray(body.inlineAttachments) ? body.inlineAttachments : [];
 
     const schoolRow = await dbQueryOne<{ name: string }>(`SELECT name FROM schools WHERE id = ?`, [schoolId]).catch(() => null);
     const schoolName = schoolRow?.name || 'School';
@@ -807,6 +1078,16 @@ export function buildStudyAndAiRouter(): Router {
     const ctxParts: string[] = [];
     if (classLevelName) ctxParts.push(`Student Class: ${classLevelName}`);
     if (subjectName) ctxParts.push(`Subject: ${subjectName}`);
+
+    // Automatically inject the student's actual enrolled class when available (never exposes other students!)
+    const stuRow = await dbQueryOne<any>(
+      `SELECT cl.name as class_name FROM students s LEFT JOIN class_levels cl ON cl.id = s.current_class_level_id
+       WHERE s.school_id = ? AND (s.user_id = ? OR LOWER(s.email) = LOWER(?)) LIMIT 1`,
+      [schoolId, req.auth!.user.id, req.auth!.user.email || '']
+    ).catch(() => null);
+    if (stuRow?.class_name && !classLevelName) {
+      ctxParts.push(`Enrolled Class Level: ${stuRow.class_name}`);
+    }
 
     let resolvedPqId = '';
     if (pastQuestionId) {
@@ -823,6 +1104,13 @@ export function buildStudyAndAiRouter(): Router {
       }
     }
 
+    const { aiAttachments, linkedIds, summaryLabels } = await resolveUserAiAttachments({
+      schoolId,
+      userId: req.auth!.user.id,
+      attachmentIds,
+      inlineAttachments,
+    });
+
     // Load or create persistent session owned strictly by this user
     let sessionId = String(body.sessionId || '').trim();
     let historyTurns: AiChatTurn[] = [];
@@ -833,7 +1121,7 @@ export function buildStudyAndAiRouter(): Router {
       ).catch(() => null);
       if (existing) {
         const dbMsgs = await dbQueryAll<any>(
-          `SELECT role, content FROM ai_chat_messages WHERE session_id = ? ORDER BY created_at ASC LIMIT 20`,
+          `SELECT role, content FROM ai_chat_messages WHERE session_id = ? ORDER BY created_at ASC LIMIT 16`,
           [sessionId]
         ).catch(() => []);
         historyTurns = dbMsgs.map((m) => ({
@@ -845,11 +1133,32 @@ export function buildStudyAndAiRouter(): Router {
       }
     }
 
+    const cacheKey =
+      historyTurns.length === 0 && aiAttachments.length === 0 && !resolvedPqId
+        ? buildSafeAiCacheKey({ p: 'student', schoolId, toolMode, language, responseLength, classLevelName, subjectName, message: message.toLowerCase() })
+        : undefined;
+
     const aiParams = {
       systemInstruction: buildStudentSystemInstruction(toolMode, language, schoolName),
       contextBlock: ctxParts.join('\n'),
       history: historyTurns,
+      attachments: aiAttachments,
+      responseLength,
       userMessage: message,
+      cacheKey,
+    };
+
+    const userDisplayMessage =
+      summaryLabels.length > 0 ? `${message}\n\n[Attached: ${summaryLabels.join(', ')}]` : message;
+
+    const linkAttachmentsToSession = async (finalSessionId: string, userMsgId: string) => {
+      if (linkedIds.length === 0) return;
+      for (const attId of linkedIds) {
+        await dbExecute(
+          `UPDATE ai_chat_attachments SET session_id = ?, message_id = ? WHERE id = ? AND user_id = ?`,
+          [finalSessionId, userMsgId, attId, req.auth!.user.id]
+        ).catch(() => {});
+      }
     };
 
     if (wantsSseStream(req)) {
@@ -874,11 +1183,12 @@ export function buildStudyAndAiRouter(): Router {
           subjectName,
           classLevelName,
           pastQuestionId: resolvedPqId,
-          userMessage: message,
+          userMessage: userDisplayMessage,
           reply: result.reply,
           model: result.model,
           latencyMs: result.latencyMs,
         });
+        await linkAttachmentsToSession(saved.sessionId, saved.userMessage.id);
 
         writeSseEvent(res, {
           type: 'done',
@@ -887,6 +1197,7 @@ export function buildStudyAndAiRouter(): Router {
           reply: result.reply,
           model: result.model,
           latencyMs: result.latencyMs,
+          cached: Boolean(result.cached),
           historySaved: saved.historySaved,
           userMessage: saved.userMessage,
           assistantMessage: saved.assistantMessage,
@@ -900,6 +1211,7 @@ export function buildStudyAndAiRouter(): Router {
           });
         }
       } finally {
+        releaseAiSlot(req.auth!.user.id);
         if (!res.writableEnded) res.end();
       }
       return;
@@ -916,11 +1228,12 @@ export function buildStudyAndAiRouter(): Router {
         subjectName,
         classLevelName,
         pastQuestionId: resolvedPqId,
-        userMessage: message,
+        userMessage: userDisplayMessage,
         reply: result.reply,
         model: result.model,
         latencyMs: result.latencyMs,
       });
+      await linkAttachmentsToSession(saved.sessionId, saved.userMessage.id);
 
       res.json({
         ok: true,
@@ -928,6 +1241,7 @@ export function buildStudyAndAiRouter(): Router {
         reply: result.reply,
         model: result.model,
         latencyMs: result.latencyMs,
+        cached: Boolean(result.cached),
         historySaved: saved.historySaved,
         userMessage: saved.userMessage,
         assistantMessage: saved.assistantMessage,
@@ -937,6 +1251,8 @@ export function buildStudyAndAiRouter(): Router {
         error: err?.message || 'Unable to reach the Student AI service right now.',
         code: err?.code,
       });
+    } finally {
+      releaseAiSlot(req.auth!.user.id);
     }
   });
 
@@ -954,10 +1270,17 @@ export function buildStudyAndAiRouter(): Router {
       });
     }
 
+    if (!acquireAiSlot(req.auth!.user.id)) {
+      return res.status(429).json({
+        error: 'You already have 2 active AI requests running. Please wait for one to finish or click Stop.',
+      });
+    }
+
     const schoolId = req.auth!.schoolId;
     const body = req.body || {};
     const message = String(body.message || '').trim().slice(0, 4000);
     if (!message) {
+      releaseAiSlot(req.auth!.user.id);
       return res.status(400).json({ error: 'Please describe the lesson, exam, or teaching material you want to prepare.' });
     }
 
@@ -973,10 +1296,15 @@ export function buildStudyAndAiRouter(): Router {
       ? String(body.toolMode)
       : 'lesson_plan';
     const language = ['en', 'fr', 'bilingual'].includes(String(body.language)) ? String(body.language) : 'en';
+    const responseLength: AiResponseLength = ['concise', 'standard', 'detailed'].includes(String(body.responseLength))
+      ? (String(body.responseLength) as AiResponseLength)
+      : 'standard';
     const subjectName = String(body.subjectName || '').trim().slice(0, 120);
     const classLevelName = String(body.classLevelName || '').trim().slice(0, 120);
     const educationLevel = String(body.educationLevel || '').trim().slice(0, 40);
     const duration = String(body.duration || '').trim().slice(0, 40);
+    const attachmentIds: string[] = Array.isArray(body.attachmentIds) ? body.attachmentIds : [];
+    const inlineAttachments = Array.isArray(body.inlineAttachments) ? body.inlineAttachments : [];
 
     const schoolRow = await dbQueryOne<{ name: string }>(`SELECT name FROM schools WHERE id = ?`, [schoolId]).catch(() => null);
     const schoolName = schoolRow?.name || 'School';
@@ -987,6 +1315,13 @@ export function buildStudyAndAiRouter(): Router {
     if (subjectName) ctxParts.push(`Subject: ${subjectName}`);
     if (duration) ctxParts.push(`Duration / Time Allocation: ${duration}`);
 
+    const { aiAttachments, linkedIds, summaryLabels } = await resolveUserAiAttachments({
+      schoolId,
+      userId: req.auth!.user.id,
+      attachmentIds,
+      inlineAttachments,
+    });
+
     let sessionId = String(body.sessionId || '').trim();
     let historyTurns: AiChatTurn[] = [];
     if (sessionId) {
@@ -996,7 +1331,7 @@ export function buildStudyAndAiRouter(): Router {
       ).catch(() => null);
       if (existing) {
         const dbMsgs = await dbQueryAll<any>(
-          `SELECT role, content FROM ai_chat_messages WHERE session_id = ? ORDER BY created_at ASC LIMIT 20`,
+          `SELECT role, content FROM ai_chat_messages WHERE session_id = ? ORDER BY created_at ASC LIMIT 16`,
           [sessionId]
         ).catch(() => []);
         historyTurns = dbMsgs.map((m) => ({
@@ -1008,11 +1343,32 @@ export function buildStudyAndAiRouter(): Router {
       }
     }
 
+    const cacheKey =
+      historyTurns.length === 0 && aiAttachments.length === 0
+        ? buildSafeAiCacheKey({ p: 'teacher', schoolId, toolMode, language, responseLength, educationLevel, classLevelName, subjectName, duration, message: message.toLowerCase() })
+        : undefined;
+
     const aiParams = {
       systemInstruction: buildTeacherSystemInstruction(toolMode, language, schoolName),
       contextBlock: ctxParts.join('\n'),
       history: historyTurns,
+      attachments: aiAttachments,
+      responseLength,
       userMessage: message,
+      cacheKey,
+    };
+
+    const userDisplayMessage =
+      summaryLabels.length > 0 ? `${message}\n\n[Attached: ${summaryLabels.join(', ')}]` : message;
+
+    const linkAttachmentsToSession = async (finalSessionId: string, userMsgId: string) => {
+      if (linkedIds.length === 0) return;
+      for (const attId of linkedIds) {
+        await dbExecute(
+          `UPDATE ai_chat_attachments SET session_id = ?, message_id = ? WHERE id = ? AND user_id = ?`,
+          [finalSessionId, userMsgId, attId, req.auth!.user.id]
+        ).catch(() => {});
+      }
     };
 
     if (wantsSseStream(req)) {
@@ -1036,11 +1392,12 @@ export function buildStudyAndAiRouter(): Router {
           sessionId,
           subjectName,
           classLevelName,
-          userMessage: message,
+          userMessage: userDisplayMessage,
           reply: result.reply,
           model: result.model,
           latencyMs: result.latencyMs,
         });
+        await linkAttachmentsToSession(saved.sessionId, saved.userMessage.id);
 
         writeSseEvent(res, {
           type: 'done',
@@ -1049,6 +1406,7 @@ export function buildStudyAndAiRouter(): Router {
           reply: result.reply,
           model: result.model,
           latencyMs: result.latencyMs,
+          cached: Boolean(result.cached),
           historySaved: saved.historySaved,
           userMessage: saved.userMessage,
           assistantMessage: saved.assistantMessage,
@@ -1062,6 +1420,7 @@ export function buildStudyAndAiRouter(): Router {
           });
         }
       } finally {
+        releaseAiSlot(req.auth!.user.id);
         if (!res.writableEnded) res.end();
       }
       return;
@@ -1077,11 +1436,12 @@ export function buildStudyAndAiRouter(): Router {
         sessionId,
         subjectName,
         classLevelName,
-        userMessage: message,
+        userMessage: userDisplayMessage,
         reply: result.reply,
         model: result.model,
         latencyMs: result.latencyMs,
       });
+      await linkAttachmentsToSession(saved.sessionId, saved.userMessage.id);
 
       res.json({
         ok: true,
@@ -1089,6 +1449,7 @@ export function buildStudyAndAiRouter(): Router {
         reply: result.reply,
         model: result.model,
         latencyMs: result.latencyMs,
+        cached: Boolean(result.cached),
         historySaved: saved.historySaved,
         userMessage: saved.userMessage,
         assistantMessage: saved.assistantMessage,
@@ -1098,6 +1459,8 @@ export function buildStudyAndAiRouter(): Router {
         error: err?.message || 'Unable to reach the Teacher AI service right now.',
         code: err?.code,
       });
+    } finally {
+      releaseAiSlot(req.auth!.user.id);
     }
   });
 

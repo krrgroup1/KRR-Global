@@ -2881,3 +2881,126 @@ export const honourRollAwards = pgTable(
   ]
 );
 
+export const aiChatAttachments = pgTable(
+  'ai_chat_attachments',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    sessionId: text('session_id').default(''),
+    messageId: text('message_id').default(''),
+    userId: text('user_id').notNull(),
+    portalMode: text('portal_mode').notNull().default('student'),
+    fileId: text('file_id').default(''),
+    storageProvider: text('storage_provider').notNull().default('ephemeral'),
+    originalFilename: text('original_filename').notNull(),
+    mimeType: text('mime_type').notNull(),
+    fileExtension: text('file_extension').default(''),
+    fileSize: integer('file_size').notNull().default(0),
+    checksumSha256: text('checksum_sha256').default(''),
+    extractedText: text('extracted_text').default(''),
+    extractionStatus: text('extraction_status').notNull().default('ready'),
+    extractionNote: text('extraction_note').default(''),
+    pageCount: integer('page_count').default(0),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [
+    index('idx_ai_attachments_owner').on(t.schoolId, t.userId, t.createdAt),
+    index('idx_ai_attachments_session').on(t.sessionId),
+  ]
+);
+
+export const mathAntibotChallenges = pgTable(
+  'math_antibot_challenges',
+  {
+    id: text('id').primaryKey(),
+    answerHash: text('answer_hash').notNull(),
+    promptEn: text('prompt_en').notNull(),
+    promptFr: text('prompt_fr').notNull(),
+    purpose: text('purpose').notNull().default('general'),
+    ipAddress: text('ip_address').default(''),
+    attempts: integer('attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
+    expiresAt: text('expires_at').notNull(),
+    usedAt: text('used_at'),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('idx_math_challenges_exp').on(t.expiresAt)]
+);
+
+export const verificationOtps = pgTable(
+  'verification_otps',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull(),
+    schoolId: text('school_id').notNull(),
+    channel: text('channel').notNull().default('email'),
+    destination: text('destination').notNull(),
+    codeHash: text('code_hash').notNull(),
+    tokenHash: text('token_hash').default(''),
+    attempts: integer('attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
+    resendCount: integer('resend_count').notNull().default(0),
+    lastSentAt: text('last_sent_at').notNull(),
+    expiresAt: text('expires_at').notNull(),
+    usedAt: text('used_at'),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('idx_verif_otps_user').on(t.userId, t.channel, t.usedAt)]
+);
+
+export const parentVerificationHistory = pgTable(
+  'parent_verification_history',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    userId: text('user_id').notNull(),
+    eventType: text('event_type').notNull(),
+    fromStatus: text('from_status').default(''),
+    toStatus: text('to_status').notNull(),
+    channel: text('channel').default(''),
+    actorUserId: text('actor_user_id').default(''),
+    actorName: text('actor_name').default(''),
+    reason: text('reason').default(''),
+    metadataJson: text('metadata_json').default('{}'),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('idx_parent_verif_hist_user').on(t.schoolId, t.userId, t.createdAt)]
+);
+
+export const paymentEvidence = pgTable(
+  'payment_evidence',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    paymentId: text('payment_id').notNull(),
+    fileId: text('file_id').default(''),
+    storageProvider: text('storage_provider').notNull().default('supabase'),
+    originalFilename: text('original_filename').notNull(),
+    mimeType: text('mime_type').notNull(),
+    fileSize: integer('file_size').notNull().default(0),
+    checksumSha256: text('checksum_sha256').default(''),
+    uploadedByUserId: text('uploaded_by_user_id').notNull(),
+    uploadedByName: text('uploaded_by_name').default(''),
+    isActive: integer('is_active').notNull().default(1),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('idx_payment_evidence_payment').on(t.schoolId, t.paymentId)]
+);
+
+export const paymentStatusHistory = pgTable(
+  'payment_status_history',
+  {
+    id: text('id').primaryKey(),
+    schoolId: text('school_id').notNull(),
+    paymentId: text('payment_id').notNull(),
+    fromStatus: text('from_status').default(''),
+    toStatus: text('to_status').notNull(),
+    actorUserId: text('actor_user_id').notNull(),
+    actorName: text('actor_name').default(''),
+    actorRole: text('actor_role').default(''),
+    reason: text('reason').default(''),
+    internalNotes: text('internal_notes').default(''),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('idx_payment_status_hist').on(t.schoolId, t.paymentId, t.createdAt)]
+);

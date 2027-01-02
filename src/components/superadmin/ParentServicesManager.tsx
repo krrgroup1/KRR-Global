@@ -119,12 +119,24 @@ export const ParentServicesManager: React.FC = () => {
     }
   };
 
-  const handleParentStatus = async (userId: string, status: 'active' | 'suspended') => {
+  const [parentActionModal, setParentActionModal] = useState<{
+    parent: any;
+    status: 'rejected' | 'suspended' | 'disabled';
+  } | null>(null);
+  const [parentActionReason, setParentActionReason] = useState('');
+
+  const handleParentStatus = async (
+    userId: string,
+    status: 'approved' | 'active' | 'rejected' | 'suspended' | 'disabled',
+    reason?: string
+  ) => {
     setError('');
     setNotice('');
     try {
-      await apiClient.patch(`/admin/parents/${userId}/status`, { status });
-      setNotice(`Parent portal account marked ${status}.`);
+      await apiClient.patch(`/admin/parents/${userId}/status`, { status, reason });
+      setNotice(`Parent portal account updated to ${status}.`);
+      setParentActionModal(null);
+      setParentActionReason('');
       await loadOverview();
     } catch (err: any) {
       setError(err.message || 'Failed to update parent account status.');
@@ -352,8 +364,20 @@ export const ParentServicesManager: React.FC = () => {
           {/* TAB 2: REGISTERED PARENT ACCOUNTS */}
           {tab === 'parents' && (
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200">
-                <h2 className="text-sm font-bold text-slate-900">Registered Parent & Guardian Accounts</h2>
+              <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">Registered Parent & Guardian Accounts</h2>
+                  <p className="text-[11px] text-slate-500">
+                    Parents must verify their email before their account can be approved by school administration.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadOverview}
+                  className="text-xs font-semibold text-slate-600 hover:text-slate-900 flex items-center gap-1"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Refresh
+                </button>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left">
@@ -362,60 +386,132 @@ export const ParentServicesManager: React.FC = () => {
                       <th className="py-2.5 px-3">Guardian Name</th>
                       <th className="py-2.5 px-3">Email & Phone</th>
                       <th className="py-2.5 px-3 text-center">Linked Children</th>
+                      <th className="py-2.5 px-3">Verification</th>
+                      <th className="py-2.5 px-3">Approval</th>
                       <th className="py-2.5 px-3">Last Login</th>
-                      <th className="py-2.5 px-3">Status</th>
                       <th className="py-2.5 px-3 text-right">Access Control</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {parents.map((p: any) => (
-                      <tr key={p.id}>
-                        <td className="py-2.5 px-3 font-bold text-slate-900">{p.display_name}</td>
-                        <td className="py-2.5 px-3 text-slate-600">
-                          <div>{p.email}</div>
-                          <div className="text-[11px] text-slate-400">{p.phone || '—'}</div>
-                        </td>
-                        <td className="py-2.5 px-3 text-center tabular-nums font-semibold">
-                          {p.linked_children_count ?? 0}
-                        </td>
-                        <td className="py-2.5 px-3 tabular-nums text-slate-500">
-                          {p.last_login_at ? String(p.last_login_at).slice(0, 10) : 'Never'}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span
-                            className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                              p.status === 'active'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-rose-100 text-rose-800'
-                            }`}
-                          >
-                            {p.status}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-right">
-                          {p.status === 'active' ? (
-                            <button
-                              type="button"
-                              onClick={() => handleParentStatus(p.id, 'suspended')}
-                              className="px-2.5 py-1 border border-rose-300 text-rose-700 hover:bg-rose-50 rounded text-[11px] font-semibold"
+                    {parents.map((p: any) => {
+                      const isEmailVerified = Number(p.email_verified) === 1;
+                      const approvalLabel =
+                        p.approval_status ||
+                        (p.status === 'active'
+                          ? 'approved'
+                          : p.status === 'deactivated'
+                            ? 'disabled'
+                            : p.status || 'pending_approval');
+                      return (
+                        <tr key={p.id}>
+                          <td className="py-2.5 px-3">
+                            <div className="font-bold text-slate-900">{p.display_name}</div>
+                            {p.approval_reason && (
+                              <div className="text-[11px] text-slate-500 max-w-[200px] truncate" title={p.approval_reason}>
+                                Note: {p.approval_reason}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-600">
+                            <div>{p.email}</div>
+                            <div className="text-[11px] text-slate-400">{p.phone || '—'}</div>
+                          </td>
+                          <td className="py-2.5 px-3 text-center tabular-nums font-semibold">
+                            {p.linked_children_count ?? 0}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                                isEmailVerified
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
                             >
-                              Suspend Account
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleParentStatus(p.id, 'active')}
-                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[11px] font-semibold"
+                              {isEmailVerified ? 'Email Verified' : 'Unverified'}
+                            </span>
+                            {Number(p.phone_verified) === 1 && (
+                              <div className="text-[10px] text-emerald-700 mt-0.5 font-semibold">Phone Verified</div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                                p.status === 'active'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : approvalLabel === 'rejected' || approvalLabel === 'disabled'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : approvalLabel === 'suspended'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-blue-100 text-blue-800'
+                              }`}
                             >
-                              Reactivate
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                              {String(approvalLabel).replace(/_/g, ' ')}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 tabular-nums text-slate-500">
+                            {p.last_login_at ? String(p.last_login_at).slice(0, 10) : 'Never'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {p.status !== 'active' && (
+                                <button
+                                  type="button"
+                                  disabled={!isEmailVerified}
+                                  title={
+                                    isEmailVerified
+                                      ? 'Approve parent portal access'
+                                      : 'Parent must verify their email before approval'
+                                  }
+                                  onClick={() => handleParentStatus(p.id, 'approved')}
+                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[11px] font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
+                                >
+                                  {isEmailVerified ? 'Approve' : 'Verify First'}
+                                </button>
+                              )}
+                              {p.status !== 'active' && approvalLabel !== 'rejected' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setParentActionModal({ parent: p, status: 'rejected' });
+                                    setParentActionReason('');
+                                  }}
+                                  className="px-2.5 py-1 border border-rose-300 text-rose-700 hover:bg-rose-50 rounded text-[11px] font-semibold"
+                                >
+                                  Reject
+                                </button>
+                              )}
+                              {p.status === 'active' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setParentActionModal({ parent: p, status: 'suspended' });
+                                    setParentActionReason('');
+                                  }}
+                                  className="px-2.5 py-1 border border-amber-300 text-amber-800 hover:bg-amber-50 rounded text-[11px] font-semibold"
+                                >
+                                  Suspend
+                                </button>
+                              )}
+                              {p.status !== 'deactivated' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setParentActionModal({ parent: p, status: 'disabled' });
+                                    setParentActionReason('');
+                                  }}
+                                  className="px-2.5 py-1 border border-slate-300 text-slate-700 hover:bg-slate-100 rounded text-[11px] font-semibold"
+                                >
+                                  Disable
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                     {parents.length === 0 && (
                       <tr>
-                        <td colSpan={6} className="py-8 text-center text-slate-500">
+                        <td colSpan={7} className="py-8 text-center text-slate-500">
                           No guardian accounts registered yet.
                         </td>
                       </tr>
@@ -523,6 +619,55 @@ export const ParentServicesManager: React.FC = () => {
             </form>
           )}
         </>
+      )}
+
+      {parentActionModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl">
+            <h3 className="text-base font-bold text-slate-900 capitalize">
+              {parentActionModal.status} Parent Account
+            </h3>
+            <p className="text-xs text-slate-600">
+              Updating <strong>{parentActionModal.parent.display_name}</strong> ({parentActionModal.parent.email}) to{' '}
+              <strong className="uppercase">{parentActionModal.status}</strong>. Active sessions will be revoked immediately.
+            </p>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Reason {parentActionModal.status === 'rejected' ? '*' : '(Optional)'}
+              </label>
+              <textarea
+                rows={3}
+                value={parentActionReason}
+                onChange={(e) => setParentActionReason(e.target.value)}
+                placeholder="Provide an audit reason for this account action..."
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setParentActionModal(null)}
+                className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={parentActionModal.status === 'rejected' && parentActionReason.trim().length < 3}
+                onClick={() =>
+                  handleParentStatus(
+                    parentActionModal.parent.id,
+                    parentActionModal.status,
+                    parentActionReason.trim()
+                  )
+                }
+                className="px-4 py-1.5 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-lg disabled:opacity-50"
+              >
+                Confirm {parentActionModal.status}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
