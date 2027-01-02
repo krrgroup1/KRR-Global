@@ -1,9 +1,16 @@
 import crypto from 'crypto';
+import fs from 'fs';
 import path from 'path';
+import { pathToFileURL } from 'url';
 import JSZip from 'jszip';
 
 export const AI_ALLOWED_MIME_TO_EXT: Record<string, string> = {
   'application/pdf': '.pdf',
+  'application/x-pdf': '.pdf',
+  'application/acrobat': '.pdf',
+  'applications/vnd.pdf': '.pdf',
+  'text/pdf': '.pdf',
+  'text/x-pdf': '.pdf',
   'application/msword': '.doc',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
   'text/plain': '.txt',
@@ -120,8 +127,21 @@ export function validateAiFileUpload(params: {
   if ((!cleanMime || cleanMime === 'application/octet-stream') && EXT_FALLBACK_MIME[origExt]) {
     cleanMime = EXT_FALLBACK_MIME[origExt];
   }
-  const canonicalMime = cleanMime === 'image/jpg' ? 'image/jpeg' : cleanMime;
-  const expectedExt = AI_ALLOWED_MIME_TO_EXT[cleanMime];
+  const PDF_MIME_ALIASES = new Set([
+    'application/pdf',
+    'application/x-pdf',
+    'application/acrobat',
+    'applications/vnd.pdf',
+    'text/pdf',
+    'text/x-pdf',
+  ]);
+  const canonicalMime =
+    cleanMime === 'image/jpg'
+      ? 'image/jpeg'
+      : PDF_MIME_ALIASES.has(cleanMime)
+      ? 'application/pdf'
+      : cleanMime;
+  const expectedExt = AI_ALLOWED_MIME_TO_EXT[cleanMime] || (canonicalMime === 'application/pdf' ? '.pdf' : undefined);
   if (!expectedExt) {
     throw Object.assign(
       new Error('Unsupported file format. Allowed: PDF, DOC, DOCX, TXT, CSV, XLSX, PPT, PPTX, JPG, JPEG, PNG, WEBP.'),
@@ -132,7 +152,7 @@ export function validateAiFileUpload(params: {
   const cleanBase64 = String(params.base64Content || '').includes(',')
     ? String(params.base64Content).split(',')[1]
     : String(params.base64Content || '');
-  const buffer = Buffer.from(cleanBase64, 'base64');
+  let buffer = Buffer.from(cleanBase64, 'base64');
   if (buffer.length === 0) {
     throw Object.assign(new Error('Uploaded file is empty.'), { status: 400, code: 'EMPTY_FILE' });
   }
@@ -156,8 +176,13 @@ export function validateAiFileUpload(params: {
 
   // Magic-byte validation for binary formats
   if (canonicalMime === 'application/pdf') {
-    if (buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+    // Some valid PDF generators prepend a BOM or whitespace before "%PDF-"; allow it within the first 1024 bytes.
+    const pdfHeaderIdx = buffer.subarray(0, Math.min(buffer.length, 1024)).indexOf('%PDF-');
+    if (pdfHeaderIdx === -1) {
       throw Object.assign(new Error('File content does not match a valid PDF signature.'), { status: 400, code: 'INVALID_PDF' });
+    }
+    if (pdfHeaderIdx > 0) {
+      buffer = buffer.subarray(pdfHeaderIdx);
     }
   } else if (canonicalMime === 'image/png') {
     if (buffer.length < 8 || buffer[0] !== 0x89 || buffer.subarray(1, 4).toString('ascii') !== 'PNG') {
@@ -242,57 +267,97 @@ export async function extractDocumentTextForAi(file: ValidatedAiUpload): Promise
       };
     }
 
-    // PDF extraction using pdfjs-dist
+    // PDF extraction using pdfjs-dist with automatic native AI vision/document fallback
     if (file.isPdf) {
-      try {
+      const checkReadability = (sample: string): boolean => {
+        const cleaned = sample.replace(/\s+/g, '');
+        if (cleaned.length < 40) return false;
+        let readable = 0;
+        let replacement = 0;
+        for (let i = 0; i < cleaned.length; i++) {
+          const code = cleaned.charCodeAt(i);
+          if (code === 0xfffd) {
+            replacement++;
+          } else if (
+            (code >= 0x20 && code <= 0x7e) ||
+            (code >= 0x00a0 && code <= 0x024f) || // Latin-1 / French accents / extended Latin
+            (code >= 0x2000 && code <= 0x22ff) // Typography & common math symbols
+          ) {
+            readable++;
+          }
+        }
+        return replacement / cleaned.length < 0.08 && readable / cleaned.length >= 0.72;
+      };
+
+      const runPdfjsPass = async (withResourceUrls: boolean) => {
         const pdfjsLib: any = await import('pdfjs-dist/legacy/build/pdf.mjs');
-        const loadingTask = pdfjsLib.getDocument({
+        const options: Record<string, any> = {
           data: new Uint8Array(file.buffer),
+          verbosity: 0,
           useSystemFonts: true,
           disableFontFace: true,
           isEvalSupported: false,
-        });
-        const pdfDoc = await loadingTask.promise;
-        const pageCount = Number(pdfDoc.numPages || 0);
-        const maxPages = Math.min(pageCount, 30);
-        const pages: string[] = [];
-
-        for (let p = 1; p <= maxPages; p++) {
-          const page = await pdfDoc.getPage(p);
-          const textContent = await page.getTextContent();
-          const line = (textContent.items || [])
-            .map((it: any) => (typeof it?.str === 'string' ? it.str : ''))
-            .join(' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-          if (line) {
-            pages.push(`[Page ${p}]\n${line}`);
-          }
-          if (pages.join('\n\n').length >= MAX_EXTRACTED_CHARS) break;
-        }
-
-        const raw = pages.join('\n\n').trim();
-        if (raw.length < 40) {
-          return {
-            extractedText: raw,
-            extractionStatus: 'ocr_required',
-            extractionNote: 'This PDF appears scanned or image-based. It will be analyzed directly with AI vision/OCR when you ask a question.',
-            pageCount,
-            truncated: false,
-          };
-        }
-
-        const { text, truncated } = clampText(raw);
-        return {
-          extractedText: text,
-          extractionStatus: 'ready',
-          extractionNote: `Extracted text from ${Math.min(maxPages, pageCount)} of ${pageCount} page(s)${truncated ? ' (trimmed to context limit)' : ''}.`,
-          pageCount,
-          truncated,
         };
-      } catch (pdfErr: any) {
-        const msg = String(pdfErr?.message || '').toLowerCase();
-        if (msg.includes('password') || msg.includes('encrypted') || pdfErr?.name === 'PasswordException') {
+        if (withResourceUrls) {
+          const stdFontsDir = path.resolve(process.cwd(), 'node_modules/pdfjs-dist/standard_fonts');
+          const cmapsDir = path.resolve(process.cwd(), 'node_modules/pdfjs-dist/cmaps');
+          if (fs.existsSync(stdFontsDir)) {
+            options.standardFontDataUrl = pathToFileURL(stdFontsDir + path.sep).href;
+          }
+          if (fs.existsSync(cmapsDir)) {
+            options.cMapUrl = pathToFileURL(cmapsDir + path.sep).href;
+            options.cMapPacked = true;
+          }
+        }
+        const loadingTask = pdfjsLib.getDocument(options);
+        try {
+          const pdfDoc = await loadingTask.promise;
+          const pageCount = Number(pdfDoc.numPages || 0);
+          const maxPages = Math.min(pageCount, 30);
+          const pages: string[] = [];
+
+          for (let p = 1; p <= maxPages; p++) {
+            const page = await pdfDoc.getPage(p);
+            const textContent = await page.getTextContent();
+            let pageText = '';
+            for (const it of textContent.items || []) {
+              const s = typeof (it as any)?.str === 'string' ? (it as any).str : '';
+              if (s) {
+                pageText += s;
+                if (!(it as any)?.hasEOL && !/\s$/.test(s)) pageText += ' ';
+              }
+              if ((it as any)?.hasEOL && !pageText.endsWith('\n')) {
+                pageText += '\n';
+              }
+            }
+            const normalizedPage = pageText
+              .replace(/[ \t]+\n/g, '\n')
+              .replace(/[ \t]{2,}/g, ' ')
+              .replace(/\n{3,}/g, '\n\n')
+              .trim();
+            if (normalizedPage) {
+              pages.push(`[Page ${p}]\n${normalizedPage}`);
+            }
+            if (pages.join('\n\n').length >= MAX_EXTRACTED_CHARS) break;
+          }
+
+          return { raw: pages.join('\n\n').trim(), pageCount, maxPages };
+        } finally {
+          await loadingTask?.destroy?.().catch(() => {});
+        }
+      };
+
+      const isPasswordErr = (err: any) => {
+        const msg = String(err?.message || '').toLowerCase();
+        return msg.includes('password') || msg.includes('encrypted') || err?.name === 'PasswordException';
+      };
+
+      let extractedPass: { raw: string; pageCount: number; maxPages: number } | null = null;
+      let lastPdfErr: any = null;
+      try {
+        extractedPass = await runPdfjsPass(true);
+      } catch (err1: any) {
+        if (isPasswordErr(err1)) {
           return {
             extractedText: '',
             extractionStatus: 'password_protected',
@@ -301,14 +366,58 @@ export async function extractDocumentTextForAi(file: ValidatedAiUpload): Promise
             truncated: false,
           };
         }
+        lastPdfErr = err1;
+        try {
+          extractedPass = await runPdfjsPass(false);
+        } catch (err2: any) {
+          if (isPasswordErr(err2)) {
+            return {
+              extractedText: '',
+              extractionStatus: 'password_protected',
+              extractionNote: 'This PDF is password-protected. Please upload an unlocked copy.',
+              pageCount: 0,
+              truncated: false,
+            };
+          }
+          lastPdfErr = err2;
+        }
+      }
+
+      const pagesProcessed = extractedPass ? Math.max(1, Math.min(extractedPass.maxPages, extractedPass.pageCount)) : 0;
+      const isSparseScannedPdf =
+        Boolean(extractedPass) &&
+        extractedPass!.pageCount > 0 &&
+        extractedPass!.raw.replace(/\[Page \d+\]/g, '').replace(/\s+/g, '').length / pagesProcessed < 60;
+
+      if (!extractedPass || !checkReadability(extractedPass.raw) || isSparseScannedPdf) {
+        // Because the file already passed %PDF- validation and is not password-protected,
+        // route the raw PDF straight to Gemini's native multimodal PDF reader instead of failing.
+        const pageCount = extractedPass?.pageCount ?? 0;
+        const reason = !extractedPass
+          ? 'This PDF uses a layout or font encoding that could not be parsed as plain text.'
+          : extractedPass.raw.length < 40 || isSparseScannedPdf
+          ? 'This PDF appears scanned or contains mostly images/diagrams.'
+          : 'This PDF contains custom font encoding or complex layout.';
+        if (lastPdfErr) {
+          console.warn('[aiDocumentService] Falling back to native AI PDF reader:', lastPdfErr?.message || lastPdfErr);
+        }
         return {
-          extractedText: '',
-          extractionStatus: 'corrupted',
-          extractionNote: 'Could not extract text from this PDF. It may be corrupted or use an unsupported encoding.',
-          pageCount: 0,
+          extractedText: extractedPass?.raw && checkReadability(extractedPass.raw) ? extractedPass.raw : '',
+          extractionStatus: 'ocr_required',
+          extractionNote: `${reason} It will be read directly by the AI document reader when you submit.`,
+          pageCount,
           truncated: false,
         };
       }
+
+      const { text, truncated } = clampText(extractedPass.raw);
+      return {
+        extractedText: text,
+        extractionStatus: 'ready',
+        extractionNote: `Extracted text from ${Math.min(extractedPass.maxPages, extractedPass.pageCount)} of ${extractedPass.pageCount} page(s)${truncated ? ' (trimmed to context limit)' : ''}.`,
+        pageCount: extractedPass.pageCount,
+        truncated,
+      };
     }
 
     // DOCX extraction via JSZip

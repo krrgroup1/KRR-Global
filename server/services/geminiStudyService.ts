@@ -162,21 +162,45 @@ function buildInputPayload(params: GenerateStudyAiParams): string | Array<Record
   const docTextSnippets: string[] = [];
   const binaryBlocks: Array<Record<string, any>> = [];
 
+  const PDF_MIME_ALIASES = new Set([
+    'application/pdf',
+    'application/x-pdf',
+    'application/acrobat',
+    'applications/vnd.pdf',
+    'text/pdf',
+    'text/x-pdf',
+  ]);
+  const isStaleErrorNote = (note?: string) =>
+    /could not extract text|corrupted|unsupported encoding|extraction error/i.test(String(note || ''));
+
   for (const att of attachments) {
+    const rawMime = String(att.mimeType || '').split(';')[0].trim().toLowerCase();
+    const normMime =
+      rawMime === 'image/jpg'
+        ? 'image/jpeg'
+        : PDF_MIME_ALIASES.has(rawMime)
+        ? 'application/pdf'
+        : rawMime;
+    const isImage = normMime.startsWith('image/');
+    const isPdf = normMime === 'application/pdf';
+
     const cleanBase64 = att.base64Data
       ? att.base64Data.includes(',')
         ? att.base64Data.split(',')[1]
         : att.base64Data
       : '';
 
-    if (cleanBase64 && (att.mimeType.startsWith('image/') || att.mimeType === 'application/pdf')) {
+    if (cleanBase64 && (isImage || isPdf)) {
       binaryBlocks.push({
-        type: att.mimeType.startsWith('image/') ? 'image' : 'document',
-        mime_type: att.mimeType === 'image/jpg' ? 'image/jpeg' : att.mimeType,
+        type: isImage ? 'image' : 'document',
+        mime_type: normMime,
         data: cleanBase64,
       });
+      const safeNote = att.extractionNote && !isStaleErrorNote(att.extractionNote) ? att.extractionNote : '';
       docTextSnippets.push(
-        `Attached ${att.mimeType.startsWith('image/') ? 'image' : 'document'}: "${att.fileName}"${att.extractionNote ? ` (${att.extractionNote})` : ''}`
+        `Attached ${isImage ? 'image' : 'PDF document'}: "${att.fileName}"${
+          safeNote ? ` (${safeNote})` : ''
+        } — read and use the actual attached ${isImage ? 'image' : 'PDF document'} directly.`
       );
     } else if (att.extractedText && att.extractedText.trim()) {
       docTextSnippets.push(
@@ -213,6 +237,7 @@ function buildEffectiveSystemInstruction(params: GenerateStudyAiParams): string 
   const formattingRules = [
     getResponseLengthInstruction(params.responseLength),
     'Formatting rules: use clean, valid Markdown only (clear ## headings, bulleted/numbered lists, Markdown tables when comparing items, fenced code blocks with language tags for programming). Never emit raw HTML, broken **** tokens, jammed #### headers, or raw JSON in normal answers. Use clean Unicode mathematical symbols (x², ×, ÷, √, →, ≠, ≤, ≥, π) and clearly spaced formulas.',
+    'When attached PDF documents, images, or extracted document texts are provided in this request, inspect and base your answer strictly on their actual content. Do not claim an attached file could not be read when it has been supplied.',
   ];
   return `${params.systemInstruction}\n\n${formattingRules.join(' ')}`;
 }

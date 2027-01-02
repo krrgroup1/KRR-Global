@@ -395,6 +395,14 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
         }
 
         const att = data.attachment;
+        const attIsPdf = String(att.mimeType || file.type || '').toLowerCase().includes('pdf');
+        const needsInlineFallback =
+          Boolean(att.requiresInlineBinary) ||
+          !att.id ||
+          (!att.cloudStored &&
+            attIsPdf &&
+            att.extractionStatus !== 'password_protected' &&
+            att.extractionStatus !== 'ready');
         setAttachments((prev) =>
           prev.map((item) =>
             item.localId === localId
@@ -408,8 +416,8 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                   note: att.extractionNote,
                   cloudStored: Boolean(att.cloudStored),
                   storageNotice: att.storageNotice || '',
-                  requiresInlineBinary: Boolean(att.requiresInlineBinary),
-                  base64Content: att.requiresInlineBinary || !att.id ? base64Content : undefined,
+                  requiresInlineBinary: needsInlineFallback,
+                  base64Content: needsInlineFallback ? base64Content : undefined,
                 }
               : item
           )
@@ -1283,7 +1291,9 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                   className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] max-w-full ${
                     att.status === 'failed' || att.status === 'corrupted' || att.status === 'password_protected'
                       ? 'bg-rose-50 border-rose-200 text-rose-800'
-                      : att.status === 'ocr_required' || att.status === 'unsupported'
+                      : att.status === 'ocr_required'
+                      ? 'bg-indigo-50 border-indigo-200 text-indigo-900'
+                      : att.status === 'unsupported'
                       ? 'bg-amber-50 border-amber-200 text-amber-900'
                       : 'bg-slate-50 border-slate-200 text-slate-800'
                   }`}
@@ -1303,6 +1313,8 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                     <div className="text-[10px] opacity-80 truncate max-w-[260px]">
                       {att.status === 'uploading'
                         ? 'Processing...'
+                        : att.status === 'ocr_required'
+                        ? 'Ready — AI will read PDF directly'
                         : att.note || (att.cloudStored ? 'Saved privately' : 'Ready for analysis')}
                     </div>
                   </div>

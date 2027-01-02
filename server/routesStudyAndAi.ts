@@ -127,9 +127,15 @@ async function resolveUserAiAttachments(params: {
     summaryLabels.push(row.original_filename);
 
     let base64Data: string | undefined;
+    const isPdf = String(row.mime_type || '').toLowerCase().includes('pdf');
+    const isImage = String(row.mime_type || '').toLowerCase().startsWith('image/');
+    const status = String(row.extraction_status || '').toLowerCase();
+    const extractedText = String(row.extracted_text || '').trim();
     const needsBinary =
-      row.mime_type?.startsWith('image/') ||
-      (row.mime_type === 'application/pdf' && row.extraction_status === 'ocr_required');
+      isImage ||
+      (isPdf &&
+        status !== 'password_protected' &&
+        (status !== 'ready' || extractedText.length < 80));
 
     if (needsBinary && row.file_id) {
       try {
@@ -137,25 +143,36 @@ async function resolveUserAiAttachments(params: {
         const upstream = await fetch(access.url);
         if (upstream.ok) {
           const buf = Buffer.from(await upstream.arrayBuffer());
-          if (buf.length <= 6 * 1024 * 1024) {
+          if (buf.length <= 10 * 1024 * 1024) {
             base64Data = buf.toString('base64');
           }
         }
-      } catch {
-        // Leave base64Data undefined if cloud retrieval fails; fall back to extracted text/note
+      } catch (fetchErr: any) {
+        console.warn('[ai-attachments] Could not fetch stored binary for AI analysis:', fetchErr?.message || fetchErr);
       }
     }
 
+    const rawNote = String(row.extraction_note || '');
+    const isStalePdfFailure =
+      isPdf && /could not extract text|corrupted|unsupported encoding|extraction error/i.test(rawNote);
+    const cleanedNote = base64Data
+      ? isStalePdfFailure
+        ? 'Attached PDF binary ready for direct AI reading.'
+        : rawNote
+      : !extractedText && isPdf && !row.file_id
+      ? 'PDF was uploaded earlier without cloud archiving or readable plain text. Please re-attach the PDF file so the AI can read it directly.'
+      : rawNote;
+
     aiAttachments.push({
       fileName: row.original_filename,
-      mimeType: row.mime_type,
-      extractedText: row.extracted_text || '',
+      mimeType: isPdf ? 'application/pdf' : row.mime_type,
+      extractedText,
       base64Data,
-      extractionNote: row.extraction_note || '',
+      extractionNote: cleanedNote,
     });
   }
 
-  // Also support validated inline base64 payloads for immediate analysis (e.g. images/scanned PDFs when cloud storage isn't configured)
+  // Also support validated inline base64 payloads for immediate analysis (e.g. images/PDFs when cloud storage isn't configured)
   const inlines = Array.isArray(params.inlineAttachments) ? params.inlineAttachments.slice(0, 3) : [];
   for (const raw of inlines) {
     if (!raw?.fileName || !raw?.base64Content) continue;
@@ -164,23 +181,49 @@ async function resolveUserAiAttachments(params: {
         fileName: raw.fileName,
         mimeType: raw.mimeType || '',
         base64Content: raw.base64Content,
-        maxBytes: 6 * 1024 * 1024,
+        maxBytes: 10 * 1024 * 1024,
       });
       if (validated.isImage || validated.isPdf) {
-        aiAttachments.push({
-          fileName: validated.safeFileName,
-          mimeType: validated.mimeType,
-          base64Data: validated.buffer.toString('base64'),
-          extractionNote: validated.isImage ? 'Direct image analysis' : 'Direct PDF vision/OCR analysis',
-        });
+        // Avoid duplicating an attachment already loaded from DB with a valid binary
+        const existingIdx = aiAttachments.findIndex(
+          (a) => a.fileName === validated.safeFileName && !a.base64Data
+        );
+        if (existingIdx >= 0) {
+          aiAttachments[existingIdx] = {
+            ...aiAttachments[existingIdx],
+            mimeType: validated.mimeType,
+            base64Data: validated.buffer.toString('base64'),
+            extractionNote: validated.isImage
+              ? 'Direct image analysis'
+              : 'Direct PDF document analysis',
+          };
+        } else if (!aiAttachments.some((a) => a.fileName === validated.safeFileName && a.base64Data)) {
+          aiAttachments.push({
+            fileName: validated.safeFileName,
+            mimeType: validated.mimeType,
+            base64Data: validated.buffer.toString('base64'),
+            extractionNote: validated.isImage ? 'Direct image analysis' : 'Direct PDF document analysis',
+          });
+        }
       } else {
         const extracted = await extractDocumentTextForAi(validated);
-        aiAttachments.push({
-          fileName: validated.safeFileName,
-          mimeType: validated.mimeType,
-          extractedText: extracted.extractedText,
-          extractionNote: extracted.extractionNote,
-        });
+        const existingIdx = aiAttachments.findIndex(
+          (a) => a.fileName === validated.safeFileName && !a.extractedText
+        );
+        if (existingIdx >= 0) {
+          aiAttachments[existingIdx] = {
+            ...aiAttachments[existingIdx],
+            extractedText: extracted.extractedText,
+            extractionNote: extracted.extractionNote,
+          };
+        } else if (!aiAttachments.some((a) => a.fileName === validated.safeFileName)) {
+          aiAttachments.push({
+            fileName: validated.safeFileName,
+            mimeType: validated.mimeType,
+            extractedText: extracted.extractedText,
+            extractionNote: extracted.extractionNote,
+          });
+        }
       }
       if (!summaryLabels.includes(validated.safeFileName)) {
         summaryLabels.push(validated.safeFileName);
@@ -995,7 +1038,12 @@ export function buildStudyAndAiRouter(): Router {
         storageProvider,
         cloudStored,
         storageNotice,
-        requiresInlineBinary: !cloudStored && (validated.isImage || (validated.isPdf && extraction.extractionStatus === 'ocr_required')),
+        requiresInlineBinary:
+          !cloudStored &&
+          (validated.isImage ||
+            (validated.isPdf &&
+              extraction.extractionStatus !== 'password_protected' &&
+              (extraction.extractionStatus !== 'ready' || extraction.extractedText.trim().length < 80))),
         previewText: extraction.extractedText.slice(0, 320),
         createdAt: now,
       },
