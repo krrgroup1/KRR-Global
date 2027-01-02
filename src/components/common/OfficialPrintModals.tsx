@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { X, Printer, Download, ShieldCheck, Clock, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { QrCodeSvg } from './QrCodeSvg';
 import { apiClient, downloadPdfFromApi, getConfiguredApiBaseUrl } from '../../services/api/apiClient';
+import { downloadApiBlob } from '../../utils/documentExport';
 import { useTenant } from '../../context/TenantContext';
 import { formatMoney } from '../../utils/currency';
 import {
@@ -32,6 +33,9 @@ export const OfficialReceiptModal: React.FC<ReceiptModalProps> = ({
 }) => {
   const [printCount, setPrintCount] = useState<number>(Number(payment?.duplicate_print_count || 0));
   const [printing, setPrinting] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [downloadingDocx, setDownloadingDocx] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   if (!payment) return null;
   const isApproved = payment.approval_status === 'approved';
@@ -54,22 +58,54 @@ export const OfficialReceiptModal: React.FC<ReceiptModalProps> = ({
   const verifyUrl = `${getConfiguredApiBaseUrl()}/finance/receipts/verify/${encodeURIComponent(
     payment.verification_code || payment.receipt_number
   )}`;
-
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const safeNum = String(payment.receipt_number || 'receipt').replace(/[^a-zA-Z0-9._-]/g, '-');
 
   const handleDownloadPdf = async () => {
-    if (!isApproved) return;
+    setDownloadError(null);
     setDownloadingPdf(true);
     try {
-      const safeNum = String(payment.receipt_number || 'receipt').replace(/[^a-zA-Z0-9._-]/g, '-');
-      await downloadPdfFromApi(`/finance/payments/${payment.id}/receipt.pdf`, `Receipt-${safeNum}.pdf`, {
-        requiresAuth: true,
-      });
-      const next = printCount + 1;
-      setPrintCount(next);
-      if (onPrintedCountUpdated) onPrintedCountUpdated(payment.id, next);
+      if (isApproved || isReversalOrRefund) {
+        await downloadPdfFromApi(`/finance/payments/${payment.id}/receipt.pdf`, `Receipt-${safeNum}.pdf`, {
+          requiresAuth: true,
+        });
+        const next = printCount + 1;
+        setPrintCount(next);
+        if (onPrintedCountUpdated) onPrintedCountUpdated(payment.id, next);
+      } else {
+        await downloadApiBlob(`/finance/payments/${payment.id}/acknowledgement.pdf`, {
+          method: 'GET',
+          fallbackFilename: `Acknowledgement-${safeNum}.pdf`,
+        });
+      }
+    } catch (err: any) {
+      setDownloadError(err?.message || 'Unable to download PDF right now.');
     } finally {
       setDownloadingPdf(false);
+    }
+  };
+
+  const handleDownloadDocx = async () => {
+    setDownloadError(null);
+    setDownloadingDocx(true);
+    try {
+      if (isApproved || isReversalOrRefund) {
+        await downloadApiBlob(`/finance/payments/${payment.id}/receipt.docx`, {
+          method: 'GET',
+          fallbackFilename: `Receipt-${safeNum}.docx`,
+        });
+        const next = printCount + 1;
+        setPrintCount(next);
+        if (onPrintedCountUpdated) onPrintedCountUpdated(payment.id, next);
+      } else {
+        await downloadApiBlob(`/finance/payments/${payment.id}/acknowledgement.docx`, {
+          method: 'GET',
+          fallbackFilename: `Acknowledgement-${safeNum}.docx`,
+        });
+      }
+    } catch (err: any) {
+      setDownloadError(err?.message || 'Unable to download Word document right now.');
+    } finally {
+      setDownloadingDocx(false);
     }
   };
 
@@ -125,26 +161,44 @@ export const OfficialReceiptModal: React.FC<ReceiptModalProps> = ({
                 : 'Payment Acknowledgement (Pending Bursar Verification)'}
             </h3>
           </div>
-          <div className="flex items-center gap-2">
-            {isApproved && (
-              <>
-                <button
-                  onClick={handleDownloadPdf}
-                  disabled={downloadingPdf}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  {downloadingPdf ? 'Generating...' : 'Download PDF'}
-                </button>
-                <button
-                  onClick={handlePrint}
-                  disabled={printing}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  {printing ? 'Logging Print...' : 'Print'}
-                </button>
-              </>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleDownloadPdf}
+              disabled={downloadingPdf}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-white disabled:opacity-60 cursor-pointer ${
+                isApproved || isReversalOrRefund ? 'bg-blue-700 hover:bg-blue-800' : 'bg-amber-700 hover:bg-amber-800'
+              }`}
+            >
+              <Download className="h-3.5 w-3.5" />
+              {downloadingPdf
+                ? 'Generating...'
+                : isApproved || isReversalOrRefund
+                  ? 'PDF Receipt'
+                  : 'Ack PDF'}
+            </button>
+            <button
+              onClick={handleDownloadDocx}
+              disabled={downloadingDocx}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-white disabled:opacity-60 cursor-pointer ${
+                isApproved || isReversalOrRefund ? 'bg-sky-700 hover:bg-sky-800' : 'bg-amber-600 hover:bg-amber-700'
+              }`}
+            >
+              <Download className="h-3.5 w-3.5" />
+              {downloadingDocx
+                ? 'Generating...'
+                : isApproved || isReversalOrRefund
+                  ? 'Word (.docx)'
+                  : 'Ack Word'}
+            </button>
+            {(isApproved || isReversalOrRefund) && (
+              <button
+                onClick={handlePrint}
+                disabled={printing}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                {printing ? 'Logging...' : 'Print'}
+              </button>
             )}
             <button
               onClick={onClose}
@@ -156,6 +210,11 @@ export const OfficialReceiptModal: React.FC<ReceiptModalProps> = ({
         </div>
 
         <div className="overflow-y-auto p-6 space-y-5">
+          {downloadError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-800">
+              {downloadError}
+            </div>
+          )}
           {!isApproved && (
             <div
               className={`rounded-xl border p-4 text-xs ${

@@ -2,8 +2,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
+  Calendar,
   Check,
+  ChevronDown,
   Copy,
+  Download,
   FileText,
   Image as ImageIcon,
   Loader2,
@@ -20,7 +23,22 @@ import {
 } from 'lucide-react';
 import { apiClient, getApiAuthToken, getApiBaseUrl } from '../../services/api/apiClient.ts';
 import { SafeMarkdown } from '../common/SafeMarkdown.tsx';
+import { MinesecProgressionPanel } from './MinesecProgressionPanel.tsx';
+import { downloadApiBlob, fetchApiBlob, printHtmlInHiddenIframe } from '../../utils/documentExport.ts';
 import type { PastQuestionItem } from './PastQuestionsPanel.tsx';
+
+type AiExportFmt = 'pdf' | 'pdf_handout' | 'pdf_landscape' | 'docx' | 'html' | 'csv' | 'md' | 'txt';
+
+const AI_EXPORT_OPTIONS: Array<{ fmt: AiExportFmt; label: string; group: string }> = [
+  { fmt: 'pdf', label: 'PDF Document (A4 Portrait)', group: 'PDF' },
+  { fmt: 'pdf_handout', label: 'PDF Compact Handout', group: 'PDF' },
+  { fmt: 'pdf_landscape', label: 'PDF Wide / Tables (Landscape)', group: 'PDF' },
+  { fmt: 'docx', label: 'Microsoft Word (.docx)', group: 'Office' },
+  { fmt: 'html', label: 'Standalone Web / Print (.html)', group: 'Other' },
+  { fmt: 'csv', label: 'Spreadsheet Tables (.csv)', group: 'Other' },
+  { fmt: 'md', label: 'Markdown Source (.md)', group: 'Other' },
+  { fmt: 'txt', label: 'Plain Text (.txt)', group: 'Other' },
+];
 
 interface AiAssistantPanelProps {
   mode: 'student' | 'teacher';
@@ -177,6 +195,9 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   const [responseLength, setResponseLength] = useState<'concise' | 'standard' | 'detailed'>('standard');
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
+  const [teacherTab, setTeacherTab] = useState<'chat' | 'minesec_progression'>('chat');
+  const [openExportMenu, setOpenExportMenu] = useState<string | null>(null);
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
 
   const subjectEditedRef = useRef(false);
   const classEditedRef = useRef(false);
@@ -708,7 +729,183 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     }
   };
 
+  const buildThreadMarkdown = (): string => {
+    return messages
+      .filter((m) => m.content.trim())
+      .map((m) => {
+        const header = m.role === 'user' ? '### Prompt' : '### AI Response';
+        return `${header}\n\n${m.content}`;
+      })
+      .join('\n\n---\n\n');
+  };
+
+  const getExportTitle = (singleMsg?: ChatMessageItem): string => {
+    const active = sessions.find((s) => s.id === activeSessionId);
+    const base =
+      active?.title ||
+      [subjectName, classLevelName, mode === 'teacher' ? 'Lesson Material' : 'Study Notes']
+        .filter(Boolean)
+        .join(' — ');
+    if (singleMsg) {
+      const firstHeading = singleMsg.content.match(/^#{1,3}\s+(.+)$/m)?.[1]?.trim();
+      return (firstHeading || base || 'AI Response').slice(0, 140);
+    }
+    return (base || (mode === 'teacher' ? 'AI Lesson Preparation' : 'AI Study Guide')).slice(0, 140);
+  };
+
+  const handleExportContent = async (
+    targetKey: string,
+    format: AiExportFmt,
+    singleMsg?: ChatMessageItem
+  ) => {
+    const content = singleMsg ? singleMsg.content : buildThreadMarkdown();
+    if (!content.trim()) return;
+    setOpenExportMenu(null);
+    setExportingKey(targetKey);
+    setErrorMsg(null);
+    try {
+      const title = getExportTitle(singleMsg);
+      const ext = format.startsWith('pdf') ? 'pdf' : format;
+      await downloadApiBlob('/ai/export', {
+        method: 'POST',
+        body: {
+          title,
+          content,
+          format,
+          mode,
+          subjectName,
+          classLevelName,
+          language,
+        },
+        fallbackFilename: `ai-export.${ext}`,
+      });
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to export document right now.');
+    } finally {
+      setExportingKey(null);
+    }
+  };
+
+  const handlePrintContent = async (targetKey: string, singleMsg?: ChatMessageItem) => {
+    const content = singleMsg ? singleMsg.content : buildThreadMarkdown();
+    if (!content.trim()) return;
+    setOpenExportMenu(null);
+    setExportingKey(targetKey);
+    setErrorMsg(null);
+    try {
+      const { blob } = await fetchApiBlob('/ai/export', {
+        method: 'POST',
+        body: {
+          title: getExportTitle(singleMsg),
+          content,
+          format: 'html',
+          mode,
+          subjectName,
+          classLevelName,
+          language,
+        },
+        fallbackFilename: 'print.html',
+      });
+      const html = await blob.text();
+      printHtmlInHiddenIframe(html);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to prepare printable view.');
+    } finally {
+      setExportingKey(null);
+    }
+  };
+
+  const renderExportDropdown = (menuKey: string, singleMsg?: ChatMessageItem, compact = false) => {
+    const isOpen = openExportMenu === menuKey;
+    const isBusy = exportingKey === menuKey;
+    const disabled = isBusy || (!singleMsg && !messages.some((m) => m.content.trim()));
+    return (
+      <div className="relative">
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => setOpenExportMenu(isOpen ? null : menuKey)}
+          className={
+            compact
+              ? 'inline-flex items-center gap-1 px-2 py-0.5 rounded hover:bg-slate-100 text-slate-600 font-semibold cursor-pointer disabled:opacity-40'
+              : 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-40'
+          }
+        >
+          {isBusy ? (
+            <Loader2 className="w-3 h-3 animate-spin" />
+          ) : (
+            <Download className="w-3 h-3" />
+          )}
+          <span>{compact ? 'Export' : 'Export / Print'}</span>
+          <ChevronDown className="w-3 h-3" />
+        </button>
+
+        {isOpen && (
+          <>
+            <div className="fixed inset-0 z-30" onClick={() => setOpenExportMenu(null)} />
+            <div className="absolute right-0 mt-1.5 z-40 w-60 rounded-xl border border-slate-200 bg-white shadow-xl py-1.5 text-left">
+              <button
+                type="button"
+                onClick={() => void handlePrintContent(menuKey, singleMsg)}
+                className="w-full px-3 py-1.5 text-xs font-semibold text-slate-900 hover:bg-indigo-50 flex items-center gap-2 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5 text-indigo-700" />
+                <span>Print Now (Clean Layout)</span>
+              </button>
+              <div className="my-1 border-t border-slate-100" />
+              {AI_EXPORT_OPTIONS.map((opt) => (
+                <button
+                  key={opt.fmt}
+                  type="button"
+                  onClick={() => void handleExportContent(menuKey, opt.fmt, singleMsg)}
+                  className="w-full px-3 py-1.5 text-[11px] text-slate-700 hover:bg-slate-50 hover:text-indigo-800 flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span>{opt.label}</span>
+                  <span className="text-[9px] uppercase font-bold text-slate-400">{opt.group}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    );
+  };
+
   const currentModeObj = modeOptions.find((m) => m.id === toolMode) || modeOptions[0];
+
+  if (mode === 'teacher' && teacherTab === 'minesec_progression') {
+    return (
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden min-h-[640px]">
+        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 bg-white border border-slate-200 p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setTeacherTab('chat')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>AI Lesson Chat</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTeacherTab('minesec_progression')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-700 text-white cursor-pointer"
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              <span>MINESEC Progression Sheets</span>
+            </button>
+          </div>
+          <span className="text-[11px] font-medium text-slate-500">
+            Official 3-Term · 6-Sequence Cameroon MINESEC Calendar
+          </span>
+        </div>
+        <MinesecProgressionPanel
+          defaultClassName={classLevelName || defaultClassName}
+          defaultSubjectName={subjectName || defaultSubjectName}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[640px]">
@@ -774,6 +971,31 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
       <div className="lg:col-span-9 flex flex-col">
         {/* Top Controls Bar */}
         <div className="p-4 border-b border-slate-200 space-y-3 bg-white">
+          {mode === 'teacher' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setTeacherTab('chat')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-700 text-white cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>AI Lesson Chat</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTeacherTab('minesec_progression')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-slate-700 hover:bg-white cursor-pointer"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>MINESEC Progression Sheets</span>
+                </button>
+              </div>
+              <span className="text-[11px] text-slate-500">
+                Export any reply to PDF, Word (.docx), HTML, CSV, MD, or TXT
+              </span>
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-1.5">
               {modeOptions.map((opt) => (
@@ -791,13 +1013,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" /> Print
-            </button>
+            {renderExportDropdown('header-thread', undefined, false)}
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
@@ -981,19 +1197,22 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                           <span>Writing...</span>
                         </div>
                       ) : (
-                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
                           <span>
                             {m.model || 'AI'}
                             {m.latency_ms ? ` · ${(m.latency_ms / 1000).toFixed(1)}s` : ''}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(m)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded hover:bg-slate-100 text-slate-600 font-semibold cursor-pointer"
-                          >
-                            {copiedId === m.id ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                            <span>{copiedId === m.id ? 'Copied' : 'Copy'}</span>
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(m)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded hover:bg-slate-100 text-slate-600 font-semibold cursor-pointer"
+                            >
+                              {copiedId === m.id ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                              <span>{copiedId === m.id ? 'Copied' : 'Copy'}</span>
+                            </button>
+                            {renderExportDropdown(`msg-${m.id}`, m, true)}
+                          </div>
                         </div>
                       )}
                     </div>

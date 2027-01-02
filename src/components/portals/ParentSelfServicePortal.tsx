@@ -23,6 +23,7 @@ import {
   Paperclip,
 } from 'lucide-react';
 import { apiClient, downloadProtectedFile } from '../../services/api/apiClient.ts';
+import { downloadApiBlob } from '../../utils/documentExport.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useTenant } from '../../context/TenantContext.tsx';
 import { OfficialReceiptModal, OfficialReportCardModal } from '../common/OfficialPrintModals.tsx';
@@ -41,9 +42,11 @@ export const ParentSelfServicePortal: React.FC = () => {
   const [notice, setNotice] = useState<string>('');
   const [error, setError] = useState<string>('');
 
-  // Modals
+  // Modals & receipt filters
   const [receiptModal, setReceiptModal] = useState<any | null>(null);
   const [reportModal, setReportModal] = useState<any | null>(null);
+  const [receiptFilter, setReceiptFilter] = useState<'all' | 'registration' | 'fees' | 'verified'>('all');
+  const [downloadingReceiptKey, setDownloadingReceiptKey] = useState<string | null>(null);
 
   // Forms
   const [linkForm, setLinkForm] = useState({
@@ -1096,124 +1099,235 @@ export const ParentSelfServicePortal: React.FC = () => {
               </div>
 
               {/* Payments & Acknowledgements / Official Receipts Table */}
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900">Payment Submissions & Official QR Receipts</h3>
-                  <Receipt className="w-4 h-4 text-slate-400" />
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                      <tr>
-                        <th className="py-2.5 px-3">Receipt / Ack #</th>
-                        <th className="py-2.5 px-3">Student & Invoice</th>
-                        <th className="py-2.5 px-3">Channel & Ref</th>
-                        <th className="py-2.5 px-3 text-right">Amount</th>
-                        <th className="py-2.5 px-3">Verification Status</th>
-                        <th className="py-2.5 px-3 text-right">Proof & Receipt</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {payments.map((p: any) => {
-                        const rawSt = String(p.approval_status || 'pending_bursar_approval');
-                        const statusLabel =
-                          rawSt === 'approved'
-                            ? 'Verified'
-                            : rawSt === 'under_review'
-                              ? 'Under Review'
-                              : rawSt === 'rejected'
-                                ? 'Rejected'
-                                : rawSt === 'refunded'
-                                  ? 'Refunded'
-                                  : 'Submitted';
-                        return (
-                          <tr key={p.id}>
-                            <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
-                              <div>{p.receipt_number}</div>
-                              {p.payment_date && (
-                                <div className="text-[10px] font-normal text-slate-500">{p.payment_date}</div>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <div className="font-semibold text-slate-900">{p.student_name}</div>
-                              <div className="text-[11px] text-slate-500 font-mono">{p.invoice_number}</div>
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <span className="uppercase font-semibold">{p.payment_method}</span>
-                              {p.reference_code && (
-                                <div className="text-[11px] font-mono text-slate-500">{p.reference_code}</div>
-                              )}
-                              {p.evidence_file_name && (
-                                <div className="text-[10px] text-blue-700 truncate max-w-[160px]" title={p.evidence_file_name}>
-                                  Proof: {p.evidence_file_name}
-                                </div>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 text-right tabular-nums font-bold">
-                              {p.currency} {Number(p.amount).toLocaleString()}
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <span
-                                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                                  rawSt === 'approved'
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : rawSt === 'rejected'
-                                      ? 'bg-rose-100 text-rose-800'
-                                      : rawSt === 'under_review'
-                                        ? 'bg-blue-100 text-blue-800'
-                                        : 'bg-amber-100 text-amber-800'
-                                }`}
-                              >
-                                {statusLabel}
-                              </span>
-                              {rawSt === 'rejected' && p.rejection_reason && (
-                                <div className="text-[11px] text-rose-700 mt-1 max-w-[200px] leading-snug">
-                                  Reason: {p.rejection_reason}
-                                </div>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
-                              {p.evidence_file_id && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleViewEvidence(p.id)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 border border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100 rounded-lg text-[11px] font-semibold"
-                                >
-                                  <Eye className="w-3 h-3" /> Proof
-                                </button>
-                              )}
-                              {rawSt === 'approved' ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setReceiptModal(p)}
-                                  className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[11px] font-semibold"
-                                >
-                                  Download Receipt
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setReceiptModal(p)}
-                                  className="px-2.5 py-1 border border-slate-300 hover:bg-slate-50 rounded-lg text-[11px] font-semibold"
-                                >
-                                  Acknowledgement
-                                </button>
-                              )}
-                            </td>
+              {(() => {
+                const isRegistrationPayment = (p: any): boolean => {
+                  const hay = [p.fee_category_label, p.invoice_description, p.notes]
+                    .filter(Boolean)
+                    .join(' ');
+                  return /registr|admission|inscription|enrol/i.test(hay);
+                };
+                const filteredReceipts = payments.filter((p: any) => {
+                  if (receiptFilter === 'registration') return isRegistrationPayment(p);
+                  if (receiptFilter === 'fees') return !isRegistrationPayment(p);
+                  if (receiptFilter === 'verified') return String(p.approval_status) === 'approved';
+                  return true;
+                });
+                const handleDirectReceiptDownload = async (p: any, fmt: 'pdf' | 'docx') => {
+                  const isApproved =
+                    String(p.approval_status) === 'approved' ||
+                    p.entry_type === 'refund' ||
+                    p.entry_type === 'reversal';
+                  const safeNum = String(p.receipt_number || 'receipt').replace(/[^a-zA-Z0-9._-]/g, '-');
+                  const endpoint = isApproved
+                    ? `/finance/payments/${p.id}/receipt.${fmt}`
+                    : `/finance/payments/${p.id}/acknowledgement.${fmt}`;
+                  const fallbackName = isApproved
+                    ? `Receipt-${safeNum}.${fmt}`
+                    : `Acknowledgement-${safeNum}.${fmt}`;
+                  const key = `${p.id}-${fmt}`;
+                  setError('');
+                  setDownloadingReceiptKey(key);
+                  try {
+                    await downloadApiBlob(endpoint, { method: 'GET', fallbackFilename: fallbackName });
+                    if (isApproved) void loadDashboard();
+                  } catch (err: any) {
+                    setError(err?.message || `Unable to download ${fmt.toUpperCase()} document.`);
+                  } finally {
+                    setDownloadingReceiptKey(null);
+                  }
+                };
+                const regCount = payments.filter(isRegistrationPayment).length;
+                const feeCount = payments.length - regCount;
+                const verifiedCount = payments.filter((p: any) => String(p.approval_status) === 'approved').length;
+
+                return (
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-4 py-3 border-b border-slate-200 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900">Registration &amp; School Fee Receipts</h3>
+                          <p className="text-[11px] text-slate-500">
+                            Download verified official receipts in PDF or Word (.docx). Pending submissions export as marked acknowledgements until Bursar approval.
+                          </p>
+                        </div>
+                        <Receipt className="w-4 h-4 text-slate-400 shrink-0" />
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ['all', `All Receipts (${payments.length})`],
+                            ['registration', `Registration Fees (${regCount})`],
+                            ['fees', `Tuition & School Fees (${feeCount})`],
+                            ['verified', `Verified Official (${verifiedCount})`],
+                          ] as Array<['all' | 'registration' | 'fees' | 'verified', string]>
+                        ).map(([id, label]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setReceiptFilter(id)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                              receiptFilter === id
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                          <tr>
+                            <th className="py-2.5 px-3">Receipt / Ack #</th>
+                            <th className="py-2.5 px-3">Student &amp; Fee Type</th>
+                            <th className="py-2.5 px-3">Channel &amp; Ref</th>
+                            <th className="py-2.5 px-3 text-right">Amount</th>
+                            <th className="py-2.5 px-3">Verification Status</th>
+                            <th className="py-2.5 px-3 text-right">Download / Proof</th>
                           </tr>
-                        );
-                      })}
-                      {payments.length === 0 && (
-                        <tr>
-                          <td colSpan={6} className="py-6 text-center text-slate-500">
-                            No payments recorded yet.
-                          </td>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {filteredReceipts.map((p: any) => {
+                            const rawSt = String(p.approval_status || 'pending_bursar_approval');
+                            const isReg = isRegistrationPayment(p);
+                            const isOfficial =
+                              rawSt === 'approved' || p.entry_type === 'refund' || p.entry_type === 'reversal';
+                            const statusLabel =
+                              rawSt === 'approved'
+                                ? 'Verified'
+                                : rawSt === 'under_review'
+                                  ? 'Under Review'
+                                  : rawSt === 'rejected'
+                                    ? 'Rejected'
+                                    : rawSt === 'refunded'
+                                      ? 'Refunded'
+                                      : 'Submitted';
+                            return (
+                              <tr key={p.id}>
+                                <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
+                                  <div>{p.receipt_number}</div>
+                                  {p.payment_date && (
+                                    <div className="text-[10px] font-normal text-slate-500">{p.payment_date}</div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <div className="font-semibold text-slate-900">{p.student_name}</div>
+                                  <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                    <span className="text-[11px] text-slate-500 font-mono">{p.invoice_number}</span>
+                                    <span
+                                      className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                                        isReg
+                                          ? 'bg-indigo-50 text-indigo-700 border border-indigo-100'
+                                          : 'bg-slate-100 text-slate-700'
+                                      }`}
+                                    >
+                                      {isReg ? 'Registration Fee' : 'School Fee'}
+                                    </span>
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <span className="uppercase font-semibold">{p.payment_method}</span>
+                                  {p.reference_code && (
+                                    <div className="text-[11px] font-mono text-slate-500">{p.reference_code}</div>
+                                  )}
+                                  {p.evidence_file_name && (
+                                    <div className="text-[10px] text-blue-700 truncate max-w-[160px]" title={p.evidence_file_name}>
+                                      Proof: {p.evidence_file_name}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-right tabular-nums font-bold">
+                                  {p.currency} {Number(p.amount).toLocaleString()}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <span
+                                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                                      rawSt === 'approved'
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : rawSt === 'rejected'
+                                          ? 'bg-rose-100 text-rose-800'
+                                          : rawSt === 'under_review'
+                                            ? 'bg-blue-100 text-blue-800'
+                                            : 'bg-amber-100 text-amber-800'
+                                    }`}
+                                  >
+                                    {statusLabel}
+                                  </span>
+                                  {rawSt === 'rejected' && p.rejection_reason && (
+                                    <div className="text-[11px] text-rose-700 mt-1 max-w-[200px] leading-snug">
+                                      Reason: {p.rejection_reason}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center justify-end gap-1">
+                                    {p.evidence_file_id && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleViewEvidence(p.id)}
+                                        className="inline-flex items-center gap-1 px-2 py-1 border border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100 rounded-lg text-[11px] font-semibold cursor-pointer"
+                                        title="View uploaded payment proof"
+                                      >
+                                        <Eye className="w-3 h-3" /> Proof
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={downloadingReceiptKey !== null}
+                                      onClick={() => void handleDirectReceiptDownload(p, 'pdf')}
+                                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
+                                        isOfficial
+                                          ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                                          : 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-200'
+                                      }`}
+                                      title={isOfficial ? 'Download Official PDF Receipt' : 'Download Pending Acknowledgement PDF (non-official)'}
+                                    >
+                                      <Download className="w-3 h-3" />
+                                      <span>{downloadingReceiptKey === `${p.id}-pdf` ? '...' : 'PDF'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={downloadingReceiptKey !== null}
+                                      onClick={() => void handleDirectReceiptDownload(p, 'docx')}
+                                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
+                                        isOfficial
+                                          ? 'bg-sky-700 hover:bg-sky-800 text-white'
+                                          : 'bg-white hover:bg-slate-50 text-slate-700 border border-slate-300'
+                                      }`}
+                                      title={isOfficial ? 'Download Official Word (.docx) Receipt' : 'Download Pending Acknowledgement Word (.docx)'}
+                                    >
+                                      <FileText className="w-3 h-3" />
+                                      <span>{downloadingReceiptKey === `${p.id}-docx` ? '...' : 'Word'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setReceiptModal(p)}
+                                      className="px-2 py-1 border border-slate-300 hover:bg-slate-50 rounded-lg text-[11px] font-semibold cursor-pointer"
+                                    >
+                                      View
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                          {filteredReceipts.length === 0 && (
+                            <tr>
+                              <td colSpan={6} className="py-6 text-center text-slate-500">
+                                {payments.length === 0
+                                  ? 'No payments recorded yet.'
+                                  : 'No receipts match the selected category filter.'}
+                              </td>
                         </tr>
                       )}
                     </tbody>
                   </table>
                 </div>
               </div>
+                );
+              })()}
 
               {parentEvidenceModal && (
                 <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
@@ -1798,7 +1912,18 @@ export const ParentSelfServicePortal: React.FC = () => {
           reportCard={reportModal}
           schoolName={currentSchool.name}
           schoolMotto={currentSchool.motto}
-          schoolAddress={currentSchool.address}
+          schoolAddress={
+            typeof currentSchool.address === 'string'
+              ? currentSchool.address
+              : [
+                  (currentSchool.address as any)?.street,
+                  (currentSchool.address as any)?.city,
+                  (currentSchool.address as any)?.region,
+                  (currentSchool.address as any)?.country,
+                ]
+                  .filter(Boolean)
+                  .join(', ')
+          }
           schoolContact={[currentSchool.phone, currentSchool.email].filter(Boolean).join(' · ')}
           ministryLabels={governancePolicy?.ministryLabels}
           onClose={() => setReportModal(null)}

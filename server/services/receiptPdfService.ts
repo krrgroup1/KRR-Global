@@ -300,8 +300,29 @@ export async function generatePaymentReceiptPdf(input: ReceiptPdfInput): Promise
     const M = 40;
     const CW = PAGE_W - M * 2;
 
-    // Subtle copy/reissue watermark when reissued
-    if (copyNum >= 1) {
+    const isOfficialStatus =
+      input.paymentStatus === 'approved' ||
+      input.paymentStatus === 'refunded' ||
+      input.paymentStatus === 'reversed';
+    const isRejectedStatus = input.paymentStatus === 'rejected';
+
+    // Watermark for unverified acknowledgements or copy/reissue
+    if (!isOfficialStatus) {
+      doc.save();
+      doc.opacity(0.085);
+      doc.translate(PAGE_W / 2, PAGE_H / 2);
+      doc.rotate(-32);
+      doc.fillColor(isRejectedStatus ? '#dc2626' : '#b45309').font('Helvetica-Bold').fontSize(36);
+      doc.text(
+        isRejectedStatus
+          ? lang === 'fr' ? 'REJETÉ — NON OFFICIEL' : 'REJECTED — NOT A RECEIPT'
+          : lang === 'fr' ? 'EN ATTENTE — NON OFFICIEL' : 'PENDING — NOT A RECEIPT',
+        -280,
+        -22,
+        { width: 560, align: 'center' }
+      );
+      doc.restore();
+    } else if (copyNum >= 1) {
       doc.save();
       doc.opacity(0.09);
       doc.translate(PAGE_W / 2, PAGE_H / 2);
@@ -316,7 +337,7 @@ export async function generatePaymentReceiptPdf(input: ReceiptPdfInput): Promise
 
     // Outer frame
     doc.roundedRect(M - 8, 28, CW + 16, PAGE_H - 56, 8).lineWidth(1).strokeColor('#cbd5e1').stroke();
-    doc.rect(M - 8, 28, CW + 16, 6).fill(primary);
+    doc.rect(M - 8, 28, CW + 16, 6).fill(isOfficialStatus ? primary : isRejectedStatus ? '#be123c' : '#b45309');
     doc.rect(M - 8, 34, CW + 16, 2).fill(accent);
 
     // Header: School logo + School details
@@ -361,13 +382,27 @@ export async function generatePaymentReceiptPdf(input: ReceiptPdfInput): Promise
         ? lang === 'fr' ? 'REMBOURSÉ' : 'REFUNDED'
         : input.paymentStatus === 'reversed'
           ? lang === 'fr' ? 'ANNULÉ' : 'REVERSED'
-          : copyNum >= 1
-            ? lang === 'fr' ? `COPIE #${copyNum}` : `COPY #${copyNum}`
-            : lang === 'fr' ? 'OFFICIEL VÉRIFIÉ' : 'VERIFIED OFFICIAL';
+          : input.paymentStatus === 'rejected'
+            ? lang === 'fr' ? 'REJETÉ' : 'REJECTED'
+            : input.paymentStatus === 'under_review'
+              ? lang === 'fr' ? 'EN REVUE' : 'UNDER REVIEW'
+              : !isOfficialStatus
+                ? lang === 'fr' ? 'EN ATTENTE' : 'PENDING CHECK'
+                : copyNum >= 1
+                  ? lang === 'fr' ? `COPIE #${copyNum}` : `COPY #${copyNum}`
+                  : lang === 'fr' ? 'OFFICIEL VÉRIFIÉ' : 'VERIFIED OFFICIAL';
     const badgeFill =
-      input.paymentStatus === 'approved' ? (copyNum >= 1 ? '#fef3c7' : '#dcfce7') : '#fee2e2';
+      input.paymentStatus === 'approved'
+        ? copyNum >= 1 ? '#fef3c7' : '#dcfce7'
+        : isOfficialStatus || isRejectedStatus
+          ? '#fee2e2'
+          : '#fef3c7';
     const badgeText =
-      input.paymentStatus === 'approved' ? (copyNum >= 1 ? '#92400e' : '#166534') : '#991b1b';
+      input.paymentStatus === 'approved'
+        ? copyNum >= 1 ? '#92400e' : '#166534'
+        : isOfficialStatus || isRejectedStatus
+          ? '#991b1b'
+          : '#92400e';
     doc.roundedRect(PAGE_W - M - 126, y + 2, 126, 22, 4).fill(badgeFill);
     doc.fillColor(badgeText).font('Helvetica-Bold').fontSize(8).text(statusLabel, PAGE_W - M - 126, y + 9, {
       width: 126,
@@ -388,11 +423,18 @@ export async function generatePaymentReceiptPdf(input: ReceiptPdfInput): Promise
     y = Math.max(hy, y + 66) + 10;
 
     // Title Banner
-    const title =
-      input.receiptTitle ||
-      (lang === 'fr' ? 'REÇU OFFICIEL DE PAIEMENT DES FRAIS SCOLAIRES' : 'OFFICIAL SCHOOL FEE PAYMENT RECEIPT');
-    doc.roundedRect(M, y, CW, 28, 4).fill(primary);
-    doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(10.5).text(pdfSafe(title), M + 10, y + 8.5, {
+    const title = isOfficialStatus
+      ? input.receiptTitle ||
+        (lang === 'fr' ? 'REÇU OFFICIEL DE PAIEMENT DES FRAIS SCOLAIRES' : 'OFFICIAL SCHOOL FEE PAYMENT RECEIPT')
+      : isRejectedStatus
+        ? lang === 'fr'
+          ? 'SOUMISSION REJETÉE — NON VALIDE COMME REÇU OFFICIEL'
+          : 'PAYMENT SUBMISSION REJECTED — NOT AN OFFICIAL RECEIPT'
+        : lang === 'fr'
+          ? 'ACCUSÉ DE RÉCEPTION — EN ATTENTE DE VÉRIFICATION'
+          : 'PAYMENT SUBMISSION ACKNOWLEDGEMENT — PENDING VERIFICATION';
+    doc.roundedRect(M, y, CW, 28, 4).fill(isOfficialStatus ? primary : isRejectedStatus ? '#be123c' : '#b45309');
+    doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(10).text(pdfSafe(title), M + 10, y + 9, {
       width: CW - 20,
       align: 'center',
     });

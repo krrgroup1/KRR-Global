@@ -17,6 +17,7 @@ import {
   extractDocumentTextForAi,
   validateAiFileUpload,
 } from './services/aiDocumentService.ts';
+import { writeAuditLog } from './security.ts';
 
 const PAST_QUESTION_UPLOAD_ROLES = new Set([
   'super_admin',
@@ -1461,6 +1462,298 @@ export function buildStudyAndAiRouter(): Router {
       });
     } finally {
       releaseAiSlot(req.auth!.user.id);
+    }
+  });
+
+  // =========================================================================
+  // AI Document Multi-Format Export (PDF, Handout, Landscape, Word, HTML, CSV, MD, TXT)
+  // =========================================================================
+  const ALLOWED_AI_EXPORT_FORMATS = new Set([
+    'pdf',
+    'pdf_handout',
+    'pdf_landscape',
+    'docx',
+    'html',
+    'csv',
+    'md',
+    'txt',
+  ]);
+
+  router.post('/ai/export', requireAuth, requirePasswordChanged, async (req: Request, res: Response) => {
+    try {
+      const b = req.body || {};
+      const format = String(b.format || 'pdf').toLowerCase();
+      if (!ALLOWED_AI_EXPORT_FORMATS.has(format)) {
+        return res.status(400).json({ error: `Unsupported export format: ${format}.` });
+      }
+      const content = String(b.content || '').trim();
+      if (!content) {
+        return res.status(400).json({ error: 'Cannot export empty AI content.' });
+      }
+      if (content.length > 250_000) {
+        return res.status(413).json({ error: 'Document content is too large to export in one file.' });
+      }
+
+      const schoolId = req.auth!.schoolId;
+      const school = await dbQueryOne<any>(`SELECT name, motto FROM schools WHERE id = ?`, [schoolId]).catch(() => null);
+      const title = String(b.title || (b.mode === 'teacher' ? 'AI Lesson Preparation' : 'AI Study Guide')).slice(0, 180);
+      const language = b.language === 'fr' || b.language === 'bilingual' ? b.language : 'en';
+
+      const { exportAiDocument } = await import('./services/documentExportService.ts');
+      const result = await exportAiDocument({
+        title,
+        content,
+        format: format as any,
+        schoolName: String(school?.name || 'KRR GLOBAL School'),
+        schoolMotto: String(school?.motto || ''),
+        authorName: req.auth!.user.displayName || req.auth!.user.email,
+        portalLabel: b.mode === 'teacher' ? 'AI Lesson Prep Portal' : 'AI Study Tutor Portal',
+        subjectName: String(b.subjectName || ''),
+        classLevelName: String(b.classLevelName || ''),
+        language,
+        generatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      });
+
+      const safeTitle = title.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'ai-export';
+      const suffix = format === 'pdf_handout' ? '-handout' : format === 'pdf_landscape' ? '-landscape' : '';
+      res.status(200);
+      res.setHeader('Content-Type', result.mimeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}${suffix}.${result.extension}"`);
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Content-Length', String(result.buffer.length));
+      res.end(result.buffer);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Unable to generate the requested document export.' });
+    }
+  });
+
+  // =========================================================================
+  // Cameroon MINESEC School Calendar & AI Progression Sheets
+  // =========================================================================
+  const ALLOWED_PROGRESSION_FORMATS = new Set([
+    'pdf_landscape',
+    'pdf_portrait',
+    'pdf_checklist',
+    'docx',
+    'docx_portrait',
+    'csv',
+    'html',
+  ]);
+  const ALLOWED_SUBSYSTEMS = new Set([
+    'anglophone_general',
+    'francophone_general',
+    'anglophone_technical',
+    'francophone_technical',
+  ]);
+  const ALLOWED_TERM_SCOPES = new Set(['full_year', 'term_1', 'term_2', 'term_3']);
+
+  router.get('/ai/minesec-calendar', requireAuth, async (req: Request, res: Response) => {
+    try {
+      const { MINESEC_SUBSYSTEMS, buildMinesecCalendar } = await import('./services/minesecCalendarService.ts');
+      const academicYear = String(req.query.academicYear || '2026/2027').trim();
+      const language: 'en' | 'fr' = req.query.language === 'fr' ? 'fr' : 'en';
+      const rawScope = String(req.query.termScope || 'full_year');
+      const termScope = (ALLOWED_TERM_SCOPES.has(rawScope) ? rawScope : 'full_year') as any;
+      const term1StartDate = req.query.term1StartDate ? String(req.query.term1StartDate).trim() : undefined;
+
+      const calendar = buildMinesecCalendar({
+        academicYear,
+        language,
+        termScope,
+        term1StartDate,
+      });
+
+      res.json({ subsystems: MINESEC_SUBSYSTEMS, calendar });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Unable to build MINESEC calendar.' });
+    }
+  });
+
+  router.post('/ai/minesec-progression/generate', requireAuth, requirePasswordChanged, async (req: Request, res: Response) => {
+    const roleCode = req.auth!.user.dutyPostCode || req.auth!.user.role;
+    if (!TEACHER_AI_ROLES.has(roleCode) && !TEACHER_AI_ROLES.has(req.auth!.user.role)) {
+      return res.status(403).json({ error: 'MINESEC Progression Sheet generation is available to teaching staff only.' });
+    }
+
+    const rate = checkAiRateLimit(req.auth!.user.id);
+    if (!rate.allowed) {
+      return res.status(429).json({
+        error: `Too many AI requests. Please wait ${rate.retryAfterSec}s before trying again.`,
+      });
+    }
+    if (!acquireAiSlot(req.auth!.user.id)) {
+      return res.status(429).json({ error: 'Please wait for your current AI request to finish.' });
+    }
+
+    try {
+      const b = req.body || {};
+      const subjectName = String(b.subjectName || '').trim();
+      const classLevel = String(b.classLevel || '').trim();
+      if (!subjectName || !classLevel) {
+        return res.status(400).json({ error: 'Subject name and class level are required.' });
+      }
+      const subsystem = String(b.subsystem || 'anglophone_general');
+      if (!ALLOWED_SUBSYSTEMS.has(subsystem)) {
+        return res.status(400).json({ error: 'Invalid MINESEC subsystem.' });
+      }
+      const rawScope = String(b.termScope || 'full_year');
+      const termScope = (ALLOWED_TERM_SCOPES.has(rawScope) ? rawScope : 'full_year') as any;
+      const language: 'en' | 'fr' = b.language === 'fr' ? 'fr' : 'en';
+      const weeklyPeriods = Math.min(20, Math.max(1, Number(b.weeklyPeriods || 4)));
+      const periodMinutes = Math.min(180, Math.max(25, Number(b.periodMinutes || 50)));
+      const academicYear = String(b.academicYear || '2026/2027').trim().slice(0, 20);
+      const term1StartDate = b.term1StartDate ? String(b.term1StartDate).trim().slice(0, 10) : undefined;
+
+      const schoolId = req.auth!.schoolId;
+      const school = await dbQueryOne<any>(`SELECT name, motto FROM schools WHERE id = ?`, [schoolId]).catch(() => null);
+
+      const { generateMinesecProgressionWithAi } = await import('./services/minesecProgressionService.ts');
+      const sheet = await generateMinesecProgressionWithAi({
+        academicYear,
+        subsystem: subsystem as any,
+        language,
+        termScope,
+        term1StartDate,
+        classLevel: classLevel.slice(0, 120),
+        subjectName: subjectName.slice(0, 140),
+        department: String(b.department || '').trim().slice(0, 120),
+        teacherName: req.auth!.user.displayName || req.auth!.user.email,
+        schoolName: String(school?.name || 'KRR GLOBAL School'),
+        schoolMotto: String(school?.motto || ''),
+        weeklyPeriods,
+        periodMinutes,
+        syllabusFocus: String(b.syllabusFocus || '').trim().slice(0, 2000),
+        extraNotes: String(b.extraNotes || '').trim().slice(0, 1000),
+      });
+
+      res.json({ ok: true, sheet });
+    } catch (err: any) {
+      res.status(err?.status || 502).json({
+        error: err?.message || 'Unable to generate the MINESEC progression sheet right now.',
+        code: err?.code,
+      });
+    } finally {
+      releaseAiSlot(req.auth!.user.id);
+    }
+  });
+
+  router.post('/ai/minesec-progression/export', requireAuth, requirePasswordChanged, async (req: Request, res: Response) => {
+    const roleCode = req.auth!.user.dutyPostCode || req.auth!.user.role;
+    if (!TEACHER_AI_ROLES.has(roleCode) && !TEACHER_AI_ROLES.has(req.auth!.user.role)) {
+      return res.status(403).json({ error: 'Teaching staff authorization required.' });
+    }
+
+    try {
+      const b = req.body || {};
+      const format = String(b.format || 'pdf_landscape').toLowerCase();
+      if (!ALLOWED_PROGRESSION_FORMATS.has(format)) {
+        return res.status(400).json({ error: `Unsupported progression export format: ${format}.` });
+      }
+      const sheet = b.sheet;
+      if (!sheet || !Array.isArray(sheet.rows) || sheet.rows.length === 0) {
+        return res.status(400).json({ error: 'A generated progression sheet with weekly rows is required.' });
+      }
+
+      const { exportMinesecProgressionSheet } = await import('./services/minesecProgressionService.ts');
+      const result = await exportMinesecProgressionSheet(sheet, format as any);
+      const safeName = String(sheet.title || `${sheet.subjectName || 'MINESEC'}-${sheet.classLevel || 'Progression'}`)
+        .replace(/[^a-zA-Z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64) || 'MINESEC-Progression';
+
+      res.status(200);
+      res.setHeader('Content-Type', result.mimeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}-${format}.${result.extension}"`);
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Content-Length', String(result.buffer.length));
+      res.end(result.buffer);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Unable to export MINESEC progression sheet.' });
+    }
+  });
+
+  router.post('/ai/minesec-progression/save', requireAuth, requirePasswordChanged, async (req: Request, res: Response) => {
+    const roleCode = req.auth!.user.dutyPostCode || req.auth!.user.role;
+    if (!TEACHER_AI_ROLES.has(roleCode) && !TEACHER_AI_ROLES.has(req.auth!.user.role)) {
+      return res.status(403).json({ error: 'Teaching staff authorization required.' });
+    }
+
+    try {
+      const sheet = req.body?.sheet;
+      if (!sheet || !Array.isArray(sheet.rows) || sheet.rows.length === 0) {
+        return res.status(400).json({ error: 'Please generate a progression sheet before saving.' });
+      }
+
+      const sid = req.auth!.schoolId;
+      const u = req.auth!.user;
+      const id = `prog_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      const now = new Date().toISOString();
+      const title = String(sheet.title || `MINESEC Progression — ${sheet.subjectName} (${sheet.classLevel})`).slice(0, 200);
+      const description = `${sheet.subsystemLabel || 'MINESEC'} · ${sheet.generalObjective || ''}`.trim().slice(0, 1000);
+      const termLabel =
+        sheet.termScope === 'term_1'
+          ? 'Term 1'
+          : sheet.termScope === 'term_2'
+            ? 'Term 2'
+            : sheet.termScope === 'term_3'
+              ? 'Term 3'
+              : 'Full Academic Year (Terms 1–3)';
+
+      await dbExecute(
+        `INSERT INTO teacher_progression_sheets (
+           id, school_id, title, description, academic_year_id, academic_year_label, term_id, term_label,
+           department, class_section_id, class_label, subject_id, subject_name, assigned_teacher_ids_json,
+           source_mode, template_rows_json, file_id, file_name, mime_type, file_size, due_date, status,
+           created_by_user_id, created_by_name, published_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          sid,
+          title,
+          description,
+          '',
+          String(sheet.academicYear || ''),
+          '',
+          termLabel,
+          String(sheet.department || ''),
+          '',
+          String(sheet.classLevel || ''),
+          '',
+          String(sheet.subjectName || ''),
+          JSON.stringify([u.id]),
+          'template',
+          JSON.stringify(sheet.rows),
+          null,
+          null,
+          null,
+          0,
+          '',
+          'draft',
+          u.id,
+          u.displayName || u.email,
+          null,
+          now,
+          now,
+        ]
+      );
+
+      await writeAuditLog({
+        schoolId: sid,
+        action: 'MINESEC_PROGRESSION_SAVED',
+        entityType: 'teacher_progression_sheet',
+        entityId: id,
+        actorUserId: u.id,
+        actorEmail: u.email,
+        actorName: u.displayName,
+        actorRole: u.role,
+        details: `Saved AI-generated MINESEC progression sheet "${title}" (${sheet.rows.length} weeks) as draft.`,
+      }).catch(() => {});
+
+      res.status(201).json({ ok: true, id, status: 'draft', title });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Unable to save progression sheet to the school database.' });
     }
   });
 

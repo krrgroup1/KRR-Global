@@ -2463,171 +2463,200 @@ export function buildDomainsRouter(): Router {
     }
   });
 
+  // Shared loader & strict authorization check for official receipts and submission acknowledgements
+  const loadAuthorizedPaymentReceiptData = async (
+    req: any,
+    res: any,
+    opts: { allowUnapproved: boolean; incrementCopyCount: boolean }
+  ): Promise<{ payment: any; receiptInput: any; prevCount: number; sid: string; u: any } | null> => {
+    const sid = req.auth!.schoolId;
+    const u = req.auth!.user;
+    const payment = await dbQueryOne<any>(
+      `SELECT p.*,
+              s.first_name || ' ' || s.last_name as student_name,
+              s.admission_number,
+              s.current_class_level_id,
+              cl.name as class_level_name,
+              cs.name as class_section_name,
+              es.language as system_language,
+              i.invoice_number,
+              i.description as invoice_description,
+              i.total_amount as invoice_total_amount,
+              i.term_id
+       FROM payments p
+       JOIN students s ON s.id = p.student_id
+       JOIN invoices i ON i.id = p.invoice_id
+       LEFT JOIN class_levels cl ON cl.id = s.current_class_level_id
+       LEFT JOIN class_sections cs ON cs.id = s.current_section_id
+       LEFT JOIN education_systems es ON es.id = s.education_system_id
+       WHERE p.id = ? AND p.school_id = ?`,
+      [req.params.id, sid]
+    );
+    if (!payment) {
+      res.status(404).json({ error: 'Payment record not found.' });
+      return null;
+    }
+
+    const isStudent = u.role === 'student' || u.dutyPostCode === 'student';
+    const isGuardian = u.role === 'guardian' || u.dutyPostCode === 'guardian' || u.dutyPostCode === 'parent';
+    if (isStudent) {
+      if (String(u.linkedStudentId || '') !== String(payment.student_id)) {
+        res.status(403).json({ error: 'You may only download receipts for your own student account.' });
+        return null;
+      }
+    } else if (isGuardian) {
+      const linked = await dbQueryOne<any>(
+        `SELECT sg.student_id
+         FROM student_guardians sg
+         JOIN guardians g ON g.id = sg.guardian_id
+         WHERE sg.student_id = ? AND (g.id = ? OR g.user_id = ? OR LOWER(g.email) = LOWER(?))
+         LIMIT 1`,
+        [payment.student_id, u.linkedGuardianId || '', u.id, u.email || '']
+      );
+      if (!linked) {
+        res.status(403).json({ error: 'You are not authorized to download this student receipt.' });
+        return null;
+      }
+    } else {
+      const hasFinanceView =
+        req.auth?.isPlatformSuperAdmin ||
+        Boolean(req.auth?.permissions && hasPermission(req.auth.permissions, 'finance', 'view')) ||
+        ['principal', 'school_proprietor', 'head_teacher', 'bursar', 'accountant', 'cashier', 'fees_officer', 'vice_principal'].includes(u.dutyPostCode || u.role);
+      if (!hasFinanceView) {
+        res.status(403).json({ error: 'Finance authorization required to download this receipt.' });
+        return null;
+      }
+    }
+
+    const isApproved =
+      payment.entry_type !== 'payment' || payment.approval_status === 'approved';
+    if (!opts.allowUnapproved && !isApproved) {
+      res.status(403).json({
+        error: 'Official receipts are issued only after Bursar verification and approval.',
+        code: 'RECEIPT_NOT_APPROVED',
+      });
+      return null;
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    const [school, termRow, yearRow, principalSig, stampAsset, logoAsset, guardianRow, siteCfg] = await Promise.all([
+      dbQueryOne<any>(`SELECT * FROM schools WHERE id = ?`, [sid]),
+      payment.term_id
+        ? dbQueryOne<any>(`SELECT name FROM terms WHERE id = ?`, [payment.term_id])
+        : Promise.resolve(null),
+      dbQueryOne<any>(`SELECT name FROM academic_years WHERE school_id = ? AND is_current = 1 ORDER BY start_date DESC LIMIT 1`, [sid]),
+      dbQueryOne<any>(
+        `SELECT * FROM signatory_authorities WHERE school_id = ? AND role_slot IN ('principal','head_teacher') AND is_authorized = 1 AND valid_from <= ? AND (valid_until IS NULL OR valid_until >= ?) ORDER BY updated_at DESC LIMIT 1`,
+        [sid, today, today]
+      ),
+      dbQueryOne<any>(
+        `SELECT asset_url FROM school_report_assets WHERE school_id = ? AND asset_type = 'school_stamp' AND is_active = 1 ORDER BY updated_at DESC LIMIT 1`,
+        [sid]
+      ),
+      dbQueryOne<any>(
+        `SELECT asset_url FROM school_report_assets WHERE school_id = ? AND asset_type = 'logo' AND is_active = 1 ORDER BY updated_at DESC LIMIT 1`,
+        [sid]
+      ),
+      dbQueryOne<any>(
+        `SELECT g.full_name, g.phone, g.email FROM student_guardians sg JOIN guardians g ON g.id = sg.guardian_id WHERE sg.student_id = ? ORDER BY sg.is_primary DESC LIMIT 1`,
+        [payment.student_id]
+      ),
+      dbQueryOne<any>(`SELECT website_url, domain FROM public_site_config WHERE id = 'default'`),
+    ]);
+
+    let tpl: any = {};
+    try {
+      tpl = payment.receipt_template_snapshot_json ? JSON.parse(payment.receipt_template_snapshot_json) : {};
+    } catch {
+      tpl = {};
+    }
+
+    const prevCount = Number(payment.duplicate_print_count || 0);
+    if (opts.incrementCopyCount && isApproved) {
+      await dbExecute(`UPDATE payments SET duplicate_print_count = ? WHERE id = ?`, [prevCount + 1, payment.id]);
+    }
+
+    const verifyCode = payment.verification_code || `VRF-${payment.receipt_number}`;
+    const baseUrl = String(siteCfg?.website_url || siteCfg?.domain || 'https://krr-global-system.vercel.app').replace(/\/+$/, '');
+    const verifyUrl = `${baseUrl}/?view=verify&code=${encodeURIComponent(verifyCode)}`;
+    const lang: 'en' | 'fr' = tpl.language === 'fr' || payment.system_language === 'fr' ? 'fr' : 'en';
+
+    let schoolAddress = '';
+    if (school?.region || school?.division) {
+      schoolAddress = [school.division, school.region, school.country].filter(Boolean).join(', ');
+    }
+
+    const resolvedStatus =
+      payment.entry_type === 'refund'
+        ? 'refunded'
+        : payment.entry_type === 'reversal'
+          ? 'reversed'
+          : String(payment.approval_status || 'pending_bursar_approval');
+
+    const receiptInput = {
+      language: lang,
+      primaryColor: tpl.primary_color || '#1e3a8a',
+      accentColor: tpl.accent_color || '#b45309',
+      receiptTitle: isApproved ? tpl.receipt_title || undefined : undefined,
+      schoolName: String(school?.name || 'School'),
+      schoolMotto: String(school?.motto || ''),
+      schoolAddress,
+      schoolPhone: String(school?.phone || ''),
+      schoolEmail: String(school?.email || ''),
+      schoolLogoUrl: String(logoAsset?.asset_url || school?.logo_url || ''),
+      schoolStampUrl: isApproved ? String(stampAsset?.asset_url || '') : '',
+      receiptNumber: String(payment.receipt_number),
+      verificationCode: verifyCode,
+      verifyUrl,
+      transactionReference: String(payment.reference_code || ''),
+      paymentDate: String(payment.approved_at || payment.created_at || today),
+      paymentMethod: String(payment.payment_method || ''),
+      paymentStatus: resolvedStatus,
+      currency: String(payment.currency || school?.default_currency || 'XAF'),
+      amountPaid: Number(payment.amount || 0),
+      copyNumber: isApproved && prevCount >= 1 ? prevCount : 0,
+      studentName: String(payment.student_name || 'Student'),
+      admissionNumber: String(payment.admission_number || ''),
+      classLabel: [payment.class_level_name, payment.class_section_name].filter(Boolean).join(' - '),
+      academicYear: String(yearRow?.name || ''),
+      termLabel: String(termRow?.name || ''),
+      payerName: String(guardianRow?.full_name || payment.recorded_by_name || ''),
+      invoiceNumber: String(payment.invoice_number || ''),
+      feeCategory: String(payment.fee_category_label || payment.invoice_description || 'School Tuition & Fees'),
+      description: String(payment.notes || payment.invoice_description || ''),
+      invoiceTotal: Number(payment.invoice_total_amount || 0),
+      previousBalance:
+        payment.previous_balance !== null && payment.previous_balance !== undefined
+          ? Number(payment.previous_balance)
+          : null,
+      remainingBalance:
+        payment.remaining_balance !== null && payment.remaining_balance !== undefined
+          ? Number(payment.remaining_balance)
+          : null,
+      bursarName: isApproved ? String(payment.bursar_signatory_name || '') : '',
+      bursarTitle: isApproved ? String(payment.bursar_signatory_title || '') : '',
+      bursarSignatureUrl: isApproved ? String(payment.bursar_signature_data_url || '') : '',
+      principalName: isApproved ? String(principalSig?.signatory_name || '') : '',
+      principalTitle: isApproved ? String(principalSig?.official_title || '') : '',
+      principalSignatureUrl: isApproved ? String(principalSig?.signature_data_url || '') : '',
+      footerNote: isApproved
+        ? tpl.footer_note || undefined
+        : lang === 'fr'
+          ? 'Ce document est un accusé de réception de soumission uniquement et ne constitue PAS un reçu officiel. Le reçu QR officiel sera délivré après vérification de l’intendant.'
+          : 'This document is a submission acknowledgement only and is NOT an official payment receipt. Official QR receipts unlock only after Bursar verification and approval.',
+    };
+
+    return { payment, receiptInput, prevCount, sid, u };
+  };
+
   // Real Server-Generated Official Payment Receipt PDF (Bursar, linked Parent, or Student)
   router.get('/finance/payments/:id/receipt.pdf', requireModule('finance'), async (req, res, next) => {
     try {
-      const sid = req.auth!.schoolId;
-      const u = req.auth!.user;
-      const payment = await dbQueryOne<any>(
-        `SELECT p.*,
-                s.first_name || ' ' || s.last_name as student_name,
-                s.admission_number,
-                s.current_class_level_id,
-                cl.name as class_level_name,
-                cs.name as class_section_name,
-                es.language as system_language,
-                i.invoice_number,
-                i.description as invoice_description,
-                i.total_amount as invoice_total_amount,
-                i.term_id
-         FROM payments p
-         JOIN students s ON s.id = p.student_id
-         JOIN invoices i ON i.id = p.invoice_id
-         LEFT JOIN class_levels cl ON cl.id = s.current_class_level_id
-         LEFT JOIN class_sections cs ON cs.id = s.current_section_id
-         LEFT JOIN education_systems es ON es.id = s.education_system_id
-         WHERE p.id = ? AND p.school_id = ?`,
-        [req.params.id, sid]
-      );
-      if (!payment) return res.status(404).json({ error: 'Payment record not found.' });
-
-      // Ownership / role authorization check
-      const isStudent = u.role === 'student' || u.dutyPostCode === 'student';
-      const isGuardian = u.role === 'guardian' || u.dutyPostCode === 'guardian' || u.dutyPostCode === 'parent';
-      if (isStudent) {
-        if (String(u.linkedStudentId || '') !== String(payment.student_id)) {
-          return res.status(403).json({ error: 'You may only download receipts for your own student account.' });
-        }
-      } else if (isGuardian) {
-        const linked = await dbQueryOne<any>(
-          `SELECT sg.student_id
-           FROM student_guardians sg
-           JOIN guardians g ON g.id = sg.guardian_id
-           WHERE sg.student_id = ? AND (g.id = ? OR g.user_id = ? OR LOWER(g.email) = LOWER(?))
-           LIMIT 1`,
-          [payment.student_id, u.linkedGuardianId || '', u.id, u.email || '']
-        );
-        if (!linked) {
-          return res.status(403).json({ error: 'You are not authorized to download this student receipt.' });
-        }
-      } else {
-        const hasFinanceView =
-          req.auth?.isPlatformSuperAdmin ||
-          Boolean(req.auth?.permissions && hasPermission(req.auth.permissions, 'finance', 'view')) ||
-          ['principal', 'school_proprietor', 'head_teacher', 'bursar', 'accountant', 'cashier', 'fees_officer', 'vice_principal'].includes(u.dutyPostCode || u.role);
-        if (!hasFinanceView) {
-          return res.status(403).json({ error: 'Finance authorization required to download this receipt.' });
-        }
-      }
-
-      if (payment.entry_type === 'payment' && payment.approval_status !== 'approved') {
-        return res.status(403).json({
-          error: 'Official PDF receipts are issued only after Bursar verification and approval.',
-          code: 'RECEIPT_NOT_APPROVED',
-        });
-      }
-
-      const today = new Date().toISOString().slice(0, 10);
-      const [school, termRow, yearRow, principalSig, stampAsset, logoAsset, guardianRow, siteCfg] = await Promise.all([
-        dbQueryOne<any>(`SELECT * FROM schools WHERE id = ?`, [sid]),
-        payment.term_id
-          ? dbQueryOne<any>(`SELECT name FROM terms WHERE id = ?`, [payment.term_id])
-          : Promise.resolve(null),
-        dbQueryOne<any>(`SELECT name FROM academic_years WHERE school_id = ? AND is_current = 1 ORDER BY start_date DESC LIMIT 1`, [sid]),
-        dbQueryOne<any>(
-          `SELECT * FROM signatory_authorities WHERE school_id = ? AND role_slot IN ('principal','head_teacher') AND is_authorized = 1 AND valid_from <= ? AND (valid_until IS NULL OR valid_until >= ?) ORDER BY updated_at DESC LIMIT 1`,
-          [sid, today, today]
-        ),
-        dbQueryOne<any>(
-          `SELECT asset_url FROM school_report_assets WHERE school_id = ? AND asset_type = 'school_stamp' AND is_active = 1 ORDER BY updated_at DESC LIMIT 1`,
-          [sid]
-        ),
-        dbQueryOne<any>(
-          `SELECT asset_url FROM school_report_assets WHERE school_id = ? AND asset_type = 'logo' AND is_active = 1 ORDER BY updated_at DESC LIMIT 1`,
-          [sid]
-        ),
-        dbQueryOne<any>(
-          `SELECT g.full_name, g.phone, g.email FROM student_guardians sg JOIN guardians g ON g.id = sg.guardian_id WHERE sg.student_id = ? ORDER BY sg.is_primary DESC LIMIT 1`,
-          [payment.student_id]
-        ),
-        dbQueryOne<any>(`SELECT website_url, domain FROM public_site_config WHERE id = 'default'`),
-      ]);
-
-      let tpl: any = {};
-      try {
-        tpl = payment.receipt_template_snapshot_json ? JSON.parse(payment.receipt_template_snapshot_json) : {};
-      } catch {
-        tpl = {};
-      }
-
-      const prevCount = Number(payment.duplicate_print_count || 0);
-      const nextCount = prevCount + 1;
-      await dbExecute(`UPDATE payments SET duplicate_print_count = ? WHERE id = ?`, [nextCount, payment.id]);
-
-      const verifyCode = payment.verification_code || `VRF-${payment.receipt_number}`;
-      const baseUrl = String(siteCfg?.website_url || siteCfg?.domain || 'https://krr-global-system.vercel.app').replace(/\/+$/, '');
-      const verifyUrl = `${baseUrl}/?view=verify&code=${encodeURIComponent(verifyCode)}`;
-      const lang: 'en' | 'fr' = tpl.language === 'fr' || payment.system_language === 'fr' ? 'fr' : 'en';
-
-      let schoolAddress = '';
-      if (school?.region || school?.division) {
-        schoolAddress = [school.division, school.region, school.country].filter(Boolean).join(', ');
-      }
-
+      const loaded = await loadAuthorizedPaymentReceiptData(req, res, { allowUnapproved: false, incrementCopyCount: true });
+      if (!loaded) return;
+      const { payment, receiptInput, prevCount, sid, u } = loaded;
       const { generatePaymentReceiptPdf } = await import('./services/receiptPdfService.ts');
-      const pdfBuf = await generatePaymentReceiptPdf({
-        language: lang,
-        primaryColor: tpl.primary_color || '#1e3a8a',
-        accentColor: tpl.accent_color || '#b45309',
-        receiptTitle: tpl.receipt_title || undefined,
-        schoolName: String(school?.name || 'School'),
-        schoolMotto: String(school?.motto || ''),
-        schoolAddress,
-        schoolPhone: String(school?.phone || ''),
-        schoolEmail: String(school?.email || ''),
-        schoolLogoUrl: String(logoAsset?.asset_url || school?.logo_url || ''),
-        schoolStampUrl: String(stampAsset?.asset_url || ''),
-        receiptNumber: String(payment.receipt_number),
-        verificationCode: verifyCode,
-        verifyUrl,
-        transactionReference: String(payment.reference_code || ''),
-        paymentDate: String(payment.approved_at || payment.created_at || today),
-        paymentMethod: String(payment.payment_method || ''),
-        paymentStatus:
-          payment.entry_type === 'refund'
-            ? 'refunded'
-            : payment.entry_type === 'reversal'
-              ? 'reversed'
-              : String(payment.approval_status || 'approved'),
-        currency: String(payment.currency || school?.default_currency || 'XAF'),
-        amountPaid: Number(payment.amount || 0),
-        copyNumber: prevCount >= 1 ? prevCount : 0,
-        studentName: String(payment.student_name || 'Student'),
-        admissionNumber: String(payment.admission_number || ''),
-        classLabel: [payment.class_level_name, payment.class_section_name].filter(Boolean).join(' - '),
-        academicYear: String(yearRow?.name || ''),
-        termLabel: String(termRow?.name || ''),
-        payerName: String(guardianRow?.full_name || payment.recorded_by_name || ''),
-        invoiceNumber: String(payment.invoice_number || ''),
-        feeCategory: String(payment.fee_category_label || payment.invoice_description || 'School Tuition & Fees'),
-        description: String(payment.notes || payment.invoice_description || ''),
-        invoiceTotal: Number(payment.invoice_total_amount || 0),
-        previousBalance:
-          payment.previous_balance !== null && payment.previous_balance !== undefined
-            ? Number(payment.previous_balance)
-            : null,
-        remainingBalance:
-          payment.remaining_balance !== null && payment.remaining_balance !== undefined
-            ? Number(payment.remaining_balance)
-            : null,
-        bursarName: String(payment.bursar_signatory_name || ''),
-        bursarTitle: String(payment.bursar_signatory_title || ''),
-        bursarSignatureUrl: String(payment.bursar_signature_data_url || ''),
-        principalName: String(principalSig?.signatory_name || ''),
-        principalTitle: String(principalSig?.official_title || ''),
-        principalSignatureUrl: String(principalSig?.signature_data_url || ''),
-        footerNote: tpl.footer_note || undefined,
-      });
+      const pdfBuf = await generatePaymentReceiptPdf(receiptInput);
 
       await writeAuditLog({
         schoolId: sid,
@@ -2651,6 +2680,85 @@ export function buildDomainsRouter(): Router {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.setHeader('Content-Length', String(pdfBuf.length));
       res.end(pdfBuf);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Real Server-Generated Official Payment Receipt Word (.docx)
+  router.get('/finance/payments/:id/receipt.docx', requireModule('finance'), async (req, res, next) => {
+    try {
+      const loaded = await loadAuthorizedPaymentReceiptData(req, res, { allowUnapproved: false, incrementCopyCount: true });
+      if (!loaded) return;
+      const { payment, receiptInput, prevCount, sid, u } = loaded;
+      const { generatePaymentReceiptDocx } = await import('./services/receiptDocxService.ts');
+      const docxBuf = await generatePaymentReceiptDocx(receiptInput);
+
+      await writeAuditLog({
+        schoolId: sid,
+        action: 'RECEIPT_DOCX_DOWNLOADED',
+        entityType: 'payment',
+        entityId: payment.id,
+        actorUserId: u.id,
+        actorEmail: u.email,
+        actorName: u.displayName,
+        actorRole: u.role,
+        details: `Downloaded official Word (.docx) receipt ${payment.receipt_number} (copy #${prevCount}).`,
+      });
+
+      const safeFile = String(payment.receipt_number || 'receipt').replace(/[^a-zA-Z0-9._-]/g, '-');
+      res.status(200);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Receipt-Copy-Number', String(prevCount));
+      res.setHeader('Content-Disposition', `attachment; filename="Receipt-${safeFile}.docx"`);
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Content-Length', String(docxBuf.length));
+      res.end(docxBuf);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Non-official Payment Submission Acknowledgement PDF (pending / under review / rejected)
+  router.get('/finance/payments/:id/acknowledgement.pdf', requireModule('finance'), async (req, res, next) => {
+    try {
+      const loaded = await loadAuthorizedPaymentReceiptData(req, res, { allowUnapproved: true, incrementCopyCount: false });
+      if (!loaded) return;
+      const { payment, receiptInput } = loaded;
+      const { generatePaymentReceiptPdf } = await import('./services/receiptPdfService.ts');
+      const pdfBuf = await generatePaymentReceiptPdf(receiptInput);
+
+      const safeFile = String(payment.receipt_number || 'acknowledgement').replace(/[^a-zA-Z0-9._-]/g, '-');
+      res.status(200);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `attachment; filename="Acknowledgement-${safeFile}.pdf"`);
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Content-Length', String(pdfBuf.length));
+      res.end(pdfBuf);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Non-official Payment Submission Acknowledgement Word (.docx)
+  router.get('/finance/payments/:id/acknowledgement.docx', requireModule('finance'), async (req, res, next) => {
+    try {
+      const loaded = await loadAuthorizedPaymentReceiptData(req, res, { allowUnapproved: true, incrementCopyCount: false });
+      if (!loaded) return;
+      const { payment, receiptInput } = loaded;
+      const { generatePaymentReceiptDocx } = await import('./services/receiptDocxService.ts');
+      const docxBuf = await generatePaymentReceiptDocx(receiptInput);
+
+      const safeFile = String(payment.receipt_number || 'acknowledgement').replace(/[^a-zA-Z0-9._-]/g, '-');
+      res.status(200);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `attachment; filename="Acknowledgement-${safeFile}.docx"`);
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Content-Length', String(docxBuf.length));
+      res.end(docxBuf);
     } catch (err) {
       next(err);
     }
