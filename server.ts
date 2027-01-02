@@ -33,6 +33,7 @@ import { buildEducationRouter } from './server/routesEducation.ts';
 import { buildTeachersRouter } from './server/routesTeachers.ts';
 import { buildVirtualClassroomRouter } from './server/routesVirtualClassroom.ts';
 import { buildStudyAndAiRouter } from './server/routesStudyAndAi.ts';
+import { buildProgressionAndHonoursRouter } from './server/routesProgressionAndHonours.ts';
 import { attachVcWebSocketServer } from './server/services/vcRealtimeHub.ts';
 import { hydratePlatformRuntimeConfigs } from './server/services/platformConfigService.ts';
 import {
@@ -374,6 +375,7 @@ export async function createApp(): Promise<express.Express> {
   apiRouter.use(buildTeachersRouter());
   apiRouter.use(buildVirtualClassroomRouter());
   apiRouter.use(buildStudyAndAiRouter());
+  apiRouter.use(buildProgressionAndHonoursRouter());
 
   app.use('/api/v1', apiRouter);
   app.use('/api', apiRouter);
@@ -390,8 +392,17 @@ export async function createApp(): Promise<express.Express> {
   // JSON error handler for API routes
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     console.error(`Server API error [${req.method} ${req.originalUrl}]:`, err?.stack || err?.message || err);
+    const pgCode = err?.code || err?.cause?.code;
+    if (pgCode === '42703') {
+      return res.status(500).json({
+        error: `Database schema update required (42703): ${err?.message || 'missing column'}. Redeploy or run database bootstrap and retry.`,
+        code: '42703',
+        detail: String(err?.detail || err?.hint || err?.message || ''),
+      });
+    }
     res.status(err?.status || 500).json({
       error: err?.message || 'Internal server error.',
+      ...(pgCode ? { code: String(pgCode) } : {}),
     });
   });
 

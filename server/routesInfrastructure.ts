@@ -303,14 +303,29 @@ export function buildInfrastructureRouter(): Router {
     }
   });
 
+  router.get('/public/system-guide/status', (_req, res) => {
+    import('./services/systemGuidePdfService.ts')
+      .then(({ getGuideStatus }) => {
+        res.json(getGuideStatus('navigation'));
+      })
+      .catch((err) => {
+        res.status(500).json({ error: err?.message || 'Unable to inspect guide status.' });
+      });
+  });
+
   router.get('/public/system-guide.pdf', async (req, res, next) => {
     try {
-      const { generateNavigationGuidePdf } = await import('./services/systemGuidePdfService.ts');
-      const pdfBuf = await generateNavigationGuidePdf();
+      const { getVerifiedGuidePdf } = await import('./services/systemGuidePdfService.ts');
+      const { buffer: pdfBuf, status, cacheState } = await getVerifiedGuidePdf('navigation');
       const inline = req.query.inline === '1' || req.query.inline === 'true';
       res.status(200);
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Guide-Version', status.version);
+      res.setHeader('X-Guide-Revision', status.currentRevisionHash);
+      res.setHeader('X-Guide-Pages', String(status.pageCount || status.expectedPages));
+      res.setHeader('X-Guide-Generated-At', status.lastGeneratedAt || '');
+      res.setHeader('X-Guide-Cache', cacheState);
       res.setHeader(
         'Content-Disposition',
         `${inline ? 'inline' : 'attachment'}; filename="KRR-Global-Navigation-Guide.pdf"`
@@ -683,14 +698,28 @@ export function buildInfrastructureRouter(): Router {
   router.use('/super-admins', requireAuth, requirePasswordChanged, requirePlatformSuperAdmin);
   router.use('/admin', requireAuth, requirePasswordChanged, requirePlatformSuperAdmin);
 
+  router.get('/admin/presentation-guide/status', async (_req, res, next) => {
+    try {
+      const { getGuideStatus } = await import('./services/systemGuidePdfService.ts');
+      res.json(getGuideStatus('presentation'));
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/admin/presentation-guide.pdf', async (req, res, next) => {
     try {
-      const { generatePresentationGuidePdf } = await import('./services/systemGuidePdfService.ts');
-      const pdfBuf = await generatePresentationGuidePdf();
+      const { getVerifiedGuidePdf } = await import('./services/systemGuidePdfService.ts');
+      const { buffer: pdfBuf, status, cacheState } = await getVerifiedGuidePdf('presentation');
       const inline = req.query.inline === '1' || req.query.inline === 'true';
       res.status(200);
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Guide-Version', status.version);
+      res.setHeader('X-Guide-Revision', status.currentRevisionHash);
+      res.setHeader('X-Guide-Pages', String(status.pageCount || status.expectedPages));
+      res.setHeader('X-Guide-Generated-At', status.lastGeneratedAt || '');
+      res.setHeader('X-Guide-Cache', cacheState);
       res.setHeader(
         'Content-Disposition',
         `${inline ? 'inline' : 'attachment'}; filename="KRR-Global-Presentation-Guide.pdf"`

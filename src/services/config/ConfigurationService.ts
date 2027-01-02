@@ -233,14 +233,9 @@ export class ConfigurationService implements IConfigurationService {
     this.ensureTenantConfig(schoolId);
     const nextDraft: CompleteSchoolConfiguration = JSON.parse(JSON.stringify(this.draftConfigs.get(schoolId)!));
 
-    // Validate category before updating draft
+    // Allow saving partial work-in-progress drafts incrementally (e.g. typing hex colors,
+    // clearing inputs, or rebalancing assessment weights). Strict validation runs on publish.
     const mergedCategory = { ...nextDraft[categoryKey], ...update };
-    const valResult = ConfigValidator.validateCategory(categoryKey, mergedCategory, nextDraft);
-    if (!valResult.isValid) {
-      const errorMsg = valResult.issues.map((i) => `${i.field}: ${i.message}`).join(', ');
-      throw new ValidationError(`Configuration validation failed for category '${categoryKey}': ${errorMsg}`);
-    }
-
     nextDraft[categoryKey] = mergedCategory as any;
     nextDraft.updatedAt = new Date().toISOString();
     nextDraft.status = 'draft';

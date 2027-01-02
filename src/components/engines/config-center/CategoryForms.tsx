@@ -130,7 +130,7 @@ const ProfileForm: React.FC<{ data: SchoolProfileConfig; onChange: (d: Partial<S
           value={data.name || ''}
           onChange={(e) => onChange({ name: e.target.value })}
           className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-white"
-          placeholder="e.g. Oakridge International Academy"
+          placeholder="e.g. St. Mary Secondary School"
         />
       </div>
       <div>
@@ -140,7 +140,7 @@ const ProfileForm: React.FC<{ data: SchoolProfileConfig; onChange: (d: Partial<S
           value={data.shortName || ''}
           onChange={(e) => onChange({ shortName: e.target.value })}
           className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 bg-white"
-          placeholder="e.g. Oakridge"
+          placeholder="e.g. SMSS"
         />
       </div>
       <div>
@@ -150,7 +150,7 @@ const ProfileForm: React.FC<{ data: SchoolProfileConfig; onChange: (d: Partial<S
           value={data.tenantCode || ''}
           onChange={(e) => onChange({ tenantCode: e.target.value })}
           className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 bg-white font-mono"
-          placeholder="e.g. OAK-01"
+          placeholder="e.g. SCH-01"
         />
       </div>
       <div>
@@ -1143,7 +1143,7 @@ const SmsForm: React.FC<{ data: SmsConfig; onChange: (d: Partial<SmsConfig>) => 
           value={data.senderId || ''}
           onChange={(e) => onChange({ senderId: e.target.value.toUpperCase() })}
           className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white font-mono uppercase"
-          placeholder="e.g. OAKRIDGE"
+          placeholder="e.g. SCHOOLID"
         />
       </div>
       <div>
@@ -1230,31 +1230,70 @@ const IntegrationsForm: React.FC<{ data: IntegrationsConfig; onChange: (d: Parti
     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
       <div>
         <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Authentication Adapter</label>
-        <input
-          type="text"
-          disabled
-          value={data.activeAuth?.toUpperCase() || 'FIREBASE'}
-          className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-slate-100 font-bold"
-        />
+        <select
+          value={data.activeAuth || 'firebase'}
+          onChange={(e) => onChange({ activeAuth: e.target.value as any })}
+          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white font-bold"
+        >
+          <option value="firebase">Firebase Auth</option>
+          <option value="local_jwt">Local PostgreSQL Auth</option>
+          <option value="oidc">OIDC / SSO</option>
+        </select>
       </div>
       <div>
         <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Storage Provider</label>
-        <input
-          type="text"
-          disabled
-          value={data.activeStorage?.toUpperCase() || 'SUPABASE'}
-          className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-slate-100 font-bold"
-        />
+        <select
+          value={data.activeStorage || 'supabase'}
+          onChange={(e) => onChange({ activeStorage: e.target.value as any })}
+          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white font-bold"
+        >
+          <option value="supabase">Supabase Storage</option>
+          <option value="cloudinary">Cloudinary</option>
+          <option value="local">Local Server Storage</option>
+        </select>
       </div>
       <div>
         <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Payment Engine</label>
+        <select
+          value={data.activePayment || 'mtn_momo'}
+          onChange={(e) => onChange({ activePayment: e.target.value as any })}
+          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white font-bold"
+        >
+          <option value="mtn_momo">MTN MoMo</option>
+          <option value="orange_money">Orange Money</option>
+          <option value="flutterwave">Flutterwave</option>
+          <option value="stripe">Stripe</option>
+          <option value="manual_cash">Manual Cash / Bank</option>
+        </select>
+      </div>
+    </div>
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div>
+        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Active Email Provider</label>
+        <select
+          value={data.activeEmail || 'smtp'}
+          onChange={(e) => onChange({ activeEmail: e.target.value as any })}
+          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+        >
+          <option value="smtp">SMTP Relay</option>
+          <option value="resend">Resend</option>
+          <option value="sendgrid">SendGrid</option>
+        </select>
+      </div>
+      <div>
+        <label className="block text-xs font-bold text-slate-700 uppercase mb-1">API Rate Limit (req/min)</label>
         <input
-          type="text"
-          disabled
-          value={data.activePayment?.toUpperCase() || 'STRIPE'}
-          className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-slate-100 font-bold"
+          type="number"
+          min={60}
+          max={10000}
+          value={data.apiRateLimit || 1200}
+          onChange={(e) => onChange({ apiRateLimit: Math.max(60, parseInt(e.target.value, 10) || 1200) })}
+          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white font-mono"
         />
       </div>
+    </div>
+    <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900">
+      API secrets and private keys are never stored in browser configuration or returned from the API. Configure live credentials via server environment variables (`SMTP_*`, `WHATSAPP_*`, `SUPABASE_*`, `CLOUDINARY_*`).
     </div>
   </div>
 );

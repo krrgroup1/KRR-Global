@@ -7,7 +7,7 @@ export const IntegrationStudio: React.FC = () => {
   const { currentSchool, governancePolicy } = useTenant();
   const { integrationRegistry } = useEngine();
 
-  const [testEmailTo, setTestEmailTo] = useState('parent@oakridge.edu');
+  const [testEmailTo, setTestEmailTo] = useState('');
   const [testAmount, setTestAmount] = useState(25000);
   const [testCurrency, setTestCurrency] = useState(governancePolicy?.defaultCurrency || 'XAF');
   const [actionLog, setActionLog] = useState<{ provider: string; message: string; timestamp: string }[]>([]);

@@ -24,7 +24,7 @@ export class ConfigValidator {
       issues.push({ field: 'profile.name', message: 'School name must be at least 2 characters long.', category: 'profile', severity: 'error' });
     }
     if (!config.profile.tenantCode || config.profile.tenantCode.trim().length < 2) {
-      issues.push({ field: 'profile.tenantCode', message: 'Tenant code is required (e.g., OAK-01).', category: 'profile', severity: 'error' });
+      issues.push({ field: 'profile.tenantCode', message: 'Tenant code is required (e.g., SCH-01).', category: 'profile', severity: 'error' });
     }
     if (!config.profile.email || !config.profile.email.includes('@')) {
       issues.push({ field: 'profile.email', message: 'Valid institutional email address is required.', category: 'profile', severity: 'error' });
@@ -69,7 +69,7 @@ export class ConfigValidator {
 
     // 13. Fees
     if (!config.fees.currency || config.fees.currency.trim().length !== 3) {
-      issues.push({ field: 'fees.currency', message: 'Currency must be a valid 3-letter ISO code (e.g. USD, EUR, GHS).', category: 'fees', severity: 'error' });
+      issues.push({ field: 'fees.currency', message: 'Currency must be a valid 3-letter ISO code (e.g. XAF, EUR, USD).', category: 'fees', severity: 'error' });
     }
 
     // 20. Email
@@ -101,7 +101,7 @@ export class ConfigValidator {
           issues.push({ field: 'name', message: 'School name must be at least 2 characters long.', category: 'profile', severity: 'error' });
         }
         if (!categoryData.tenantCode || categoryData.tenantCode.trim().length < 2) {
-          issues.push({ field: 'tenantCode', message: 'Tenant code is required (e.g., OAK-01).', category: 'profile', severity: 'error' });
+          issues.push({ field: 'tenantCode', message: 'Tenant code is required (e.g., SCH-01).', category: 'profile', severity: 'error' });
         }
         if (!categoryData.email || !categoryData.email.includes('@')) {
           issues.push({ field: 'email', message: 'Valid institutional email address is required.', category: 'profile', severity: 'error' });
@@ -128,7 +128,7 @@ export class ConfigValidator {
 
       case 'fees':
         if (!categoryData.currency || categoryData.currency.trim().length !== 3) {
-          issues.push({ field: 'currency', message: 'Currency must be a 3-character ISO code (e.g. USD).', category: 'fees', severity: 'error' });
+          issues.push({ field: 'currency', message: 'Currency must be a 3-character ISO code (e.g. XAF).', category: 'fees', severity: 'error' });
         }
         break;
 

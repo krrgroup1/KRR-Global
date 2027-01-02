@@ -498,7 +498,7 @@ export async function getTableCounts(): Promise<Record<string, number>> {
   return counts;
 }
 
-export const CORE_SCHEMA_VERSION = '2026-12-31-v13';
+export const CORE_SCHEMA_VERSION = '2027-01-02-v14';
 
 export async function initializeSchemaOnExecutor(
   exec: DbExecutor
@@ -3855,6 +3855,216 @@ async function runSafeColumnMigrations(exec: DbExecutor): Promise<void> {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_session ON ai_chat_messages (session_id, created_at ASC);
+  `);
+
+  // v14 Upgrade: Idempotent 42703 column repairs (comms/documents/certificates/meetings/tasks/notifications),
+  // multi-subject timetable metadata, certificate lifecycle, VP Teacher Progression Sheets, and Honour Roll Awards
+  const v14AlterStatements = [
+    // Repair potential missing columns causing PostgreSQL 42703 on older deployments
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS audience TEXT NOT NULL DEFAULT 'all'`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'normal'`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS published_by TEXT NOT NULL DEFAULT 'Administration'`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS created_at TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'published'`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS target_department TEXT DEFAULT ''`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS target_class_section_id TEXT DEFAULT ''`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS channels_json TEXT NOT NULL DEFAULT '["in_app"]'`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS delivery_summary_json TEXT NOT NULL DEFAULT '{}'`,
+    `ALTER TABLE announcements ADD COLUMN IF NOT EXISTS updated_at TEXT`,
+
+    `ALTER TABLE internal_messages ADD COLUMN IF NOT EXISTS sender_user_id TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE internal_messages ADD COLUMN IF NOT EXISTS sender_name TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE internal_messages ADD COLUMN IF NOT EXISTS recipient_role_or_id TEXT NOT NULL DEFAULT 'all'`,
+    `ALTER TABLE internal_messages ADD COLUMN IF NOT EXISTS is_read INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE internal_messages ADD COLUMN IF NOT EXISTS created_at TEXT NOT NULL DEFAULT ''`,
+
+    `ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id TEXT`,
+    `ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_role TEXT`,
+    `ALTER TABLE notifications ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'system'`,
+    `ALTER TABLE notifications ADD COLUMN IF NOT EXISTS is_read INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE notifications ADD COLUMN IF NOT EXISTS created_at TEXT NOT NULL DEFAULT ''`,
+
+    `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS meeting_date TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS start_time TEXT NOT NULL DEFAULT '10:00'`,
+    `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS location TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS organizer_name TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS attendees_summary TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS agenda TEXT DEFAULT ''`,
+    `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS minutes TEXT DEFAULT ''`,
+    `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'scheduled'`,
+    `ALTER TABLE meetings ADD COLUMN IF NOT EXISTS created_at TEXT`,
+
+    `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS assigned_to_role TEXT NOT NULL DEFAULT 'all'`,
+    `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS assigned_by TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS due_date TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'medium'`,
+    `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'open'`,
+    `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS created_at TEXT NOT NULL DEFAULT ''`,
+
+    `ALTER TABLE documents ADD COLUMN IF NOT EXISTS registry_number TEXT`,
+    `ALTER TABLE documents ADD COLUMN IF NOT EXISTS access_level TEXT NOT NULL DEFAULT 'internal'`,
+    `ALTER TABLE documents ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1`,
+    `ALTER TABLE documents ADD COLUMN IF NOT EXISTS file_id TEXT`,
+    `ALTER TABLE documents ADD COLUMN IF NOT EXISTS file_size INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE documents ADD COLUMN IF NOT EXISTS storage_provider TEXT DEFAULT 'supabase'`,
+    `ALTER TABLE documents ADD COLUMN IF NOT EXISTS storage_path TEXT`,
+    `ALTER TABLE documents ADD COLUMN IF NOT EXISTS approval_status TEXT NOT NULL DEFAULT 'approved'`,
+    `ALTER TABLE documents ADD COLUMN IF NOT EXISTS approved_by TEXT`,
+
+    // Certificates & Attestations lifecycle
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS authorized_by TEXT`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS remarks TEXT DEFAULT ''`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS template_key TEXT NOT NULL DEFAULT 'attestation_standard'`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS body_text TEXT DEFAULT ''`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS academic_year TEXT DEFAULT ''`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS signatory_name TEXT DEFAULT ''`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS signatory_title TEXT DEFAULT ''`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS signatory_signature_url TEXT DEFAULT ''`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS school_stamp_url TEXT DEFAULT ''`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS approved_by TEXT`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS approved_at TEXT`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS issued_at TEXT`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS revoked_by TEXT`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS revoked_at TEXT`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS revoke_reason TEXT DEFAULT ''`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS reissued_from_id TEXT`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS expires_at TEXT`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS verification_code TEXT`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS created_at TEXT`,
+    `ALTER TABLE certificates ADD COLUMN IF NOT EXISTS updated_at TEXT`,
+
+    // Multi-subject timetables
+    `ALTER TABLE timetables ADD COLUMN IF NOT EXISTS term_id TEXT DEFAULT ''`,
+    `ALTER TABLE timetables ADD COLUMN IF NOT EXISTS is_published INTEGER NOT NULL DEFAULT 1`,
+    `ALTER TABLE timetables ADD COLUMN IF NOT EXISTS lesson_type TEXT NOT NULL DEFAULT 'theory'`,
+    `ALTER TABLE timetables ADD COLUMN IF NOT EXISTS notes TEXT DEFAULT ''`,
+    `ALTER TABLE timetables ADD COLUMN IF NOT EXISTS updated_at TEXT`,
+
+    // Trade / Specialization support for technical & vocational ranking
+    `ALTER TABLE class_sections ADD COLUMN IF NOT EXISTS trade_specialization TEXT DEFAULT ''`,
+    `ALTER TABLE students ADD COLUMN IF NOT EXISTS trade_specialization TEXT DEFAULT ''`,
+    `ALTER TABLE students ADD COLUMN IF NOT EXISTS result_status TEXT NOT NULL DEFAULT 'active'`,
+    `ALTER TABLE report_cards ADD COLUMN IF NOT EXISTS division_rank INTEGER`,
+    `ALTER TABLE report_cards ADD COLUMN IF NOT EXISTS division_size INTEGER`,
+    `ALTER TABLE report_cards ADD COLUMN IF NOT EXISTS trade_rank INTEGER`,
+    `ALTER TABLE report_cards ADD COLUMN IF NOT EXISTS trade_size INTEGER`,
+    `ALTER TABLE report_cards ADD COLUMN IF NOT EXISTS education_level_code TEXT DEFAULT 'secondary'`,
+    `ALTER TABLE report_cards ADD COLUMN IF NOT EXISTS ranking_policy TEXT DEFAULT 'competition_113'`,
+  ];
+  for (const stmt of v14AlterStatements) {
+    await exec.execute(stmt).catch((err: any) => {
+      console.warn('[DB v14 ALTER WARN]', stmt.slice(0, 80), err?.message || err);
+    });
+  }
+
+  await exec.execute(`
+    CREATE TABLE IF NOT EXISTS teacher_progression_sheets (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      academic_year_id TEXT DEFAULT '',
+      academic_year_label TEXT DEFAULT '',
+      term_id TEXT DEFAULT '',
+      term_label TEXT DEFAULT '',
+      department TEXT DEFAULT '',
+      class_section_id TEXT DEFAULT '',
+      class_label TEXT DEFAULT '',
+      subject_id TEXT DEFAULT '',
+      subject_name TEXT DEFAULT '',
+      assigned_teacher_ids_json TEXT NOT NULL DEFAULT '[]',
+      source_mode TEXT NOT NULL DEFAULT 'template',
+      template_rows_json TEXT NOT NULL DEFAULT '[]',
+      file_id TEXT,
+      file_name TEXT DEFAULT '',
+      mime_type TEXT DEFAULT '',
+      file_size INTEGER NOT NULL DEFAULT 0,
+      due_date TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'draft',
+      created_by_user_id TEXT NOT NULL,
+      created_by_name TEXT NOT NULL DEFAULT '',
+      published_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_prog_sheets_school ON teacher_progression_sheets (school_id, status, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS teacher_progression_submissions (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      sheet_id TEXT NOT NULL,
+      teacher_user_id TEXT NOT NULL,
+      teacher_staff_id TEXT DEFAULT '',
+      teacher_name TEXT NOT NULL DEFAULT '',
+      subject_id TEXT DEFAULT '',
+      subject_name TEXT DEFAULT '',
+      class_label TEXT DEFAULT '',
+      downloaded_at TEXT,
+      lessons_completed INTEGER NOT NULL DEFAULT 0,
+      lessons_pending INTEGER NOT NULL DEFAULT 0,
+      actual_dates_notes TEXT DEFAULT '',
+      challenges TEXT DEFAULT '',
+      remarks TEXT DEFAULT '',
+      rows_progress_json TEXT NOT NULL DEFAULT '[]',
+      teacher_signature_name TEXT DEFAULT '',
+      attachment_file_id TEXT,
+      attachment_file_name TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'assigned',
+      submitted_at TEXT,
+      is_late INTEGER NOT NULL DEFAULT 0,
+      reviewer_user_id TEXT,
+      reviewer_name TEXT DEFAULT '',
+      reviewer_comment TEXT DEFAULT '',
+      reviewed_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE (school_id, sheet_id, teacher_user_id, subject_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_prog_subs_school ON teacher_progression_submissions (school_id, sheet_id, status);
+    CREATE INDEX IF NOT EXISTS idx_prog_subs_teacher ON teacher_progression_submissions (school_id, teacher_user_id);
+
+    CREATE TABLE IF NOT EXISTS honour_roll_awards (
+      id TEXT PRIMARY KEY,
+      school_id TEXT NOT NULL,
+      student_id TEXT NOT NULL,
+      student_name TEXT NOT NULL,
+      admission_number TEXT DEFAULT '',
+      academic_year_id TEXT DEFAULT '',
+      academic_year_label TEXT DEFAULT '',
+      term_id TEXT DEFAULT '',
+      term_label TEXT DEFAULT '',
+      education_level_code TEXT NOT NULL,
+      class_section_id TEXT DEFAULT '',
+      class_label TEXT DEFAULT '',
+      trade_specialization TEXT DEFAULT '',
+      award_tier TEXT NOT NULL,
+      award_title TEXT NOT NULL,
+      class_rank INTEGER,
+      class_size INTEGER,
+      division_rank INTEGER,
+      division_size INTEGER,
+      average_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+      scale_max DOUBLE PRECISION NOT NULL DEFAULT 20,
+      ranking_policy TEXT NOT NULL DEFAULT 'competition_113',
+      certificate_number TEXT NOT NULL UNIQUE,
+      verification_code TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'draft',
+      signatory_name TEXT DEFAULT '',
+      signatory_title TEXT DEFAULT '',
+      signatory_signature_url TEXT DEFAULT '',
+      school_stamp_url TEXT DEFAULT '',
+      approved_by TEXT,
+      approved_at TEXT,
+      issued_at TEXT,
+      revoked_by TEXT,
+      revoked_at TEXT,
+      revoke_reason TEXT DEFAULT '',
+      reissued_from_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_honour_rolls_school ON honour_roll_awards (school_id, education_level_code, term_id, status);
+    CREATE INDEX IF NOT EXISTS idx_honour_rolls_student ON honour_roll_awards (school_id, student_id);
   `);
 
   // Stamp schema version so subsequent serverless cold starts complete in 1 single query

@@ -94,7 +94,7 @@ Always print a single A4 report card from Nursery, Primary, General Secondary, a
       'How bursars handle MTN MoMo and Orange Money tuition transfers, split payments for siblings, partial installments, and honest error reversals.',
     authorName: 'KRR Global Team',
     readMinutes: 7,
-    coverImageUrl: '/assets/images/krr_hero_campus_1797348959985.jpg',
+    coverImageUrl: '/assets/images/krr_hero_global_1798886510753.jpg',
     publishedAt: '2026-10-20T09:00:00Z',
     contentBody: `Parents love paying tuition by MTN Mobile Money or Orange Money because they do not have to carry envelopes of cash across town. The trouble starts inside the bursary window when fifty SMS alerts land on one phone before lunch and someone tries to copy transaction IDs onto loose notebook pages.
 
@@ -246,7 +246,7 @@ A single office desktop fails eventually—from a power surge, theft, spilled te
       'A quick rewrite formula—with a real before-and-after example—for turning stiff school circulars into friendly, clear messages families act on.',
     authorName: 'KRR Global Team',
     readMinutes: 5,
-    coverImageUrl: '/assets/images/krr_hero_campus_1797348959985.jpg',
+    coverImageUrl: '/assets/images/krr_hero_global_1798886510753.jpg',
     publishedAt: '2026-12-08T09:00:00Z',
     contentBody: `Most parents read school notices on a phone screen while cooking dinner, walking home from work, or catching a taxi. When a circular opens with three lines of stiff administrative wording, busy parents skim past the important date—and the school office spends Tuesday morning answering the same question twenty times.
 
@@ -317,7 +317,7 @@ Mock marks are only useful if students know what to fix next. Ask each departmen
       'Simple crowd-flow tips—staggered time slots, clear desk signs, and five-minute teacher chats—so families leave feeling heard and respected.',
     authorName: 'KRR Global Team',
     readMinutes: 5,
-    coverImageUrl: '/assets/images/krr_hero_campus_1797348959985.jpg',
+    coverImageUrl: '/assets/images/krr_hero_global_1798886510753.jpg',
     publishedAt: '2026-12-18T09:00:00Z',
     contentBody: `Parents' Open Day should feel welcoming. Too often it turns into a noisy hallway packed with frustrated mothers and fathers holding numbered slips, waiting forty-five minutes just to hear "he needs to study harder."
 

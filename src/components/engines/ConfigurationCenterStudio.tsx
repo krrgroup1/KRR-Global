@@ -11,8 +11,13 @@ import {
 import { CategoryEditor } from './config-center/CategoryForms.tsx';
 import { ConfigPreviewModal } from './config-center/ConfigPreviewModal.tsx';
 import { ConfigHistoryModal } from './config-center/ConfigHistoryModal.tsx';
+import { ConfigValidator } from '../../engine/config/configValidator.ts';
+import { apiClient } from '../../services/api/apiClient.ts';
+import { useAuth } from '../../context/AuthContext.tsx';
 import {
   Building2,
+  Download,
+  Upload,
   Palette,
   LayoutTemplate,
   Compass,
@@ -84,6 +89,8 @@ const ICON_MAP: Record<string, React.ElementType> = {
 export const ConfigurationCenterStudio: React.FC = () => {
   const {
     currentSchool,
+    allSchools,
+    switchSchool,
     completeConfig,
     hasPendingDraftChanges,
     saveDraftCategory,
@@ -92,7 +99,10 @@ export const ConfigurationCenterStudio: React.FC = () => {
     resetCategoryToDefault,
     rollbackToVersion,
     getVersionHistory,
+    refreshData,
   } = useTenant();
+  const { currentUser } = useAuth();
+  const isSuperAdmin = currentUser?.role === 'super_admin' || (currentUser as any)?.isPlatformSuperAdmin;
 
   const [activeCategoryKey, setActiveCategoryKey] = useState<ConfigurationCategoryKey>('profile');
   const [searchQuery, setSearchQuery] = useState('');
@@ -103,6 +113,12 @@ export const ConfigurationCenterStudio: React.FC = () => {
   const [publishNotes, setPublishNotes] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [actionNotice, setActionNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const liveValidation = React.useMemo(
+    () => ConfigValidator.validateComplete(completeConfig),
+    [completeConfig]
+  );
+  const activeCategoryIssues = liveValidation.issues.filter((i) => i.category === activeCategoryKey);
 
   // Filter categories by search query and group
   const filteredCategories = CONFIG_CATEGORIES_METADATA.filter((cat) => {
@@ -131,16 +147,56 @@ export const ConfigurationCenterStudio: React.FC = () => {
   };
 
   const handlePublish = async () => {
+    if (!liveValidation.isValid) {
+      const firstErr = liveValidation.issues[0];
+      showNotice('error', `Fix validation errors before publishing: [${firstErr.category}] ${firstErr.message}`);
+      return;
+    }
+    const prevVersion = Number(completeConfig.version || 1);
     setIsSaving(true);
     try {
-      await publishConfiguration(publishNotes || `Published configuration v${(completeConfig.version || 1) + 1}`);
+      await publishConfiguration(publishNotes || `Published configuration v${prevVersion + 1}`);
       setIsPublishModalOpen(false);
       setPublishNotes('');
-      showNotice('success', `Configuration published live as Version ${(completeConfig.version || 1) + 1}!`);
+      showNotice('success', `Configuration published live as Version ${prevVersion + 1}!`);
     } catch (err: any) {
       showNotice('error', err.message || 'Failed to publish configuration');
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleExportJson = async () => {
+    try {
+      const res = await apiClient.get(`/config/export?schoolId=${encodeURIComponent(currentSchool.id)}`);
+      const blob = new Blob([JSON.stringify(res, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `krr-config-${currentSchool.id}-v${completeConfig.version || 1}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showNotice('success', 'Exported sanitized tenant configuration JSON.');
+    } catch (err: any) {
+      showNotice('error', err?.message || 'Failed to export configuration JSON.');
+    }
+  };
+
+  const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const cfg = parsed?.config || parsed?.completeConfig || parsed?.draftConfig || parsed;
+      await apiClient.post('/config/import', { schoolId: currentSchool.id, config: cfg });
+      refreshData();
+      showNotice('success', 'Imported JSON configuration into draft. Review and click Publish Changes.');
+    } catch (err: any) {
+      showNotice('error', err?.message || 'Invalid JSON configuration file.');
     }
   };
 
@@ -232,6 +288,22 @@ export const ConfigurationCenterStudio: React.FC = () => {
           </button>
 
           <button
+            onClick={handleExportJson}
+            type="button"
+            className="px-3 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl border border-slate-700 flex items-center space-x-1.5 transition-all shadow-xs"
+            title="Export sanitized tenant configuration JSON"
+          >
+            <Download className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Export</span>
+          </button>
+
+          <label className="px-3 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl border border-slate-700 flex items-center space-x-1.5 transition-all shadow-xs cursor-pointer">
+            <Upload className="w-3.5 h-3.5 text-amber-400" />
+            <span>Import</span>
+            <input type="file" accept="application/json,.json" onChange={handleImportJson} className="hidden" />
+          </label>
+
+          <button
             onClick={() => setIsPublishModalOpen(true)}
             type="button"
             className={`px-4 py-2 text-xs font-bold rounded-xl flex items-center space-x-2 transition-all shadow-md ${
@@ -245,6 +317,41 @@ export const ConfigurationCenterStudio: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Super Admin Tenant Selector & Validation Bar */}
+      {(isSuperAdmin && allSchools.length > 1) || !liveValidation.isValid ? (
+        <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+          {isSuperAdmin && allSchools.length > 1 && (
+            <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex items-center gap-3 shadow-xs">
+              <Building2 className="w-4 h-4 text-blue-600 shrink-0" />
+              <span className="text-xs font-bold text-slate-700">Target School:</span>
+              <select
+                value={currentSchool.id}
+                onChange={(e) => switchSchool(e.target.value)}
+                className="text-xs font-semibold text-slate-900 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5"
+              >
+                {allSchools.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.tenantCode || s.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          {!liveValidation.isValid && (
+            <div className="flex-1 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 text-xs text-amber-900 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                <strong>{liveValidation.issues.filter((i) => i.severity === 'error').length} validation issue(s):</strong>{' '}
+                {liveValidation.issues
+                  .slice(0, 2)
+                  .map((i) => `[${i.category}] ${i.message}`)
+                  .join(' · ')}
+              </span>
+            </div>
+          )}
+        </div>
+      ) : null}
 
       {/* Action Notification Banner */}
       {actionNotice && (
@@ -411,7 +518,17 @@ export const ConfigurationCenterStudio: React.FC = () => {
           </div>
 
           {/* Form Content */}
-          <div className="p-6">
+          <div className="p-6 space-y-4">
+            {activeCategoryIssues.length > 0 && (
+              <div className="p-3 rounded-xl border border-amber-200 bg-amber-50 text-xs text-amber-900 space-y-1">
+                {activeCategoryIssues.map((issue, idx) => (
+                  <div key={idx} className="flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>{issue.message}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             <CategoryEditor
               categoryKey={activeCategoryKey}
               data={completeConfig[activeCategoryKey]}

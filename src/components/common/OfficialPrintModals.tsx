@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { X, Printer, ShieldCheck, Clock, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { X, Printer, Download, ShieldCheck, Clock, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { QrCodeSvg } from './QrCodeSvg';
-import { apiClient, getConfiguredApiBaseUrl } from '../../services/api/apiClient';
+import { apiClient, downloadPdfFromApi, getConfiguredApiBaseUrl } from '../../services/api/apiClient';
 import { useTenant } from '../../context/TenantContext';
 import { formatMoney } from '../../utils/currency';
 import {
@@ -23,7 +23,7 @@ interface ReceiptModalProps {
 
 export const OfficialReceiptModal: React.FC<ReceiptModalProps> = ({
   payment,
-  schoolName = 'Oakridge International Academy',
+  schoolName = 'Official School',
   schoolMotto = 'Excellence in Leadership & Discovery',
   schoolLogoUrl,
   schoolContact,
@@ -54,6 +54,24 @@ export const OfficialReceiptModal: React.FC<ReceiptModalProps> = ({
   const verifyUrl = `${getConfiguredApiBaseUrl()}/finance/receipts/verify/${encodeURIComponent(
     payment.verification_code || payment.receipt_number
   )}`;
+
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+
+  const handleDownloadPdf = async () => {
+    if (!isApproved) return;
+    setDownloadingPdf(true);
+    try {
+      const safeNum = String(payment.receipt_number || 'receipt').replace(/[^a-zA-Z0-9._-]/g, '-');
+      await downloadPdfFromApi(`/finance/payments/${payment.id}/receipt.pdf`, `Receipt-${safeNum}.pdf`, {
+        requiresAuth: true,
+      });
+      const next = printCount + 1;
+      setPrintCount(next);
+      if (onPrintedCountUpdated) onPrintedCountUpdated(payment.id, next);
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
 
   const handlePrint = async () => {
     if (!isApproved) return;
@@ -109,14 +127,24 @@ export const OfficialReceiptModal: React.FC<ReceiptModalProps> = ({
           </div>
           <div className="flex items-center gap-2">
             {isApproved && (
-              <button
-                onClick={handlePrint}
-                disabled={printing}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
-              >
-                <Printer className="h-3.5 w-3.5" />
-                {printing ? 'Logging Print...' : 'Print / Save PDF'}
-              </button>
+              <>
+                <button
+                  onClick={handleDownloadPdf}
+                  disabled={downloadingPdf}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {downloadingPdf ? 'Generating...' : 'Download PDF'}
+                </button>
+                <button
+                  onClick={handlePrint}
+                  disabled={printing}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  {printing ? 'Logging Print...' : 'Print'}
+                </button>
+              </>
             )}
             <button
               onClick={onClose}

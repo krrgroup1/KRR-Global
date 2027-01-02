@@ -398,6 +398,27 @@ export function buildReportCardsRouter(): Router {
           actorRole: req.auth!.user.role,
           details: `Verified and approved payment ${officialReceipt} (${payment.currency} ${payment.amount}, code ${verifyCode}). Invoice ${invoice.invoice_number} updated.`,
         });
+
+        // Best-effort transactional email notification to parent/payer when SMTP is configured
+        try {
+          const payerUser = payment.submitted_by_user_id
+            ? await dbQueryOne<any>(`SELECT email, display_name FROM users WHERE id = ?`, [payment.submitted_by_user_id])
+            : await dbQueryOne<any>(
+                `SELECT g.email, g.full_name as display_name FROM student_guardians sg JOIN guardians g ON g.id = sg.guardian_id WHERE sg.student_id = ? AND g.email != '' ORDER BY sg.is_primary DESC LIMIT 1`,
+                [payment.student_id]
+              );
+          if (payerUser?.email) {
+            const { sendTransactionalEmail } = await import('./services/emailService.ts');
+            await sendTransactionalEmail({
+              to: String(payerUser.email),
+              subject: `Official Fee Receipt Issued: ${officialReceipt}`,
+              html: `<p>Dear ${String(payerUser.display_name || 'Parent / Guardian')},</p><p>Your payment of <strong>${payment.currency} ${Number(payment.amount).toLocaleString()}</strong> (Ref: ${payment.reference_code || '-'}) has been verified and approved by the School Bursar.</p><p><strong>Official Receipt Number:</strong> ${officialReceipt}<br/><strong>Verification Code:</strong> ${verifyCode}<br/><strong>Remaining Balance:</strong> ${payment.currency} ${nextBal.toLocaleString()}</p><p>Sign in to your Parent Portal to download your official QR-verified PDF receipt.</p>`,
+              text: `Official Fee Receipt Issued: ${officialReceipt}. Amount: ${payment.currency} ${payment.amount}. Verification Code: ${verifyCode}. Remaining Balance: ${payment.currency} ${nextBal}. Sign in to your Parent Portal to download your PDF receipt.`,
+            }).catch(() => {});
+          }
+        } catch {
+          // Email delivery is strictly non-fatal when SMTP is not yet configured
+        }
       } else {
         const reason = String(rejectionReason || 'Transaction reference could not be matched in merchant statement.').trim();
         await dbExecute(

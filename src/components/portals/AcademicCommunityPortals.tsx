@@ -24,6 +24,7 @@ import { VirtualClassroomHub } from '../virtual-classroom/VirtualClassroomHub.ts
 import { PastQuestionsPanel, type PastQuestionItem } from '../modules/PastQuestionsPanel.tsx';
 import { AiAssistantPanel } from '../modules/AiAssistantPanel.tsx';
 import { WeeklyTimetableGrid } from '../modules/TimetableWorkspace.tsx';
+import { ProgressionSheetsPanel } from '../academics/ProgressionSheetsPanel.tsx';
 
 // ============================================================================
 // 4.8 STAFF & TEACHER WORKSPACE PORTAL
@@ -32,7 +33,7 @@ export const StaffTeacherPortal: React.FC<{ mode: 'teacher' | 'staff'; onNavigat
   const { currentUser, hasPerm } = useAuth();
   const { currentSchool, currentConfig, formatSchoolMoney } = useTenant();
 
-  const [tab, setTab] = useState<'classes' | 'virtual_classroom' | 'ai_prep' | 'past_questions' | 'attendance' | 'marks' | 'lessons' | 'assignments' | 'leave' | 'directory'>(
+  const [tab, setTab] = useState<'classes' | 'virtual_classroom' | 'ai_prep' | 'past_questions' | 'progression' | 'attendance' | 'marks' | 'lessons' | 'assignments' | 'leave' | 'directory'>(
     mode === 'teacher' ? 'classes' : 'leave'
   );
   const [academic, setAcademic] = useState<any>({ classSections: [], subjects: [] });
@@ -198,7 +199,7 @@ export const StaffTeacherPortal: React.FC<{ mode: 'teacher' | 'staff'; onNavigat
         </div>
         <div className="flex flex-wrap gap-2">
           {(mode === 'teacher'
-            ? (['classes', 'virtual_classroom', 'ai_prep', 'past_questions', 'attendance', 'marks', 'lessons', 'assignments', 'leave', 'directory'] as const)
+            ? (['classes', 'virtual_classroom', 'ai_prep', 'past_questions', 'progression', 'attendance', 'marks', 'lessons', 'assignments', 'leave', 'directory'] as const)
             : (['leave', 'directory', 'classes'] as const)
           ).map((t) => (
             <button
@@ -219,6 +220,8 @@ export const StaffTeacherPortal: React.FC<{ mode: 'teacher' | 'staff'; onNavigat
                 ? 'AI Lesson Prep'
                 : t === 'past_questions'
                 ? 'Past Questions'
+                : t === 'progression'
+                ? 'Progression Sheets'
                 : t}
             </button>
           ))}
@@ -242,6 +245,10 @@ export const StaffTeacherPortal: React.FC<{ mode: 'teacher' | 'staff'; onNavigat
 
       {tab === 'past_questions' && (
         <PastQuestionsPanel mode="manage" />
+      )}
+
+      {tab === 'progression' && (
+        <ProgressionSheetsPanel mode="teacher" />
       )}
 
       {tab === 'classes' && (() => {

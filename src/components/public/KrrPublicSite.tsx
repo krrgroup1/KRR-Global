@@ -523,7 +523,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({
     let canonicalPath = '/';
     let dynamicSchema: Record<string, unknown> | null = null;
 
-    let ogImageUrl = `${baseDomain}/assets/images/krr_hero_campus_1797348959985.jpg`;
+    let ogImageUrl = `${baseDomain}/assets/images/krr_hero_global_1798886510753.jpg`;
 
     const buildBreadcrumbs = (label: string, path: string) => ({
       '@type': 'BreadcrumbList',
@@ -1210,7 +1210,7 @@ export const KrrPublicSite: React.FC<KrrPublicSiteProps> = ({
             <section className="relative bg-slate-950 text-white overflow-hidden">
               <div className="absolute inset-0">
                 <img
-                  src="/assets/images/krr_hero_campus_1797348959985.jpg"
+                  src="/assets/images/krr_hero_global_1798886510753.jpg"
                   alt="KRR Global Campus Administration"
                   className="w-full h-full object-cover opacity-35"
                 />

@@ -702,15 +702,85 @@ export function buildOperationsRouter(): Router {
 
   router.post('/comms/announcements', requirePerm('communication', 'create'), async (req, res, next) => {
     try {
-      const { title, content, audience, priority } = req.body || {};
+      const { title, content, audience, priority, status, targetDepartment, targetClassSectionId, channels } = req.body || {};
       if (!title || !content) return res.status(400).json({ error: 'Title and content required.' });
-      const id = `ann_${Date.now()}`;
+      const id = `ann_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      const now = new Date().toISOString();
+      const requestedChannels = Array.isArray(channels) && channels.length ? channels : ['in_app'];
+      const whatsappConfigured = Boolean(process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID);
+      const deliverySummary: Record<string, string> = {};
+      for (const ch of requestedChannels) {
+        if (ch === 'whatsapp') {
+          deliverySummary.whatsapp = whatsappConfigured ? 'queued' : 'not_configured';
+        } else if (ch === 'email') {
+          deliverySummary.email = process.env.SMTP_HOST ? 'queued' : 'not_configured';
+        } else {
+          deliverySummary.in_app = 'delivered';
+        }
+      }
       await dbExecute(
-        `INSERT INTO announcements (id, school_id, title, content, audience, priority, published_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, req.auth!.schoolId, title, content, audience || 'all', priority || 'normal', req.auth!.user.displayName, new Date().toISOString()]
+        `INSERT INTO announcements (
+           id, school_id, title, content, audience, priority, status, target_department, target_class_section_id,
+           channels_json, delivery_summary_json, published_by, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          req.auth!.schoolId,
+          String(title).trim(),
+          String(content).trim(),
+          audience || 'all',
+          priority || 'normal',
+          ['draft', 'published', 'archived'].includes(status) ? status : 'published',
+          String(targetDepartment || ''),
+          String(targetClassSectionId || ''),
+          JSON.stringify(requestedChannels),
+          JSON.stringify(deliverySummary),
+          req.auth!.user.displayName,
+          now,
+          now,
+        ]
       );
-      res.status(201).json({ id });
+      res.status(201).json({ id, deliverySummary });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/comms/announcements/:id', requirePerm('communication', 'edit'), async (req, res, next) => {
+    try {
+      const sid = req.auth!.schoolId;
+      const existing = await dbQueryOne<any>(`SELECT * FROM announcements WHERE id = ? AND school_id = ?`, [req.params.id, sid]);
+      if (!existing) return res.status(404).json({ error: 'Announcement not found.' });
+      const { title, content, audience, priority, status, targetDepartment, targetClassSectionId } = req.body || {};
+      const now = new Date().toISOString();
+      await dbExecute(
+        `UPDATE announcements
+         SET title = ?, content = ?, audience = ?, priority = ?, status = ?, target_department = ?, target_class_section_id = ?, updated_at = ?
+         WHERE id = ? AND school_id = ?`,
+        [
+          title !== undefined ? String(title).trim() : existing.title,
+          content !== undefined ? String(content).trim() : existing.content,
+          audience ?? existing.audience,
+          priority ?? existing.priority,
+          ['draft', 'published', 'archived'].includes(status) ? status : existing.status || 'published',
+          targetDepartment !== undefined ? String(targetDepartment) : existing.target_department || '',
+          targetClassSectionId !== undefined ? String(targetClassSectionId) : existing.target_class_section_id || '',
+          now,
+          existing.id,
+          sid,
+        ]
+      );
+      res.json({ ok: true, id: existing.id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/comms/announcements/:id', requirePerm('communication', 'delete'), async (req, res, next) => {
+    try {
+      const sid = req.auth!.schoolId;
+      await dbExecute(`DELETE FROM announcements WHERE id = ? AND school_id = ?`, [req.params.id, sid]);
+      res.json({ deleted: true });
     } catch (err) {
       next(err);
     }

@@ -5,9 +5,9 @@ export function createDefaultSchoolConfiguration(
   schoolId: string,
   profileSeed?: Partial<SchoolProfile>
 ): CompleteSchoolConfiguration {
-  const schoolName = profileSeed?.name || 'Oakridge International Academy';
-  const shortName = profileSeed?.shortName || 'Oakridge';
-  const tenantCode = profileSeed?.tenantCode || 'OAK-01';
+  const schoolName = profileSeed?.name || 'Your School Name';
+  const shortName = profileSeed?.shortName || 'School';
+  const tenantCode = profileSeed?.tenantCode || 'SCH-01';
 
   return {
     schoolId,
@@ -16,36 +16,36 @@ export function createDefaultSchoolConfiguration(
     publishedAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     publishedBy: 'System Bootstrap',
-    changeSummary: 'Initial baseline configuration created with sensible defaults',
+    changeSummary: 'Initial baseline configuration created with neutral defaults',
 
     // 1. School Profile
     profile: {
       name: schoolName,
       shortName: shortName,
       tenantCode: tenantCode,
-      motto: profileSeed?.motto || 'Excellence in Leadership & Discovery',
-      establishedYear: profileSeed?.establishedYear || 1998,
-      accreditationNumber: profileSeed?.accreditationNumber || 'ACC-2024-8841',
-      taxId: profileSeed?.taxId || 'TX-9842104-E',
-      email: profileSeed?.email || 'admin@oakridge-academy.edu',
-      phone: profileSeed?.phone || '+1 (555) 234-8900',
-      website: profileSeed?.website || 'https://oakridge-academy.edu',
-      timezone: 'America/New_York',
-      defaultLanguage: 'en-US',
+      motto: profileSeed?.motto || 'Discipline, Knowledge & Excellence',
+      establishedYear: profileSeed?.establishedYear || new Date().getFullYear(),
+      accreditationNumber: profileSeed?.accreditationNumber || '',
+      taxId: profileSeed?.taxId || '',
+      email: profileSeed?.email || 'admin@school.example',
+      phone: profileSeed?.phone || '',
+      website: profileSeed?.website || '',
+      timezone: 'Africa/Douala',
+      defaultLanguage: 'en',
       currency: 'XAF',
       socialLinks: profileSeed?.socialLinks || {
-        twitter: 'https://twitter.com/oakridge_acad',
-        facebook: 'https://facebook.com/oakridgeacademy',
-        instagram: 'https://instagram.com/oakridge_edu',
-        linkedin: 'https://linkedin.com/school/oakridge-academy',
-        youtube: 'https://youtube.com/@oakridgeacademy',
+        twitter: '',
+        facebook: '',
+        instagram: '',
+        linkedin: '',
+        youtube: '',
       },
       address: profileSeed?.address || {
-        street: '450 University Parkway',
-        city: 'Boston',
-        stateProvince: 'MA',
-        postalCode: '02115',
-        country: 'United States',
+        street: '',
+        city: '',
+        stateProvince: '',
+        postalCode: '',
+        country: 'Cameroon',
       },
     },
 
@@ -76,15 +76,15 @@ export function createDefaultSchoolConfiguration(
         showMotto: true,
         showSchoolSeal: true,
         backgroundType: 'image',
-        backgroundImageUrl: '/assets/images/krr_hero_campus_1797348959985.jpg',
-        backgroundVideoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+        backgroundImageUrl: '/assets/images/krr_hero_global_1798886510753.jpg',
+        backgroundVideoUrl: '',
         backgroundOverlayOpacity: 0.65,
         welcomeMessage: 'Welcome to the Official Academic Portal',
-        loginMessage: 'Please sign in with your verified institutional credentials to access your academic dashboard.',
-        footerText: `© ${new Date().getFullYear()} ${schoolName}. All rights reserved. Accredited by the National Board of Education.`,
+        loginMessage: 'Please sign in with your verified institutional credentials to access your assigned portal.',
+        footerText: `© ${new Date().getFullYear()} ${schoolName}. All rights reserved.`,
         showContactInfo: true,
-        supportEmail: profileSeed?.email || 'support@oakridge-academy.edu',
-        supportPhone: profileSeed?.phone || '+1 (555) 234-8900',
+        supportEmail: profileSeed?.email || '',
+        supportPhone: profileSeed?.phone || '',
         cardPosition: 'center',
         cardGlassmorphism: true,
       },
@@ -330,7 +330,7 @@ export function createDefaultSchoolConfiguration(
       enabledGateways: ['stripe', 'flutterwave', 'bank_transfer', 'cash'],
       defaultGateway: 'stripe',
       allowPartialPayments: true,
-      receiptPrefix: 'REC-OAK',
+      receiptPrefix: 'REC',
       autoGenerateReceiptOnSuccess: true,
       refundWindowDays: 30,
       taxRatePercentage: 0,
@@ -427,7 +427,7 @@ export function createDefaultSchoolConfiguration(
       provider: 'smtp',
       senderName: `${shortName} Administration`,
       senderEmail: `notifications@${tenantCode.toLowerCase().replace(/[^a-z0-9]/g, '')}-portal.edu`,
-      replyToEmail: profileSeed?.email || 'helpdesk@oakridge-academy.edu',
+      replyToEmail: profileSeed?.email || '',
       emailHeaderLogoUrl: profileSeed?.logoUrl || '',
       footerHtml: `<p style="font-size: 11px; color: #64748b;">You are receiving this communication from ${schoolName}. Official records securely authenticated.</p>`,
       automatedReceiptEmail: true,
@@ -447,7 +447,7 @@ export function createDefaultSchoolConfiguration(
     // 22. Calendar
     calendar: {
       defaultView: 'month',
-      timezone: 'America/New_York',
+      timezone: 'Africa/Douala',
       showPublicEvents: true,
       events: [
         { id: 'ev_1', title: 'Fall Term Commences', date: '2025-09-02', category: 'term_start', color: '#10b981' },
@@ -477,15 +477,7 @@ export function createDefaultSchoolConfiguration(
       activePayment: 'stripe',
       activeEmail: 'smtp',
       activeNotification: 'twilio',
-      webhooks: [
-        {
-          id: 'wh_student_sync',
-          url: 'https://api.oakridge-academy.edu/v1/integrations/lms-sync',
-          events: ['student.created', 'student.promoted', 'results.published'],
-          isActive: true,
-          description: 'Automated LMS & Classroom roster synchronization endpoint',
-        },
-      ],
+      webhooks: [],
       apiRateLimit: 1200,
     },
 

@@ -17,6 +17,8 @@ import {
 import { ReportCardExportPanel } from '../reportcards/ReportCardExportPanel.tsx';
 import { PastQuestionsPanel } from '../modules/PastQuestionsPanel.tsx';
 import { TimetableWorkspace } from '../modules/TimetableWorkspace.tsx';
+import { ProgressionSheetsPanel } from '../academics/ProgressionSheetsPanel.tsx';
+import { CertificatesAndHonoursPanel } from '../academics/CertificatesAndHonoursPanel.tsx';
 import { UserProvisioningCenter } from '../superadmin/UserProvisioningCenter.tsx';
 
 // ============================================================================
@@ -377,7 +379,7 @@ export const VicePrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }
   const [studentAttendance, setStudentAttendance] = useState<any[]>([]);
   const [leaves, setLeaves] = useState<any[]>([]);
   const [staffList, setStaffList] = useState<any[]>([]);
-  const [vpTab, setVpTab] = useState<'operations' | 'timetable' | 'users' | 'past_questions'>('operations');
+  const [vpTab, setVpTab] = useState<'operations' | 'timetable' | 'progression' | 'certificates' | 'users' | 'past_questions'>('operations');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -473,6 +475,24 @@ export const VicePrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }
           >
             Past Questions Bank
           </button>
+          <button
+            type="button"
+            onClick={() => setVpTab('progression')}
+            className={`min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+              vpTab === 'progression' ? 'bg-violet-700 text-white border-violet-700' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Progression Sheets
+          </button>
+          <button
+            type="button"
+            onClick={() => setVpTab('certificates')}
+            className={`min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+              vpTab === 'certificates' ? 'bg-amber-600 text-white border-amber-600' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Certificates &amp; Honours
+          </button>
           <button type="button" onClick={() => onNavigate('super_report_cards')} className="min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer">
             Report Card Studio
           </button>
@@ -487,6 +507,10 @@ export const VicePrincipalPortal: React.FC<{ onNavigate: (tab: string) => void }
 
       {vpTab === 'timetable' ? (
         <TimetableWorkspace compact />
+      ) : vpTab === 'progression' ? (
+        <ProgressionSheetsPanel mode="manager" />
+      ) : vpTab === 'certificates' ? (
+        <CertificatesAndHonoursPanel mode="staff" />
       ) : vpTab === 'users' ? (
         <UserProvisioningCenter portalLabel={`Vice Principal · ${currentSchool.name} · User Provisioning`} />
       ) : vpTab === 'past_questions' ? (

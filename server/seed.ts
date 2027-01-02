@@ -38,7 +38,7 @@ const DEFAULT_MODULES: Record<string, boolean> = {
 };
 
 const CREST_IMG = '/assets/images/krr_platform_crest_1797348958579.jpg';
-const HERO_IMG = '/assets/images/krr_hero_campus_1797348959985.jpg';
+const HERO_IMG = '/assets/images/krr_hero_global_1798886510753.jpg';
 const CLASS_IMG = '/assets/images/krr_classroom_analytics_1797348961372.jpg';
 const OFFICE_IMG = '/assets/images/krr_admin_workspace_1797348960186.jpg';
 

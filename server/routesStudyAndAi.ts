@@ -372,8 +372,14 @@ export function buildStudyAndAiRouter(): Router {
     const levelCode = String(req.query.educationLevelCode || '').trim();
     const q = String(req.query.q || '').trim().toLowerCase();
 
+    const includeUnpublished =
+      (req.query.includeUnpublished === '1' || req.query.includeUnpublished === 'true') &&
+      canUploadPastQuestions(req);
+
     const params: any[] = [schoolId];
-    let sql = `SELECT * FROM exam_past_questions WHERE school_id = ? AND is_active = 1`;
+    let sql = includeUnpublished
+      ? `SELECT * FROM exam_past_questions WHERE school_id = ?`
+      : `SELECT * FROM exam_past_questions WHERE school_id = ? AND is_active = 1`;
     if (classLevelId) {
       sql += ` AND class_level_id = ?`;
       params.push(classLevelId);
@@ -570,14 +576,104 @@ export function buildStudyAndAiRouter(): Router {
         return res.status(502).json({ error: 'Unable to retrieve file from cloud storage.' });
       }
       const safeName = String(pq.file_name || 'past-question').replace(/[^a-zA-Z0-9._-]/g, '_');
+      const inline = req.query.inline === '1' || req.query.inline === 'true';
       res.setHeader('Content-Type', pq.mime_type || 'application/octet-stream');
-      res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${safeName}"`);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       const buf = Buffer.from(await upstream.arrayBuffer());
       res.send(buf);
     } catch (err: any) {
       res.status(err?.status || 500).json({ error: err?.message || 'Unable to generate download link.' });
     }
+  });
+
+  router.patch('/past-questions/:id', async (req: Request, res: Response) => {
+    const pq = await dbQueryOne<any>(`SELECT * FROM exam_past_questions WHERE id = ?`, [req.params.id]);
+    if (!pq) return res.status(404).json({ error: 'Past question paper not found.' });
+    if (pq.school_id !== req.auth!.schoolId && !req.auth?.isPlatformSuperAdmin) {
+      return res.status(403).json({ error: 'Cross-school access denied.' });
+    }
+    const role = String(req.auth?.user?.role || '').toLowerCase();
+    const duty = getUserDutyPostCode(req);
+    const allowed =
+      req.auth?.isPlatformSuperAdmin ||
+      ADMIN_DELETE_PQ_ROLES.has(role) ||
+      ADMIN_DELETE_PQ_ROLES.has(duty) ||
+      pq.uploaded_by_user_id === req.auth!.user.id;
+    if (!allowed) {
+      return res.status(403).json({ error: 'Only the uploader, Vice Principal, Principal, or Exam Officer can update this paper.' });
+    }
+
+    const body = req.body || {};
+    const title = body.title !== undefined ? String(body.title).trim().slice(0, 180) : pq.title;
+    if (!title) return res.status(400).json({ error: 'Title cannot be empty.' });
+    const description = body.description !== undefined ? String(body.description).trim().slice(0, 1000) : pq.description;
+    const examType = body.examType !== undefined ? String(body.examType).trim().slice(0, 80) : pq.exam_type;
+    const termLabel = body.termLabel !== undefined ? String(body.termLabel).trim().slice(0, 60) : pq.term_label;
+    const examYear = body.examYear !== undefined ? Number(body.examYear) : Number(pq.exam_year);
+    const isActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : Number(pq.is_active);
+    const subjectId = body.subjectId !== undefined ? String(body.subjectId).trim() : pq.subject_id;
+    const subjectName = body.subjectName !== undefined ? String(body.subjectName).trim().slice(0, 120) : pq.subject_name;
+    const classLevelId = body.classLevelId !== undefined ? String(body.classLevelId).trim() : pq.class_level_id;
+    const classLevelName = body.classLevelName !== undefined ? String(body.classLevelName).trim().slice(0, 120) : pq.class_level_name;
+
+    let fileId = pq.file_id;
+    let fileName = pq.file_name;
+    let mimeType = pq.mime_type;
+    let fileSize = Number(pq.file_size || 0);
+
+    if (body.fileName && body.base64Content) {
+      const nextMime = String(body.mimeType || '').split(';')[0].trim().toLowerCase();
+      if (!ALLOWED_PQ_MIME_TYPES.has(nextMime)) {
+        return res.status(400).json({ error: 'Unsupported file format. Please upload PDF, DOC, DOCX, JPG, PNG, WEBP, or TXT.' });
+      }
+      const stored = await storeFileUnified({
+        schoolId: pq.school_id,
+        originalName: String(body.fileName).trim(),
+        mimeType: nextMime,
+        base64Content: String(body.base64Content),
+        bucket: 'examination-documents',
+        entityType: 'exam_past_question',
+        entityId: pq.id,
+        accessLevel: 'restricted',
+        ownerUserId: req.auth!.user.id,
+        maxBytes: 10 * 1024 * 1024,
+      });
+      fileId = stored.id;
+      fileName = stored.originalFilename;
+      mimeType = stored.mimeType;
+      fileSize = stored.fileSize;
+      await deleteFileUnified(pq.file_id, pq.school_id).catch(() => {});
+    }
+
+    const now = new Date().toISOString();
+    await dbExecute(
+      `UPDATE exam_past_questions
+       SET title = ?, description = ?, subject_id = ?, subject_name = ?,
+           class_level_id = ?, class_level_name = ?, exam_year = ?, exam_type = ?, term_label = ?,
+           file_id = ?, file_name = ?, mime_type = ?, file_size = ?, is_active = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        title,
+        description,
+        subjectId,
+        subjectName,
+        classLevelId,
+        classLevelName,
+        Number.isFinite(examYear) ? Math.floor(examYear) : Number(pq.exam_year),
+        examType || 'Mock Exam',
+        termLabel,
+        fileId,
+        fileName,
+        mimeType,
+        fileSize,
+        isActive,
+        now,
+        pq.id,
+      ]
+    );
+    const updated = await dbQueryOne<any>(`SELECT * FROM exam_past_questions WHERE id = ?`, [pq.id]);
+    res.json({ ok: true, item: mapPastQuestionRow(updated) });
   });
 
   router.delete('/past-questions/:id', async (req: Request, res: Response) => {

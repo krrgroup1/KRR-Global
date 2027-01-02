@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { apiClient } from '../../services/api/apiClient.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useTenant } from '../../context/TenantContext.tsx';
+import { CertificatesAndHonoursPanel } from '../academics/CertificatesAndHonoursPanel.tsx';
 import {
   DollarSign,
   Receipt,
@@ -1977,39 +1978,7 @@ export const SecretaryPortal: React.FC<{ onNavigate: (tab: string) => void }> = 
       )}
 
       {tab === 'certificates' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-            <h2 className="text-sm font-bold text-slate-900">Issued Certificates & Attestations ({certificates.length})</h2>
-            <div className="divide-y divide-slate-100">
-              {certificates.map((c) => (
-                <div key={c.id} className="py-3 flex items-center justify-between">
-                  <div>
-                    <div className="text-xs font-bold text-slate-900">{c.certificate_number} · {c.student_name}</div>
-                    <div className="text-[11px] text-slate-500">{c.certificate_type} · Issued {c.issue_date} by {c.issued_by}</div>
-                  </div>
-                  <button type="button" onClick={() => setCertPreview(c)} className="px-2.5 py-1 border border-slate-200 rounded text-[11px] font-semibold hover:bg-slate-50">
-                    Print Certificate
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <form onSubmit={handleIssueCert} className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-            <h3 className="text-sm font-bold text-slate-900">Issue Official Certificate</h3>
-            <select value={certForm.studentId} onChange={(e) => setCertForm({ ...certForm, studentId: e.target.value })} className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg">
-              {students.map((s) => <option key={s.id} value={s.id}>{s.firstName} {s.lastName} ({s.admissionNumber})</option>)}
-            </select>
-            <select value={certForm.certificateType} onChange={(e) => setCertForm({ ...certForm, certificateType: e.target.value })} className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg">
-              <option value="Enrollment Attestation">Enrollment Attestation</option>
-              <option value="Transfer Clearance Certificate">Transfer Clearance Certificate</option>
-              <option value="Good Conduct Testimonial">Good Conduct Testimonial</option>
-              <option value="Academic Merit Award">Academic Merit Award</option>
-            </select>
-            <textarea rows={2} placeholder="Official remarks" value={certForm.remarks} onChange={(e) => setCertForm({ ...certForm, remarks: e.target.value })} className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg" />
-            <button type="submit" className="w-full py-2 bg-slate-900 text-white text-xs font-bold rounded-lg">Generate Certificate</button>
-          </form>
-        </div>
+        <CertificatesAndHonoursPanel mode="staff" />
       )}
 
       {tab === 'correspondence' && (

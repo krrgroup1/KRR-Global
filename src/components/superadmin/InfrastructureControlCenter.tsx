@@ -126,7 +126,7 @@ export const InfrastructureControlCenter: React.FC<InfrastructureControlCenterPr
     welcomeTitle: 'Welcome to the Official Academic Portal',
     welcomeSubtitle:
       'Please sign in with your verified institutional credentials to access your authorized academic dashboard.',
-    admissionContactEmail: 'admissions@oakridge.edu',
+    admissionContactEmail: '',
     admissionContactPhone: '+237 670 349 880',
     emailTemplates: {
       activation: {

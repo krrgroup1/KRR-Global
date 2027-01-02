@@ -144,7 +144,7 @@ export const BrandedLoginScreen: React.FC<BrandedLoginScreenProps> = ({
     showMotto: true,
     showSchoolSeal: true,
     backgroundType: 'image',
-    backgroundImageUrl: '/assets/images/krr_hero_campus_1797348959985.jpg',
+    backgroundImageUrl: '/assets/images/krr_hero_global_1798886510753.jpg',
     backgroundOverlayOpacity: 0.65,
     welcomeMessage: 'Welcome to the Official Academic Portal',
     loginMessage:

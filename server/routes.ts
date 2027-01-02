@@ -2552,28 +2552,113 @@ export function buildCoreRouter(): Router {
     }
   });
 
+  const stripConfigSecrets = (obj: any): any => {
+    if (!obj || typeof obj !== 'object') return obj;
+    if (Array.isArray(obj)) return obj.map(stripConfigSecrets);
+    const out: Record<string, any> = {};
+    const sensitiveKey = /(password|secret|private.?key|api.?key|access.?token|service.?role|webhook.?secret)/i;
+    for (const [k, v] of Object.entries(obj)) {
+      if (sensitiveKey.test(k) && typeof v === 'string' && v.trim() && v !== '********') {
+        out[k] = '********';
+      } else {
+        out[k] = stripConfigSecrets(v);
+      }
+    }
+    return out;
+  };
+
   router.put('/config/draft', requireAuth, requirePasswordChanged, requirePerm('settings', 'configure'), async (req, res, next) => {
     try {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      const { draftConfig, schoolId } = req.body || {};
+      const { draftConfig, schoolId, expectedVersion } = req.body || {};
       if (!draftConfig || typeof draftConfig !== 'object') {
         return res.status(400).json({ error: 'draftConfig payload is required.' });
       }
       const targetSchoolId = resolveConfigSchoolId(req, schoolId);
+      const now = new Date().toISOString();
+      const sanitizedDraft = stripConfigSecrets(draftConfig);
+      const existing = await dbQueryOne<any>('SELECT * FROM school_configs WHERE school_id = ?', [targetSchoolId]);
+      if (existing && expectedVersion !== undefined && Number(expectedVersion) !== Number(existing.version || 1)) {
+        return res.status(409).json({
+          error: `Configuration changed on the server (expected v${expectedVersion}, current v${existing.version}). Reload before saving.`,
+          code: 'CONFIG_VERSION_CONFLICT',
+          currentVersion: Number(existing.version || 1),
+        });
+      }
+      if (!existing) {
+        await dbExecute(
+          `INSERT INTO school_configs (school_id, version, modules_json, complete_config_json, draft_config_json, version_history_json, updated_at)
+           VALUES (?, 1, '{}', '{}', ?, '[]', ?)`,
+          [targetSchoolId, JSON.stringify(sanitizedDraft), now]
+        );
+      } else {
+        await dbExecute(
+          'UPDATE school_configs SET draft_config_json = ?, updated_at = ? WHERE school_id = ?',
+          [JSON.stringify(sanitizedDraft), now, targetSchoolId]
+        );
+      }
+      res.json({ ok: true, schoolId: targetSchoolId, updatedAt: now, version: Number(existing?.version || 1) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/config/export', requireAuth, requirePasswordChanged, requirePerm('settings', 'view'), async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      const targetSchoolId = resolveConfigSchoolId(req, req.query.schoolId);
+      const row = await dbQueryOne<any>('SELECT * FROM school_configs WHERE school_id = ?', [targetSchoolId]);
+      const completeConfig = row?.complete_config_json ? stripConfigSecrets(safeParseJsonObj(row.complete_config_json)) : {};
+      const draftConfig = row?.draft_config_json ? stripConfigSecrets(safeParseJsonObj(row.draft_config_json)) : {};
+      res.json({
+        exportedAt: new Date().toISOString(),
+        schoolId: targetSchoolId,
+        version: Number(row?.version || 1),
+        completeConfig,
+        draftConfig,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/config/import', requireAuth, requirePasswordChanged, requirePerm('settings', 'configure'), async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      const { schoolId, config: imported } = req.body || {};
+      if (!imported || typeof imported !== 'object') {
+        return res.status(400).json({ error: 'Valid JSON configuration object required.' });
+      }
+      const targetSchoolId = resolveConfigSchoolId(req, schoolId);
+      const sanitized = stripConfigSecrets(imported);
+      sanitized.schoolId = targetSchoolId;
+      sanitized.status = 'draft';
       const now = new Date().toISOString();
       const existing = await dbQueryOne<any>('SELECT * FROM school_configs WHERE school_id = ?', [targetSchoolId]);
       if (!existing) {
         await dbExecute(
           `INSERT INTO school_configs (school_id, version, modules_json, complete_config_json, draft_config_json, version_history_json, updated_at)
            VALUES (?, 1, '{}', '{}', ?, '[]', ?)`,
-          [targetSchoolId, JSON.stringify(draftConfig), now]
+          [targetSchoolId, JSON.stringify(sanitized), now]
         );
       } else {
-        await dbExecute(
-          'UPDATE school_configs SET draft_config_json = ?, updated_at = ? WHERE school_id = ?',
-          [JSON.stringify(draftConfig), now, targetSchoolId]
-        );
+        await dbExecute('UPDATE school_configs SET draft_config_json = ?, updated_at = ? WHERE school_id = ?', [
+          JSON.stringify(sanitized),
+          now,
+          targetSchoolId,
+        ]);
       }
+      await writeAuditLog({
+        schoolId: targetSchoolId,
+        action: 'SCHOOL_CONFIG_IMPORTED',
+        entityType: 'school_config',
+        entityId: targetSchoolId,
+        actorUserId: req.auth!.user.id,
+        actorEmail: req.auth!.user.email,
+        actorName: req.auth!.user.displayName || req.auth!.user.email,
+        actorRole: req.auth!.user.role,
+        details: 'Imported configuration JSON into working draft.',
+      }).catch(() => {});
       res.json({ ok: true, schoolId: targetSchoolId, updatedAt: now });
     } catch (err) {
       next(err);
@@ -2583,19 +2668,36 @@ export function buildCoreRouter(): Router {
   router.post('/config/publish', requireAuth, requirePasswordChanged, requirePerm('settings', 'configure'), async (req, res, next) => {
     try {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      const { config: incomingConfig, changeSummary, schoolId } = req.body || {};
+      const { config: incomingConfig, changeSummary, schoolId, expectedVersion } = req.body || {};
       if (!incomingConfig || typeof incomingConfig !== 'object') {
         return res.status(400).json({ error: 'Configuration payload is required.' });
       }
       const targetSchoolId = resolveConfigSchoolId(req, schoolId);
       const now = new Date().toISOString();
       const existing = await dbQueryOne<any>('SELECT * FROM school_configs WHERE school_id = ?', [targetSchoolId]);
+      if (existing && expectedVersion !== undefined && Number(expectedVersion) !== Number(existing.version || 1)) {
+        return res.status(409).json({
+          error: `Configuration version conflict (expected v${expectedVersion}, current v${existing.version}). Reload and retry.`,
+          code: 'CONFIG_VERSION_CONFLICT',
+          currentVersion: Number(existing.version || 1),
+        });
+      }
+      const sanitizedIncoming = stripConfigSecrets(incomingConfig);
+      if (sanitizedIncoming.profile?.name && String(sanitizedIncoming.profile.name).trim().length < 2) {
+        return res.status(400).json({ error: 'School name must be at least 2 characters long.' });
+      }
+      if (sanitizedIncoming.branding?.primaryColor && !/^#[0-9A-Fa-f]{6}$/.test(String(sanitizedIncoming.branding.primaryColor))) {
+        return res.status(400).json({ error: 'Primary color must be a valid 6-digit hex code.' });
+      }
+      if (sanitizedIncoming.fees?.currency && String(sanitizedIncoming.fees.currency).trim().length !== 3) {
+        return res.status(400).json({ error: 'Currency must be a valid 3-letter ISO code.' });
+      }
       const nextVersion = Number(existing?.version || 1) + 1;
       const actorName = req.auth!.user.displayName || req.auth!.user.email;
       const summaryText = String(changeSummary || `Published configuration version ${nextVersion}`).trim();
 
       const publishedPayload: any = {
-        ...incomingConfig,
+        ...sanitizedIncoming,
         schoolId: targetSchoolId,
         version: nextVersion,
         status: 'published',

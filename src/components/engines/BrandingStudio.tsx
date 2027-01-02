@@ -104,7 +104,7 @@ export const BrandingStudio: React.FC<BrandingStudioProps> = ({ onOpenLoginPrevi
     showMotto: completeConfig.branding?.loginScreen?.showMotto ?? true,
     showSchoolSeal: completeConfig.branding?.loginScreen?.showSchoolSeal ?? true,
     backgroundType: completeConfig.branding?.loginScreen?.backgroundType || 'image',
-    backgroundImageUrl: completeConfig.branding?.loginScreen?.backgroundImageUrl || '/assets/images/krr_hero_campus_1797348959985.jpg',
+    backgroundImageUrl: completeConfig.branding?.loginScreen?.backgroundImageUrl || '/assets/images/krr_hero_global_1798886510753.jpg',
     backgroundVideoUrl: completeConfig.branding?.loginScreen?.backgroundVideoUrl || 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
     backgroundOverlayOpacity: completeConfig.branding?.loginScreen?.backgroundOverlayOpacity ?? 0.65,
     welcomeMessage: completeConfig.branding?.loginScreen?.welcomeMessage || 'Welcome to the Official Academic Portal',

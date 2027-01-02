@@ -188,10 +188,20 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onNavi
         await downloadPdfFromApi('/admin/presentation-guide.pdf', 'KRR-Global-Presentation-Guide.pdf', {
           requiresAuth: true,
         });
-        setExportMessage('Official Presentation Guide (PDF) downloaded successfully.');
+        const status = await apiClient.get('/admin/presentation-guide/status').catch(() => null);
+        setExportMessage(
+          status
+            ? `Presentation Guide v${status.version} (${status.pageCount || 10} pages, rev ${status.revisionHash || status.currentRevisionHash}, ${status.lastGeneratedAt ? status.lastGeneratedAt.slice(0, 10) : 'fresh'}) downloaded.`
+            : 'Official 10-page Presentation Guide (PDF) downloaded successfully.'
+        );
       } else {
         await downloadPdfFromApi('/public/system-guide.pdf', 'KRR-Global-Navigation-Guide.pdf');
-        setExportMessage('User & Navigation Guide (PDF) downloaded successfully.');
+        const status = await apiClient.get('/public/system-guide/status').catch(() => null);
+        setExportMessage(
+          status
+            ? `Navigation Guide v${status.version} (${status.pageCount || 8} pages, rev ${status.revisionHash || status.currentRevisionHash}) downloaded.`
+            : 'User & Navigation Guide (8-page PDF) downloaded successfully.'
+        );
       }
     } catch (err: any) {
       setExportMessage(`PDF export failed: ${err?.message || 'Unable to generate PDF.'}`);

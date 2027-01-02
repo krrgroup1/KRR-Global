@@ -1,8 +1,193 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
 import { dbQueryAll, dbQueryOne } from '../db.ts';
+
+export type GuideKind = 'navigation' | 'presentation';
+
+export interface GuideStatusInfo {
+  kind: GuideKind;
+  version: string;
+  expectedPages: number;
+  pageCount: number | null;
+  revisionHash: string | null;
+  currentRevisionHash: string;
+  isFresh: boolean;
+  lastGeneratedAt: string | null;
+  sizeBytes: number | null;
+}
+
+export interface GeneratedGuideResult {
+  buffer: Buffer;
+  status: GuideStatusInfo;
+  cacheState: 'HIT' | 'REGENERATED';
+}
+
+const GUIDE_VERSION = '2027.01.2';
+const EXPECTED_PAGES: Record<GuideKind, number> = {
+  navigation: 8,
+  presentation: 10,
+};
+
+const GUIDE_CACHE_DIR =
+  process.env.VERCEL === '1' || process.env.AWS_LAMBDA_FUNCTION_NAME
+    ? path.join('/tmp', 'krr-global', 'guides')
+    : path.join(process.cwd(), 'uploads', 'guides');
+
+const GUIDE_SOURCE_FILES = [
+  'server/rbac.ts',
+  'server/routes.ts',
+  'server/routesDomains.ts',
+  'server/routesReportCards.ts',
+  'server/routesStudyAndAi.ts',
+  'server/services/geminiStudyService.ts',
+  'server/services/receiptPdfService.ts',
+  'server/services/timetablePdfService.ts',
+  'server/services/systemGuidePdfService.ts',
+];
+
+const memoryGuideCache: Partial<Record<GuideKind, { buffer: Buffer; meta: Omit<GuideStatusInfo, 'currentRevisionHash' | 'isFresh'> }>> = {};
+
+function ensureGuideCacheDir() {
+  try {
+    if (!fs.existsSync(GUIDE_CACHE_DIR)) fs.mkdirSync(GUIDE_CACHE_DIR, { recursive: true });
+  } catch {
+    // serverless read-only fallback uses memory cache
+  }
+}
+
+export function computeGuideSourceRevision(kind: GuideKind): string {
+  const hash = crypto.createHash('sha256');
+  hash.update(`krr-guide:${kind}:v${GUIDE_VERSION}:pages=${EXPECTED_PAGES[kind]}`);
+  for (const rel of GUIDE_SOURCE_FILES) {
+    try {
+      const full = path.join(process.cwd(), rel);
+      if (fs.existsSync(full)) {
+        const st = fs.statSync(full);
+        hash.update(`|${rel}:${st.size}:${Math.floor(st.mtimeMs)}`);
+      }
+    } catch {
+      // ignore missing source files in bundled deployments
+    }
+  }
+  return hash.digest('hex').slice(0, 16);
+}
+
+export function countPdfPages(buf: Buffer): number {
+  const raw = buf.toString('latin1');
+  // PDFKit emits one `/Type /Page` object per page (excluding `/Type /Pages`)
+  const matches = raw.match(/\/Type\s*\/Page\b(?!s)/g);
+  return matches ? matches.length : 0;
+}
+
+function readPersistedGuide(kind: GuideKind): { buffer: Buffer; meta: Omit<GuideStatusInfo, 'currentRevisionHash' | 'isFresh'> } | null {
+  const mem = memoryGuideCache[kind];
+  if (mem) return mem;
+  try {
+    const metaPath = path.join(GUIDE_CACHE_DIR, `${kind}.meta.json`);
+    const pdfPath = path.join(GUIDE_CACHE_DIR, `${kind}.pdf`);
+    if (fs.existsSync(metaPath) && fs.existsSync(pdfPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      const buffer = fs.readFileSync(pdfPath);
+      if (buffer.length > 200 && buffer.subarray(0, 5).toString('ascii') === '%PDF-') {
+        memoryGuideCache[kind] = { buffer, meta };
+        return { buffer, meta };
+      }
+    }
+  } catch {
+    // ignore cache read failures
+  }
+  return null;
+}
+
+function writePersistedGuide(kind: GuideKind, buffer: Buffer, meta: Omit<GuideStatusInfo, 'currentRevisionHash' | 'isFresh'>) {
+  memoryGuideCache[kind] = { buffer, meta };
+  ensureGuideCacheDir();
+  try {
+    fs.writeFileSync(path.join(GUIDE_CACHE_DIR, `${kind}.pdf`), buffer);
+    fs.writeFileSync(path.join(GUIDE_CACHE_DIR, `${kind}.meta.json`), JSON.stringify(meta, null, 2));
+  } catch {
+    // memory cache remains active
+  }
+}
+
+export function getGuideStatus(kind: GuideKind): GuideStatusInfo {
+  const currentRevisionHash = computeGuideSourceRevision(kind);
+  const expectedPages = EXPECTED_PAGES[kind];
+  const cached = readPersistedGuide(kind);
+  const isFresh = Boolean(
+    cached &&
+    cached.meta.revisionHash === currentRevisionHash &&
+    cached.meta.pageCount === expectedPages
+  );
+  return {
+    kind,
+    version: GUIDE_VERSION,
+    expectedPages,
+    pageCount: cached?.meta.pageCount ?? null,
+    revisionHash: cached?.meta.revisionHash ?? null,
+    currentRevisionHash,
+    isFresh,
+    lastGeneratedAt: cached?.meta.lastGeneratedAt ?? null,
+    sizeBytes: cached?.meta.sizeBytes ?? null,
+  };
+}
+
+export async function getVerifiedGuidePdf(kind: GuideKind): Promise<GeneratedGuideResult> {
+  const currentRevisionHash = computeGuideSourceRevision(kind);
+  const expectedPages = EXPECTED_PAGES[kind];
+  const cached = readPersistedGuide(kind);
+
+  if (
+    cached &&
+    cached.meta.revisionHash === currentRevisionHash &&
+    cached.meta.pageCount === expectedPages
+  ) {
+    return {
+      buffer: cached.buffer,
+      cacheState: 'HIT',
+      status: {
+        ...cached.meta,
+        currentRevisionHash,
+        isFresh: true,
+      },
+    };
+  }
+
+  const buffer = kind === 'presentation'
+    ? await generatePresentationGuidePdf()
+    : await generateNavigationGuidePdf();
+
+  const pageCount = countPdfPages(buffer);
+  if (pageCount !== expectedPages) {
+    throw new Error(
+      `${kind === 'presentation' ? 'Presentation Guide' : 'Navigation Guide'} page count validation failed: expected exactly ${expectedPages} pages, generated ${pageCount}.`
+    );
+  }
+
+  const meta: Omit<GuideStatusInfo, 'currentRevisionHash' | 'isFresh'> = {
+    kind,
+    version: GUIDE_VERSION,
+    expectedPages,
+    pageCount,
+    revisionHash: currentRevisionHash,
+    lastGeneratedAt: new Date().toISOString(),
+    sizeBytes: buffer.length,
+  };
+  writePersistedGuide(kind, buffer, meta);
+
+  return {
+    buffer,
+    cacheState: 'REGENERATED',
+    status: {
+      ...meta,
+      currentRevisionHash,
+      isFresh: true,
+    },
+  };
+}
 
 interface LiveGuideData {
   brandName: string;
@@ -75,28 +260,28 @@ const CANONICAL_SITE_URL = 'https://krr-global-system.vercel.app';
  */
 const PLATFORM_UPDATES: Array<{ badge: string; title: string; detail: string; accent: string }> = [
   {
-    badge: 'TIMETABLES',
-    title: 'VP Timetables & A4 Landscape PDFs',
-    detail: 'Mon-Sat scheduling across Nursery, Primary & Secondary with 3-way clash checks plus one-click Master, Teacher & Student PDFs.',
-    accent: COLORS.blue,
-  },
-  {
-    badge: 'STREAMING AI',
-    title: 'Fast Live-Streaming Student & Teacher AI',
-    detail: 'Sub-second streamed replies, Stop/Retry controls, one-tap starter prompts, clean Unicode math, resilient history & fallback model.',
-    accent: '#7c3aed',
-  },
-  {
-    badge: 'ACCESS & LOGIN',
-    title: 'Provisioning & Instant Duty-Post Redirect',
-    detail: 'Principal/VP Users & Logins (temp passwords) plus immediate auto-redirect to the assigned portal after login or password change.',
+    badge: '51 SHORTCUTS',
+    title: '54 Duty Posts & 51 Clickable Login URLs',
+    detail: 'Proprietor, Principal & VP auto-create all duty posts, assign staff directly, and expose a searchable All Portals login directory.',
     accent: COLORS.goldDark,
   },
   {
-    badge: 'XAF & API v1',
-    title: 'XAF Default, Locked Guides & API v1',
-    detail: 'Platform-wide XAF default currency, public 8-page vs. Super Admin 10-page guides, app archiving & webhook secret rotation.',
+    badge: 'PDF RECEIPTS',
+    title: 'Official QR Payment Receipts (XAF)',
+    detail: 'Duplicate ref guard, Bursar verification, server PDFKit receipts with amount in words, real uploaded stamps/signatures & COPY mark.',
     accent: COLORS.emerald,
+  },
+  {
+    badge: 'TIMETABLES',
+    title: 'VP Timetables, PDF & Past Questions',
+    detail: '3-way clash-checked Mon-Sat schedules with A4 PDF export plus past-question upload, publish/unpublish, edit, preview & downloads.',
+    accent: COLORS.blue,
+  },
+  {
+    badge: 'AI & GUIDES',
+    title: 'Live-Streaming AI & Freshness-Checked Guides',
+    detail: 'Sub-second Gemini AI with Stop/Retry & Unicode math, plus auto-verified 8-page public & locked 10-page Super Admin PDF guides.',
+    accent: '#7c3aed',
   },
 ];
 
@@ -318,10 +503,10 @@ function drawLatestUpdatesStrip(doc: PDFKit.PDFDocument, y: number) {
   doc.rect(MARGIN, y, CONTENT_W, 20).fill('#1e293b');
   doc.rect(MARGIN, y, 5, 20).fill(COLORS.gold);
   doc.fillColor(COLORS.gold).font('Helvetica-Bold').fontSize(7.6).text(
-    "LATEST PRODUCTION UPDATES  |  STREAMING AI, DUTY-POST REDIRECT, XAF & TIMETABLES",
+    `LATEST UPDATES (v${GUIDE_VERSION})  |  51 LOGIN SHORTCUTS, PDF RECEIPTS, AI & FRESHNESS CHECK`,
     MARGIN + 14,
     y + 6,
-    { width: CONTENT_W - 24, characterSpacing: 0.5 }
+    { width: CONTENT_W - 24, characterSpacing: 0.45 }
   );
 
   const cw = (CONTENT_W - 30) / 2;
@@ -468,12 +653,12 @@ function drawPortalsDirectoryPage(
   data: LiveGuideData
 ) {
   doc.addPage({ size: 'A4', margin: 0 });
-  drawHeaderFooter(doc, pageNum, totalPages, 'Roles & Governance | All 27 Duty Posts', footerLabel, data);
+  drawHeaderFooter(doc, pageNum, totalPages, 'Roles & Governance | 54 Duty Posts & 51 Shortcuts', footerLabel, data);
   const y = drawSectionTitle(
     doc,
     kicker,
-    'All 27 Dedicated Duty-Post Portals',
-    'Every employee, student, parent, and API partner lands immediately inside their assigned workspace after login or first password change (27 system posts + 9 education-level posts). Super Admins can customize roles anytime.',
+    'All 54 Duty Posts & 51 Direct Login Shortcuts',
+    'Every employee, student, parent & API partner clicks their direct URL (or searches "All Portals" on /login) and lands immediately in their assigned workspace. Only Proprietor, Principal, VP & Super Admin may provision logins.',
     48
   );
 
@@ -523,8 +708,8 @@ function drawPortalsDirectoryPage(
   const noteX = MARGIN + pColW + 12;
   const noteY = y + 13 * (pRowH + 3.5);
   drawRoundedBox(doc, noteX, noteY, pColW, pRowH, COLORS.goldLight, COLORS.gold, 4);
-  doc.fillColor(COLORS.goldDark).font('Helvetica-Bold').fontSize(7.8).text('+ Custom Duty Posts Anytime', noteX + 8, noteY + 7);
-  doc.fillColor(COLORS.navy).font('Helvetica').fontSize(7).text('Create new roles in RBAC Manager - users route automatically with no coding required.', noteX + 8, noteY + 19, { width: pColW - 16 });
+  doc.fillColor(COLORS.goldDark).font('Helvetica-Bold').fontSize(7.4).text('+24 More Shortcuts & Custom Posts', noteX + 8, noteY + 5);
+  doc.fillColor(COLORS.navy).font('Helvetica').fontSize(6.2).text('/proprietor /head-teacher /vp-academics /vp-discipline /cashier /fees-officer /admissions-officer /records-officer /nursery-teacher /primary-teacher /secondary-teacher /class-teacher /subject-teacher /dean-of-studies /dean-of-students /workshop-instructor /boarding-matron /maintenance /chaplain /pta-coordinator', noteX + 8, noteY + 15.5, { width: pColW - 14, lineGap: 0.7 });
 }
 
 function drawClassroomAndAiPage(
@@ -648,8 +833,8 @@ function drawFinanceAndVerifyPage(
 
   const flowSteps = [
     { n: '1', title: 'Set Fee Schedules (XAF)', desc: 'Configure Nursery, Primary & Secondary tuition, registration, exam, lab, transport & installment rules in XAF (platform default currency).', color: COLORS.blue },
-    { n: '2', title: 'Record & Verify Payments', desc: 'Accept Cash, Bank, MTN Mobile Money (MoMo) & Orange Money (OM). Parents submit references; Bursar reconciles & approves.', color: COLORS.emerald },
-    { n: '3', title: 'Issue Numbered QR Receipts', desc: 'Every approved payment generates a unique receipt number & SHA-256 verification code ready to print or share.', color: COLORS.goldDark },
+    { n: '2', title: 'Verify & Block Duplicates', desc: 'Parents submit MoMo/OM references as pending acknowledgements. Duplicate transaction refs are blocked until Bursar verifies & approves.', color: COLORS.emerald },
+    { n: '3', title: 'Official QR PDF Receipts', desc: 'Approved payments generate a server PDF receipt with amount in words (EN/FR), uploaded logo/stamp/signatures only, QR code & COPY watermark.', color: COLORS.goldDark },
   ];
   const sw = (CONTENT_W - 16) / 3;
   flowSteps.forEach((s, i) => {
@@ -935,9 +1120,9 @@ export async function generateNavigationGuidePdf(): Promise<Buffer> {
       characterSpacing: 1.1,
     });
 
-    drawRoundedBox(doc, MARGIN, 154, 240, 24, '#0f766e', '#5eead4', 12);
-    doc.fillColor(COLORS.white).font('Helvetica-Bold').fontSize(8).text('STEP-BY-STEP GUIDE | ALL 27 PORTALS', MARGIN + 8, 162, {
-      width: 224,
+    drawRoundedBox(doc, MARGIN, 154, 260, 24, '#0f766e', '#5eead4', 12);
+    doc.fillColor(COLORS.white).font('Helvetica-Bold').fontSize(8).text(`v${GUIDE_VERSION} | 54 DUTY POSTS & 51 SHORTCUTS`, MARGIN + 8, 162, {
+      width: 244,
       align: 'center',
     });
 
@@ -945,7 +1130,7 @@ export async function generateNavigationGuidePdf(): Promise<Buffer> {
     doc.fillColor('#60a5fa').font('Helvetica-Bold').fontSize(33).text('Navigation Guide.', MARGIN, 240, { width: CONTENT_W });
 
     doc.fillColor('#cbd5e1').font('Helvetica').fontSize(12).text(
-      'Read at your own pace to learn how to sign in, change your temporary password, provision tenant users as Principal or VP, build clash-free teaching timetables with A4 PDF exports, enter CA & Exam marks, issue QR-verified report cards, and run live virtual classrooms with AI tools.',
+      'Read at your own pace to learn how to use all 51 direct login shortcuts, change your temporary password, provision users as Proprietor/Principal/VP, build clash-free timetables with A4 PDF exports, manage past papers, download QR-verified PDF fee receipts, and run live virtual classrooms with streaming AI.',
       MARGIN,
       296,
       { width: CONTENT_W - 20, lineGap: 5 }
@@ -954,11 +1139,11 @@ export async function generateNavigationGuidePdf(): Promise<Buffer> {
     drawRoundedBox(doc, MARGIN, 412, CONTENT_W, 184, '#1e293b', '#334155', 10);
     doc.fillColor('#93c5fd').font('Helvetica-Bold').fontSize(9).text('HOW TO USE THIS HANDBOOK', MARGIN + 18, 430, { characterSpacing: 1 });
     const guideToc = [
-      ['Page 2', 'Getting Started: Signing In, Password Setup & First-Time Checklist'],
+      ['Page 2', 'Getting Started: Signing In, Password Setup & Provisioning Lock'],
       ['Page 3', 'Nursery, Primary & Secondary Academic Workflows + 4 Report Card Themes'],
-      ['Page 4', 'Directory of All 27 Duty-Post Portals & Direct URLs'],
+      ['Page 4', 'Directory of All 54 Duty Posts & 51 Direct Login Shortcuts (/slug)'],
       ['Page 5', 'Virtual Classroom, Extra-Large Whiteboard, Recording, Past Papers & AI'],
-      ['Page 6', 'Fees, Mobile Money Reference Tracking & Public QR Verification'],
+      ['Page 6', 'Bursar Verification, XAF PDF Receipts & Public QR Verification'],
       ['Page 7', 'Daily Cheat Sheets for Teachers, Students & Parents + PWA Install'],
       ['Page 8', 'Developer API Quickstart & Official Support Contacts'],
     ];
@@ -1009,9 +1194,9 @@ export async function generateNavigationGuidePdf(): Promise<Buffer> {
       },
       {
         step: 'STEP 3',
-        title: 'Provision Users & Issue Copyable Temp Passwords',
-        where: 'Principal / VP Portal -> Users & Logins',
-        desc: 'Principals and Vice Principals can directly create staff, teacher, student & parent logins, auto-generate copyable temporary passwords (forced change on first login), send reset links, suspend accounts & revoke sessions - isolated to your school only.',
+        title: 'Provision Users & Auto-Create Duty Posts',
+        where: 'Proprietor / Principal / VP -> Users & Logins',
+        desc: 'Strictly restricted to Proprietor, Principal, VP & Super Admin. Create accounts with copyable temp passwords, custom posts & instant assignment; all 54 duty posts auto-create and route directly via /slug shortcuts.',
       },
       {
         step: 'STEP 4',
@@ -1116,7 +1301,7 @@ export async function generatePresentationGuidePdf(): Promise<Buffer> {
     doc.fillColor(COLORS.gold).font('Helvetica-Bold').fontSize(34).text('Smarter, Faster & Fraud-Free.', MARGIN, 236, { width: CONTENT_W });
 
     doc.fillColor('#cbd5e1').font('Helvetica').fontSize(12.5).text(
-      'One secure cloud platform uniting Admissions, Attendance, CA & Exam Marks (/100), Official QR-Verified Report Cards, Mobile Money Fees, Live Virtual Classrooms, AI Study Tools, and 27 Dedicated Staff Portals.',
+      'One secure cloud platform uniting Admissions, Attendance, CA & Exam Marks (/100), QR-Verified Report Cards & PDF Fee Receipts, Mobile Money Verification, Live Virtual Classrooms, Streaming AI, and 54 Built-in Duty Posts with 51 Direct Login Shortcuts.',
       MARGIN,
       292,
       { width: CONTENT_W - 20, lineGap: 5 }
@@ -1124,7 +1309,7 @@ export async function generatePresentationGuidePdf(): Promise<Buffer> {
 
     const tiles = [
       { value: '3 Levels', label: 'Nursery, Primary &\nSecondary Parity', accent: '#f59e0b' },
-      { value: '27 Portals', label: 'Dedicated Dashboards\nfor Every Duty Post', accent: '#38bdf8' },
+      { value: '54 Posts', label: '51 Clickable Login\nShortcuts + Custom', accent: '#38bdf8' },
       { value: '4 Designs', label: 'Distinct Official A4\nReport Card Themes', accent: '#34d399' },
       { value: '100% Live', label: 'Zero Mock Data &\nQR Fraud Protection', accent: '#fb7185' },
     ];
@@ -1139,12 +1324,12 @@ export async function generatePresentationGuidePdf(): Promise<Buffer> {
     });
 
     drawRoundedBox(doc, MARGIN, 502, CONTENT_W, 134, '#1e293b', '#334155', 10);
-    doc.fillColor(COLORS.gold).font('Helvetica-Bold').fontSize(9).text('PRESENTATION AGENDA', MARGIN + 18, 518, { characterSpacing: 1 });
+    doc.fillColor(COLORS.gold).font('Helvetica-Bold').fontSize(9).text(`PRESENTATION AGENDA  |  VERSION ${GUIDE_VERSION}`, MARGIN + 18, 518, { characterSpacing: 0.9 });
     const tocLeft = [
       '01  Why Schools Choose KRR Global (Executive Pitch)',
       '02  Nursery, Primary & Secondary Full Parity',
-      '03  All 27 Duty Posts & Portal URLs',
-      '04  Whiteboard, Live Classroom & AI Tools',
+      '03  All 54 Duty Posts & 51 Direct Login Shortcuts',
+      '04  Whiteboard, Live Classroom & Streaming AI',
     ];
     const tocRight = [
       '05  Fees, MoMo/OM & QR Fraud Protection',
@@ -1265,9 +1450,9 @@ export async function generatePresentationGuidePdf(): Promise<Buffer> {
 
     const launchSteps = [
       { step: 'STEP 1', title: 'Subscribe & Verify MoMo / OM Payment', where: 'Pricing -> Choose Plan -> Submit Proof', desc: 'Approve the payment reference to provision the isolated school tenant and issue an official KRR Subscription Receipt.' },
-      { step: 'STEP 2', title: 'First Login, Password & Duty-Post Redirect', where: 'School Login (/login) -> Set New Password', desc: 'Sign in with the temporary password, set a private strong password, and land immediately inside your assigned duty-post portal (all 27 system + 9 level posts).' },
-      { step: 'STEP 3', title: 'Configure Branding, Terms & XAF Defaults', where: 'School Settings | Levels & Terms', desc: 'Upload logo, motto, ministry headers, bilingual language mode, XAF platform-default currency, and Nursery, Primary & Secondary class streams.' },
-      { step: 'STEP 4', title: 'Principal & VP Provision Users & Temp Passwords', where: 'Principal / VP -> Users & Logins', desc: 'Create staff, teacher, student & parent logins with auto-generated copyable temporary passwords (forced first-login change), reset links & session revocation - Super Admin protected.' },
+      { step: 'STEP 2', title: 'First Login, Shortcuts & Duty-Post Redirect', where: 'All Portals (/slug) -> Set New Password', desc: 'Use any of the 51 direct login shortcuts on /login or the website. After first password change, users land immediately inside their assigned duty-post portal.' },
+      { step: 'STEP 3', title: 'Configure Branding, Terms & XAF Defaults', where: 'School Settings | Levels & Terms', desc: 'Upload real logo, stamp, signatures, motto, ministry headers, bilingual EN/FR mode, XAF default currency, and Nursery, Primary & Secondary class streams.' },
+      { step: 'STEP 4', title: 'Proprietor / Principal / VP Provision Users', where: 'Users & Logins (Strictly Leadership-Only)', desc: 'Create logins with auto-generated temp passwords & custom duty posts. All 54 canonical posts auto-create and route securely; unauthorized roles receive 403.' },
       { step: 'STEP 5', title: 'Enroll Students & Publish Teaching Timetables', where: 'Student Directory | VP -> Timetable Builder', desc: 'Enroll real learners across Nursery, Primary & Secondary, then publish clash-checked Mon-Sat timetables downloadable as A4 Landscape PDFs in VP, Teacher & Student portals.' },
       { step: 'STEP 6', title: 'Marks Entry, Approval & Report Studio', where: 'Enter All Marks -> Live Results -> Studio', desc: 'Submit complete CA & Exam (/100) marks, approve official report card snapshots, and export QR-verified PDF or Word files.' },
     ];

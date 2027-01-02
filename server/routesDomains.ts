@@ -864,6 +864,12 @@ export function buildDomainsRouter(): Router {
       const mine = req.query.mine === '1' || req.query.mine === 'true';
       const classSectionId = String(req.query.classSectionId || '').trim();
       const teacherStaffId = String(req.query.teacherStaffId || '').trim();
+      const subjectId = String(req.query.subjectId || '').trim();
+      const dayOfWeek = String(req.query.dayOfWeek || '').trim();
+      const roomNumber = String(req.query.roomNumber || '').trim();
+      const termId = String(req.query.termId || '').trim();
+      const academicYearId = String(req.query.academicYearId || '').trim();
+      const publishedOnly = req.query.publishedOnly === '1' || req.query.publishedOnly === 'true';
       const level = String(req.query.educationLevelCode || '').trim().toLowerCase();
 
       if (mine) {
@@ -871,9 +877,11 @@ export function buildDomainsRouter(): Router {
         if (u.role === 'student' || u.dutyPostCode === 'student') {
           clauses.push('t.class_section_id = ?');
           args.push(identity.studentClassSectionId || '__none__');
+          clauses.push('COALESCE(t.is_published, 1) = 1');
         } else if (identity.teacherStaffId) {
           clauses.push('t.teacher_staff_id = ?');
           args.push(identity.teacherStaffId);
+          clauses.push('COALESCE(t.is_published, 1) = 1');
         } else {
           clauses.push('1 = 0');
         }
@@ -885,6 +893,29 @@ export function buildDomainsRouter(): Router {
         if (teacherStaffId) {
           clauses.push('t.teacher_staff_id = ?');
           args.push(teacherStaffId);
+        }
+        if (subjectId) {
+          clauses.push('t.subject_id = ?');
+          args.push(subjectId);
+        }
+        if (dayOfWeek && TIMETABLE_DAYS.includes(dayOfWeek)) {
+          clauses.push('t.day_of_week = ?');
+          args.push(dayOfWeek);
+        }
+        if (roomNumber) {
+          clauses.push('LOWER(COALESCE(t.room_number, \'\')) = LOWER(?)');
+          args.push(roomNumber);
+        }
+        if (termId) {
+          clauses.push('COALESCE(t.term_id, \'\') = ?');
+          args.push(termId);
+        }
+        if (academicYearId) {
+          clauses.push('t.academic_year_id = ?');
+          args.push(academicYearId);
+        }
+        if (publishedOnly) {
+          clauses.push('COALESCE(t.is_published, 1) = 1');
         }
         if (['nursery', 'primary', 'secondary'].includes(level)) {
           clauses.push(`COALESCE(cl.education_level_code, 'secondary') = ?`);
@@ -901,6 +932,127 @@ export function buildDomainsRouter(): Router {
         resolvedTeacherStaffId: identity.teacherStaffId || null,
         resolvedClassSectionId: identity.studentClassSectionId || null,
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Multi-subject weekly teacher workload summary
+  router.get('/timetables/workload', async (req, res, next) => {
+    try {
+      const sid = req.auth!.schoolId;
+      const rows = await dbQueryAll<any>(
+        `SELECT t.teacher_staff_id, COALESCE(st.full_name, t.teacher_staff_id) as teacher_name,
+                COALESCE(st.department, '') as department,
+                t.subject_id, COALESCE(sub.name, t.subject_id) as subject_name,
+                t.class_section_id, COALESCE(cs.name, t.class_section_id) as section_name,
+                COALESCE(cl.name, '') as level_name,
+                COALESCE(t.lesson_type, 'theory') as lesson_type,
+                t.start_time, t.end_time
+         FROM timetables t
+         LEFT JOIN staff st ON st.id = t.teacher_staff_id
+         LEFT JOIN subjects sub ON sub.id = t.subject_id
+         LEFT JOIN class_sections cs ON cs.id = t.class_section_id
+         LEFT JOIN class_levels cl ON cl.id = cs.class_level_id
+         WHERE t.school_id = ?`,
+        [sid]
+      );
+
+      const map = new Map<string, {
+        teacherStaffId: string;
+        teacherName: string;
+        department: string;
+        totalPeriods: number;
+        totalMinutes: number;
+        subjects: Set<string>;
+        classes: Set<string>;
+        practicalPeriods: number;
+      }>();
+
+      const toMinutes = (hhmm: string) => {
+        const [h, m] = String(hhmm || '08:00').split(':').map((n) => Number(n) || 0);
+        return h * 60 + m;
+      };
+
+      for (const r of rows) {
+        const tid = String(r.teacher_staff_id || '');
+        if (!tid) continue;
+        if (!map.has(tid)) {
+          map.set(tid, {
+            teacherStaffId: tid,
+            teacherName: String(r.teacher_name || tid),
+            department: String(r.department || ''),
+            totalPeriods: 0,
+            totalMinutes: 0,
+            subjects: new Set(),
+            classes: new Set(),
+            practicalPeriods: 0,
+          });
+        }
+        const entry = map.get(tid)!;
+        const dur = Math.max(0, toMinutes(r.end_time) - toMinutes(r.start_time));
+        entry.totalPeriods += 1;
+        entry.totalMinutes += dur || 45;
+        if (r.subject_name) entry.subjects.add(String(r.subject_name));
+        const cls = [r.level_name, r.section_name].filter(Boolean).join(' ');
+        if (cls) entry.classes.add(cls);
+        if (['practical', 'lab', 'workshop'].includes(String(r.lesson_type || '').toLowerCase())) {
+          entry.practicalPeriods += 1;
+        }
+      }
+
+      const teachers = Array.from(map.values())
+        .map((e) => ({
+          teacherStaffId: e.teacherStaffId,
+          teacherName: e.teacherName,
+          department: e.department,
+          totalPeriods: e.totalPeriods,
+          totalHours: Math.round((e.totalMinutes / 60) * 10) / 10,
+          subjectCount: e.subjects.size,
+          subjects: Array.from(e.subjects),
+          classCount: e.classes.size,
+          classes: Array.from(e.classes),
+          practicalPeriods: e.practicalPeriods,
+        }))
+        .sort((a, b) => b.totalPeriods - a.totalPeriods);
+
+      res.json({ teachers });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Publish draft timetable entries & notify affected teachers/students
+  router.post('/timetables/publish', requirePerm('timetable', 'edit'), async (req, res, next) => {
+    try {
+      const sid = req.auth!.schoolId;
+      const { classSectionId, teacherStaffId } = req.body || {};
+      const now = new Date().toISOString();
+      const clauses = ['school_id = ?'];
+      const args: any[] = [now, sid];
+      if (classSectionId) {
+        clauses.push('class_section_id = ?');
+        args.push(classSectionId);
+      }
+      if (teacherStaffId) {
+        clauses.push('teacher_staff_id = ?');
+        args.push(teacherStaffId);
+      }
+      await dbExecute(
+        `UPDATE timetables SET is_published = 1, updated_at = ? WHERE ${clauses.join(' AND ')}`,
+        args
+      );
+      await dbExecute(
+        `INSERT INTO notifications (id, school_id, target_role, title, message, category, is_read, created_at)
+         VALUES (?, ?, 'teacher', 'Timetable Published', 'Your updated weekly teaching timetable is now live.', 'timetable', 0, ?)`,
+        [`ntf_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`, sid, now]
+      ).catch(() => {});
+      await dbExecute(
+        `INSERT INTO notifications (id, school_id, target_role, title, message, category, is_read, created_at)
+         VALUES (?, ?, 'student', 'Class Timetable Updated', 'Your class weekly timetable has been updated and published.', 'timetable', 0, ?)`,
+        [`ntf_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`, sid, now]
+      ).catch(() => {});
+      res.json({ ok: true, publishedAt: now });
     } catch (err) {
       next(err);
     }
@@ -1125,12 +1277,18 @@ export function buildDomainsRouter(): Router {
       }
 
       const id = `tt_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      const lessonType = ['theory', 'practical', 'lab', 'workshop', 'double'].includes(String(req.body?.lessonType || '').toLowerCase())
+        ? String(req.body.lessonType).toLowerCase()
+        : 'theory';
+      const termId = String(req.body?.termId || '').trim();
+      const notes = String(req.body?.notes || '').trim();
+      const isPublished = req.body?.isPublished === false || req.body?.isPublished === 0 ? 0 : 1;
       await dbExecute(
-        `INSERT INTO timetables (id, school_id, class_section_id, day_of_week, period_number, start_time, end_time, subject_id, teacher_staff_id, room_number, academic_year_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, sid, classSectionId, day, period, start, end, subjectId, teacherStaffId, room, yearRow?.id || 'current']
+        `INSERT INTO timetables (id, school_id, class_section_id, day_of_week, period_number, start_time, end_time, subject_id, teacher_staff_id, room_number, academic_year_id, term_id, lesson_type, notes, is_published, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, sid, classSectionId, day, period, start, end, subjectId, teacherStaffId, room, yearRow?.id || 'current', termId, lessonType, notes, isPublished, new Date().toISOString()]
       );
-      res.status(201).json({ id });
+      res.status(201).json({ id, lessonType, isPublished: Boolean(isPublished) });
     } catch (err) {
       next(err);
     }
@@ -2111,6 +2269,20 @@ export function buildDomainsRouter(): Router {
         });
       }
 
+      const cleanRef = String(referenceCode || '').trim();
+      if (cleanRef) {
+        const dupRef = await dbQueryOne<any>(
+          `SELECT id, receipt_number, approval_status FROM payments WHERE school_id = ? AND LOWER(reference_code) = LOWER(?) AND entry_type = 'payment' AND approval_status != 'rejected'`,
+          [req.auth!.schoolId, cleanRef]
+        );
+        if (dupRef) {
+          return res.status(409).json({
+            error: `Transaction reference '${cleanRef}' has already been used on ${dupRef.receipt_number} (${dupRef.approval_status}). Duplicate receipts are blocked.`,
+            code: 'DUPLICATE_TRANSACTION_REF',
+          });
+        }
+      }
+
       const invoice = await dbQueryOne<any>('SELECT * FROM invoices WHERE id = ? AND school_id = ?', [
         invoiceId,
         req.auth!.schoolId,
@@ -2284,6 +2456,199 @@ export function buildDomainsRouter(): Router {
       });
 
       res.status(201).json({ ok: true, reversalReceipt: revReceipt });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Real Server-Generated Official Payment Receipt PDF (Bursar, linked Parent, or Student)
+  router.get('/finance/payments/:id/receipt.pdf', requireModule('finance'), async (req, res, next) => {
+    try {
+      const sid = req.auth!.schoolId;
+      const u = req.auth!.user;
+      const payment = await dbQueryOne<any>(
+        `SELECT p.*,
+                s.first_name || ' ' || s.last_name as student_name,
+                s.admission_number,
+                s.current_class_level_id,
+                cl.name as class_level_name,
+                cs.name as class_section_name,
+                es.language as system_language,
+                i.invoice_number,
+                i.description as invoice_description,
+                i.total_amount as invoice_total_amount,
+                i.term_id
+         FROM payments p
+         JOIN students s ON s.id = p.student_id
+         JOIN invoices i ON i.id = p.invoice_id
+         LEFT JOIN class_levels cl ON cl.id = s.current_class_level_id
+         LEFT JOIN class_sections cs ON cs.id = s.current_section_id
+         LEFT JOIN education_systems es ON es.id = s.education_system_id
+         WHERE p.id = ? AND p.school_id = ?`,
+        [req.params.id, sid]
+      );
+      if (!payment) return res.status(404).json({ error: 'Payment record not found.' });
+
+      // Ownership / role authorization check
+      const isStudent = u.role === 'student' || u.dutyPostCode === 'student';
+      const isGuardian = u.role === 'guardian' || u.dutyPostCode === 'guardian' || u.dutyPostCode === 'parent';
+      if (isStudent) {
+        if (String(u.linkedStudentId || '') !== String(payment.student_id)) {
+          return res.status(403).json({ error: 'You may only download receipts for your own student account.' });
+        }
+      } else if (isGuardian) {
+        const linked = await dbQueryOne<any>(
+          `SELECT sg.student_id
+           FROM student_guardians sg
+           JOIN guardians g ON g.id = sg.guardian_id
+           WHERE sg.student_id = ? AND (g.id = ? OR g.user_id = ? OR LOWER(g.email) = LOWER(?))
+           LIMIT 1`,
+          [payment.student_id, u.linkedGuardianId || '', u.id, u.email || '']
+        );
+        if (!linked) {
+          return res.status(403).json({ error: 'You are not authorized to download this student receipt.' });
+        }
+      } else {
+        const hasFinanceView =
+          req.auth?.isPlatformSuperAdmin ||
+          Boolean(req.auth?.permissions && hasPermission(req.auth.permissions, 'finance', 'view')) ||
+          ['principal', 'school_proprietor', 'head_teacher', 'bursar', 'accountant', 'cashier', 'fees_officer', 'vice_principal'].includes(u.dutyPostCode || u.role);
+        if (!hasFinanceView) {
+          return res.status(403).json({ error: 'Finance authorization required to download this receipt.' });
+        }
+      }
+
+      if (payment.entry_type === 'payment' && payment.approval_status !== 'approved') {
+        return res.status(403).json({
+          error: 'Official PDF receipts are issued only after Bursar verification and approval.',
+          code: 'RECEIPT_NOT_APPROVED',
+        });
+      }
+
+      const today = new Date().toISOString().slice(0, 10);
+      const [school, termRow, yearRow, principalSig, stampAsset, logoAsset, guardianRow, siteCfg] = await Promise.all([
+        dbQueryOne<any>(`SELECT * FROM schools WHERE id = ?`, [sid]),
+        payment.term_id
+          ? dbQueryOne<any>(`SELECT name FROM terms WHERE id = ?`, [payment.term_id])
+          : Promise.resolve(null),
+        dbQueryOne<any>(`SELECT name FROM academic_years WHERE school_id = ? AND is_current = 1 ORDER BY start_date DESC LIMIT 1`, [sid]),
+        dbQueryOne<any>(
+          `SELECT * FROM signatory_authorities WHERE school_id = ? AND role_slot IN ('principal','head_teacher') AND is_authorized = 1 AND valid_from <= ? AND (valid_until IS NULL OR valid_until >= ?) ORDER BY updated_at DESC LIMIT 1`,
+          [sid, today, today]
+        ),
+        dbQueryOne<any>(
+          `SELECT asset_url FROM school_report_assets WHERE school_id = ? AND asset_type = 'school_stamp' AND is_active = 1 ORDER BY updated_at DESC LIMIT 1`,
+          [sid]
+        ),
+        dbQueryOne<any>(
+          `SELECT asset_url FROM school_report_assets WHERE school_id = ? AND asset_type = 'logo' AND is_active = 1 ORDER BY updated_at DESC LIMIT 1`,
+          [sid]
+        ),
+        dbQueryOne<any>(
+          `SELECT g.full_name, g.phone, g.email FROM student_guardians sg JOIN guardians g ON g.id = sg.guardian_id WHERE sg.student_id = ? ORDER BY sg.is_primary DESC LIMIT 1`,
+          [payment.student_id]
+        ),
+        dbQueryOne<any>(`SELECT website_url, domain FROM public_site_config WHERE id = 'default'`),
+      ]);
+
+      let tpl: any = {};
+      try {
+        tpl = payment.receipt_template_snapshot_json ? JSON.parse(payment.receipt_template_snapshot_json) : {};
+      } catch {
+        tpl = {};
+      }
+
+      const prevCount = Number(payment.duplicate_print_count || 0);
+      const nextCount = prevCount + 1;
+      await dbExecute(`UPDATE payments SET duplicate_print_count = ? WHERE id = ?`, [nextCount, payment.id]);
+
+      const verifyCode = payment.verification_code || `VRF-${payment.receipt_number}`;
+      const baseUrl = String(siteCfg?.website_url || siteCfg?.domain || 'https://krr-global-system.vercel.app').replace(/\/+$/, '');
+      const verifyUrl = `${baseUrl}/?view=verify&code=${encodeURIComponent(verifyCode)}`;
+      const lang: 'en' | 'fr' = tpl.language === 'fr' || payment.system_language === 'fr' ? 'fr' : 'en';
+
+      let schoolAddress = '';
+      if (school?.region || school?.division) {
+        schoolAddress = [school.division, school.region, school.country].filter(Boolean).join(', ');
+      }
+
+      const { generatePaymentReceiptPdf } = await import('./services/receiptPdfService.ts');
+      const pdfBuf = await generatePaymentReceiptPdf({
+        language: lang,
+        primaryColor: tpl.primary_color || '#1e3a8a',
+        accentColor: tpl.accent_color || '#b45309',
+        receiptTitle: tpl.receipt_title || undefined,
+        schoolName: String(school?.name || 'School'),
+        schoolMotto: String(school?.motto || ''),
+        schoolAddress,
+        schoolPhone: String(school?.phone || ''),
+        schoolEmail: String(school?.email || ''),
+        schoolLogoUrl: String(logoAsset?.asset_url || school?.logo_url || ''),
+        schoolStampUrl: String(stampAsset?.asset_url || ''),
+        receiptNumber: String(payment.receipt_number),
+        verificationCode: verifyCode,
+        verifyUrl,
+        transactionReference: String(payment.reference_code || ''),
+        paymentDate: String(payment.approved_at || payment.created_at || today),
+        paymentMethod: String(payment.payment_method || ''),
+        paymentStatus:
+          payment.entry_type === 'refund'
+            ? 'refunded'
+            : payment.entry_type === 'reversal'
+              ? 'reversed'
+              : String(payment.approval_status || 'approved'),
+        currency: String(payment.currency || school?.default_currency || 'XAF'),
+        amountPaid: Number(payment.amount || 0),
+        copyNumber: prevCount >= 1 ? prevCount : 0,
+        studentName: String(payment.student_name || 'Student'),
+        admissionNumber: String(payment.admission_number || ''),
+        classLabel: [payment.class_level_name, payment.class_section_name].filter(Boolean).join(' - '),
+        academicYear: String(yearRow?.name || ''),
+        termLabel: String(termRow?.name || ''),
+        payerName: String(guardianRow?.full_name || payment.recorded_by_name || ''),
+        invoiceNumber: String(payment.invoice_number || ''),
+        feeCategory: String(payment.fee_category_label || payment.invoice_description || 'School Tuition & Fees'),
+        description: String(payment.notes || payment.invoice_description || ''),
+        invoiceTotal: Number(payment.invoice_total_amount || 0),
+        previousBalance:
+          payment.previous_balance !== null && payment.previous_balance !== undefined
+            ? Number(payment.previous_balance)
+            : null,
+        remainingBalance:
+          payment.remaining_balance !== null && payment.remaining_balance !== undefined
+            ? Number(payment.remaining_balance)
+            : null,
+        bursarName: String(payment.bursar_signatory_name || ''),
+        bursarTitle: String(payment.bursar_signatory_title || ''),
+        bursarSignatureUrl: String(payment.bursar_signature_data_url || ''),
+        principalName: String(principalSig?.signatory_name || ''),
+        principalTitle: String(principalSig?.official_title || ''),
+        principalSignatureUrl: String(principalSig?.signature_data_url || ''),
+        footerNote: tpl.footer_note || undefined,
+      });
+
+      await writeAuditLog({
+        schoolId: sid,
+        action: 'RECEIPT_PDF_DOWNLOADED',
+        entityType: 'payment',
+        entityId: payment.id,
+        actorUserId: u.id,
+        actorEmail: u.email,
+        actorName: u.displayName,
+        actorRole: u.role,
+        details: `Downloaded official PDF receipt ${payment.receipt_number} (copy #${prevCount}).`,
+      });
+
+      const safeFile = String(payment.receipt_number || 'receipt').replace(/[^a-zA-Z0-9._-]/g, '-');
+      const inline = req.query.inline === '1' || req.query.inline === 'true';
+      res.status(200);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Receipt-Copy-Number', String(prevCount));
+      res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="Receipt-${safeFile}.pdf"`);
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Content-Length', String(pdfBuf.length));
+      res.end(pdfBuf);
     } catch (err) {
       next(err);
     }
