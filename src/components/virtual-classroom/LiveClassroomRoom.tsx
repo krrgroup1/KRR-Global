@@ -114,14 +114,49 @@ const VideoTile: React.FC<{
   badge?: string;
   compact?: boolean;
 }> = ({ stream, name, muted, mirrored, isScreen, isSpeaking, badge, compact }) => {
-  const ref = useRef<HTMLVideoElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [hasLiveVideo, setHasLiveVideo] = useState(false);
+
   useEffect(() => {
-    if (ref.current && stream) {
-      ref.current.srcObject = stream;
-    }
+    const checkVideo = () => {
+      if (!stream) {
+        setHasLiveVideo(false);
+        return;
+      }
+      setHasLiveVideo(stream.getVideoTracks().some((t) => t.enabled && t.readyState === 'live'));
+    };
+    checkVideo();
+    if (!stream) return;
+    const tracks = stream.getTracks();
+    tracks.forEach((tr) => {
+      tr.addEventListener('ended', checkVideo);
+      tr.addEventListener('mute', checkVideo);
+      tr.addEventListener('unmute', checkVideo);
+    });
+    stream.addEventListener('addtrack', checkVideo);
+    stream.addEventListener('removetrack', checkVideo);
+    return () => {
+      tracks.forEach((tr) => {
+        tr.removeEventListener('ended', checkVideo);
+        tr.removeEventListener('mute', checkVideo);
+        tr.removeEventListener('unmute', checkVideo);
+      });
+      stream.removeEventListener('addtrack', checkVideo);
+      stream.removeEventListener('removetrack', checkVideo);
+    };
   }, [stream]);
 
-  const hasVideo = Boolean(stream && stream.getVideoTracks().some((t) => t.enabled && t.readyState !== 'ended'));
+  useEffect(() => {
+    if (videoRef.current && stream && hasLiveVideo) {
+      videoRef.current.srcObject = stream;
+      videoRef.current.play().catch(() => {});
+    }
+    if (audioRef.current && stream && !hasLiveVideo && !muted) {
+      audioRef.current.srcObject = stream;
+      audioRef.current.play().catch(() => {});
+    }
+  }, [stream, hasLiveVideo, muted]);
 
   return (
     <div
@@ -129,9 +164,9 @@ const VideoTile: React.FC<{
         isSpeaking ? 'border-emerald-400 ring-2 ring-emerald-400/50' : 'border-slate-700'
       } ${isScreen ? 'w-full h-full min-h-[320px]' : compact ? 'aspect-video min-h-[110px]' : 'aspect-video min-h-[180px]'}`}
     >
-      {hasVideo ? (
+      {hasLiveVideo ? (
         <video
-          ref={ref}
+          ref={videoRef}
           autoPlay
           playsInline
           muted={muted}
@@ -143,7 +178,7 @@ const VideoTile: React.FC<{
             {(name || 'U').trim().charAt(0).toUpperCase()}
           </div>
           <span className="text-xs font-medium text-slate-300 truncate max-w-[80%]">{name}</span>
-          {stream && <audio ref={ref as any} autoPlay muted={muted} className="hidden" />}
+          {stream && !muted && <audio ref={audioRef} autoPlay playsInline className="hidden" />}
         </div>
       )}
       <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2 pointer-events-none">
@@ -179,6 +214,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
   const [pages, setPages] = useState<VcWhiteboardPage[]>([]);
   const [activePageId, setActivePageId] = useState('');
   const [remoteCursor, setRemoteCursor] = useState<{ userId: string; displayName: string; x: number; y: number; pageId: string } | null>(null);
+  const [remoteLiveStrokes, setRemoteLiveStrokes] = useState<Record<string, { displayName: string; pageId: string; object: VcWhiteboardObject }>>({});
   const [chat, setChat] = useState<any[]>([]);
   const [polls, setPolls] = useState<any[]>([]);
   const [breakouts, setBreakouts] = useState<any[]>([]);
@@ -191,7 +227,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [connectionMode, setConnectionMode] = useState<'connecting' | 'livekit' | 'direct_webrtc' | 'signaling_only'>('connecting');
-  const [wsState, setWsState] = useState<'connecting' | 'ws' | 'sse'>('connecting');
+  const [wsState, setWsState] = useState<'connecting' | 'ws' | 'sse' | 'reconnecting'>('connecting');
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const [micOn, setMicOn] = useState(preJoin.audioEnabled);
@@ -269,13 +305,28 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
   const wsRef = useRef<WebSocket | null>(null);
   const sseRef = useRef<EventSource | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const makingOfferRef = useRef<Map<string, boolean>>(new Map());
+  const ignoreOfferRef = useRef<Map<string, boolean>>(new Map());
+  const strokeClearTimersRef = useRef<Map<string, number>>(new Map());
   const localStreamRef = useRef<MediaStream | null>(null);
   const localScreenRef = useRef<MediaStream | null>(null);
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
   const cursorTimeoutRef = useRef<number | null>(null);
 
+  // Stable refs so WebSocket stays open continuously without teardown/reconnect loops!
+  const connectionModeRef = useRef(connectionMode);
+  const langRef = useRef(lang);
+  const isHostRef = useRef(false);
+  const admissionStatusRef = useRef(admissionStatus);
+  const onlineUsersListRef = useRef<Array<{ userId: string; displayName: string; admissionStatus?: string }>>([]);
+
   const isHost = myRole === 'host' || myRole === 'co_teacher';
   const levelTheme = getLevelTheme(session?.educationLevelCode || 'secondary');
+
+  connectionModeRef.current = connectionMode;
+  langRef.current = lang;
+  isHostRef.current = isHost;
+  admissionStatusRef.current = admissionStatus;
 
   const meParticipant = useMemo(
     () => participants.find((p) => p.user_id === currentUserId),
@@ -316,7 +367,13 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
       setBreakouts(data.breakoutRooms || []);
       setMaterials(data.materials || []);
       setRecordings(data.recordings || []);
-      setActiveStage((cur) => (cur === 'video' && data.session?.activeStage ? data.session.activeStage : cur));
+      const isMeHost = data.myRoleInRoom === 'host' || data.myRoleInRoom === 'co_teacher';
+      if (data.session?.activeStage) {
+        setActiveStage((cur) => (!isMeHost ? data.session.activeStage : cur === 'video' ? data.session.activeStage : cur));
+      }
+      if (Array.isArray(data.onlineUsers)) {
+        onlineUsersListRef.current = data.onlineUsers.filter((u: any) => typeof u === 'object' && u?.userId);
+      }
       const me = (data.participants || []).find((p: VcParticipant) => p.user_id === currentUserId);
       if (me) {
         setAdmissionStatus(me.admission_status);
@@ -387,26 +444,92 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
   const closeAllPeers = useCallback(() => {
     peersRef.current.forEach((pc) => pc.close());
     peersRef.current.clear();
+    makingOfferRef.current.clear();
+    ignoreOfferRef.current.clear();
+  }, []);
+
+  const attachLocalTracksToPeer = useCallback((pc: RTCPeerConnection) => {
+    const existingTrackIds = new Set(
+      pc.getSenders().map((s) => s.track?.id).filter(Boolean) as string[]
+    );
+    let hasAudioSender = pc.getSenders().some((s) => s.track?.kind === 'audio');
+    let hasVideoSender = pc.getSenders().some((s) => s.track?.kind === 'video');
+
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((track) => {
+        if (!existingTrackIds.has(track.id)) {
+          pc.addTrack(track, localStreamRef.current!);
+          if (track.kind === 'audio') hasAudioSender = true;
+          if (track.kind === 'video') hasVideoSender = true;
+        }
+      });
+    }
+    if (localScreenRef.current) {
+      localScreenRef.current.getTracks().forEach((track) => {
+        if (!existingTrackIds.has(track.id)) {
+          pc.addTrack(track, localScreenRef.current!);
+          if (track.kind === 'video') hasVideoSender = true;
+        }
+      });
+    }
+    // Ensure students without a camera/mic can still RECEIVE the teacher's video & audio!
+    const existingTransceivers = pc.getTransceivers();
+    if (!hasAudioSender && !existingTransceivers.some((tr) => tr.receiver.track?.kind === 'audio')) {
+      try {
+        pc.addTransceiver('audio', { direction: 'recvonly' });
+      } catch {
+        // ignore older browsers
+      }
+    }
+    if (!hasVideoSender && !existingTransceivers.some((tr) => tr.receiver.track?.kind === 'video')) {
+      try {
+        pc.addTransceiver('video', { direction: 'recvonly' });
+      } catch {
+        // ignore older browsers
+      }
+    }
   }, []);
 
   const createPeerConnection = useCallback(
-    (peerUserId: string, peerName: string, initiator: boolean) => {
+    (peerUserId: string, peerName: string, shouldOffer: boolean) => {
       const existing = peersRef.current.get(peerUserId);
-      if (existing) return existing;
+      if (existing) {
+        if (shouldOffer && existing.signalingState === 'stable') {
+          attachLocalTracksToPeer(existing);
+        }
+        return existing;
+      }
 
       const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
       peersRef.current.set(peerUserId, pc);
+      makingOfferRef.current.set(peerUserId, false);
+      ignoreOfferRef.current.set(peerUserId, false);
 
-      if (localStreamRef.current) {
-        localStreamRef.current.getTracks().forEach((track) => {
-          pc.addTrack(track, localStreamRef.current!);
-        });
-      }
-      if (localScreenRef.current) {
-        localScreenRef.current.getTracks().forEach((track) => {
-          pc.addTrack(track, localScreenRef.current!);
-        });
-      }
+      const sendOffer = async () => {
+        try {
+          makingOfferRef.current.set(peerUserId, true);
+          await pc.setLocalDescription();
+          if (pc.localDescription) {
+            sendWs({
+              event: 'webrtc:signal',
+              payload: {
+                targetUserId: peerUserId,
+                signal: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
+              },
+            });
+          }
+        } catch {
+          // ignore race
+        } finally {
+          makingOfferRef.current.set(peerUserId, false);
+        }
+      };
+
+      pc.onnegotiationneeded = () => {
+        void sendOffer();
+      };
+
+      attachLocalTracksToPeer(pc);
 
       pc.onicecandidate = (ev) => {
         if (ev.candidate) {
@@ -421,9 +544,12 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
       };
 
       pc.ontrack = (ev) => {
-        const stream = ev.streams[0];
-        if (!stream) return;
-        const isScreenTrack = ev.track.label.toLowerCase().includes('screen');
+        const track = ev.track;
+        const stream = ev.streams[0] || new MediaStream([track]);
+        const isScreenTrack =
+          track.label.toLowerCase().includes('screen') ||
+          track.label.toLowerCase().includes('window') ||
+          track.label.toLowerCase().includes('monitor');
         upsertRemoteStream({
           id: `${peerUserId}_${isScreenTrack ? 'screen' : 'cam'}`,
           name: peerName || 'Participant',
@@ -433,57 +559,115 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
       };
 
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed' || pc.connectionState === 'closed' || pc.connectionState === 'disconnected') {
-          if (pc.connectionState === 'closed' || pc.connectionState === 'failed') {
-            removeRemoteStream(peerUserId);
-            peersRef.current.delete(peerUserId);
-          }
+        if (pc.connectionState === 'closed' || pc.connectionState === 'failed') {
+          removeRemoteStream(peerUserId);
+          peersRef.current.delete(peerUserId);
+          makingOfferRef.current.delete(peerUserId);
+          ignoreOfferRef.current.delete(peerUserId);
         }
       };
 
-      if (initiator) {
-        pc.createOffer()
-          .then((offer) => pc.setLocalDescription(offer).then(() => offer))
-          .then((offer) => {
-            sendWs({
-              event: 'webrtc:signal',
-              payload: {
-                targetUserId: peerUserId,
-                signal: { type: 'offer', sdp: offer.sdp },
-              },
-            });
-          })
-          .catch(() => {});
+      if (shouldOffer && pc.signalingState === 'stable') {
+        void sendOffer();
       }
 
       return pc;
     },
-    [sendWs, upsertRemoteStream, removeRemoteStream]
+    [sendWs, upsertRemoteStream, removeRemoteStream, attachLocalTracksToPeer]
   );
 
-  // Realtime WebSocket (+ SSE fallback) connection
+  const announceReadyAndNegotiate = useCallback(() => {
+    if (connectionModeRef.current === 'livekit' || admissionStatusRef.current !== 'admitted') return;
+    const hasVideo = Boolean(localStreamRef.current?.getVideoTracks().length);
+    const hasAudio = Boolean(localStreamRef.current?.getAudioTracks().length);
+    sendWs({
+      event: 'webrtc:ready',
+      payload: { hasVideo, hasAudio },
+    });
+    // Also proactively negotiate with any admitted peers already connected
+    for (const u of onlineUsersListRef.current) {
+      if (!u.userId || u.userId === currentUserId) continue;
+      if (u.admissionStatus && u.admissionStatus !== 'admitted') continue;
+      if (currentUserId < u.userId) {
+        createPeerConnection(u.userId, u.displayName || 'Participant', true);
+      }
+    }
+  }, [currentUserId, sendWs, createPeerConnection]);
+
+  // Keep handler callbacks in refs so the WebSocket stays connected without teardown churn
+  const loadSnapshotRef = useRef(loadSnapshot);
+  const showToastRef = useRef(showToast);
+  const createPeerRef = useRef(createPeerConnection);
+  const removeRemoteRef = useRef(removeRemoteStream);
+  const closeAllPeersRef = useRef(closeAllPeers);
+  const announceReadyRef = useRef(announceReadyAndNegotiate);
+  const sendWsRef = useRef(sendWs);
+
+  loadSnapshotRef.current = loadSnapshot;
+  showToastRef.current = showToast;
+  createPeerRef.current = createPeerConnection;
+  removeRemoteRef.current = removeRemoteStream;
+  closeAllPeersRef.current = closeAllPeers;
+  announceReadyRef.current = announceReadyAndNegotiate;
+  sendWsRef.current = sendWs;
+
+  // Realtime WebSocket (+ SSE fallback) connection — depends ONLY on sessionId & currentUserId!
   useEffect(() => {
     const token = getApiAuthToken();
     if (!token) return;
     let closed = false;
     let reconnectTimer: number | null = null;
+    let attempt = 0;
 
     const handleRealtimeEvent = (evtType: string, payload: any) => {
       if (!evtType) return;
+      const curLang = langRef.current;
+      const curMode = connectionModeRef.current;
+      const curIsHost = isHostRef.current;
+      const toastFn = showToastRef.current;
+      const reloadFn = loadSnapshotRef.current;
+
       if (evtType === 'presence:sync') {
-        const ids = (payload?.onlineUsers || []).map((u: any) => (typeof u === 'string' ? u : u?.userId)).filter(Boolean);
+        const list = (payload?.onlineUsers || []).filter((u: any) => u && (typeof u === 'string' || u.userId));
+        onlineUsersListRef.current = list.filter((u: any) => typeof u === 'object' && u.userId);
+        const ids = list.map((u: any) => (typeof u === 'string' ? u : u?.userId)).filter(Boolean);
         setOnlineUserIds(new Set(ids));
+      } else if (evtType === 'waiting:joined') {
+        reloadFn();
+        if (curIsHost && payload?.displayName) {
+          toastFn(
+            curLang === 'fr'
+              ? `⏳ ${payload.displayName} attend dans la salle d'attente.`
+              : `⏳ ${payload.displayName} is waiting in the Waiting Room.`
+          );
+          setSideTab('people');
+          setSideOpen(true);
+        }
       } else if (evtType === 'user:joined') {
         if (payload?.userId) {
-          setOnlineUserIds((s) => new Set([...Array.from(s), payload.userId]));
-          loadSnapshot();
-          // Direct WebRTC polite offer when not using LiveKit
-          if (connectionMode === 'direct_webrtc' && payload.userId !== currentUserId && currentUserId < payload.userId) {
-            createPeerConnection(payload.userId, payload.displayName || 'Participant', true);
+          if (Array.isArray(payload.onlineUsers)) {
+            onlineUsersListRef.current = payload.onlineUsers.filter((u: any) => typeof u === 'object' && u.userId);
           }
+          setOnlineUserIds((s) => new Set([...Array.from(s), payload.userId]));
+          reloadFn();
+          if (
+            curMode !== 'livekit' &&
+            admissionStatusRef.current === 'admitted' &&
+            payload.userId !== currentUserId &&
+            (!payload.admissionStatus || payload.admissionStatus === 'admitted') &&
+            currentUserId < payload.userId
+          ) {
+            createPeerRef.current(payload.userId, payload.displayName || 'Participant', true);
+          }
+        }
+      } else if (evtType === 'webrtc:ready' && payload?.userId && payload.userId !== currentUserId) {
+        if (curMode !== 'livekit' && admissionStatusRef.current === 'admitted') {
+          const shouldOffer = currentUserId < payload.userId;
+          createPeerRef.current(payload.userId, payload.displayName || 'Participant', shouldOffer);
         }
       } else if (evtType === 'user:left') {
         if (payload?.userId) {
+          onlineUsersListRef.current = onlineUsersListRef.current.filter((u) => u.userId !== payload.userId);
           setOnlineUserIds((s) => {
             const next = new Set(s);
             next.delete(payload.userId);
@@ -493,32 +677,48 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
           if (pc) {
             pc.close();
             peersRef.current.delete(payload.userId);
+            makingOfferRef.current.delete(payload.userId);
+            ignoreOfferRef.current.delete(payload.userId);
           }
-          removeRemoteStream(payload.userId);
+          removeRemoteRef.current(payload.userId);
         }
       } else if (evtType === 'user:updated') {
-        loadSnapshot();
+        if (Array.isArray(payload?.onlineUsers)) {
+          onlineUsersListRef.current = payload.onlineUsers.filter((u: any) => typeof u === 'object' && u.userId);
+        }
+        reloadFn();
         if (payload?.userId === currentUserId && payload?.action === 'mute') {
           setMicOn(false);
           localStreamRef.current?.getAudioTracks().forEach((tr) => (tr.enabled = false));
-          showToast(lang === 'fr' ? 'Le professeur a coupé votre micro.' : 'Your microphone was muted by the teacher.');
+          toastFn(curLang === 'fr' ? 'Le professeur a coupé votre micro.' : 'Your microphone was muted by the teacher.');
         } else if (payload?.userId === currentUserId && payload?.action === 'block_cam') {
           setCamOn(false);
           localStreamRef.current?.getVideoTracks().forEach((tr) => (tr.enabled = false));
-          showToast(lang === 'fr' ? 'Le professeur a désactivé votre caméra.' : 'Your camera was disabled by the teacher.');
+          toastFn(curLang === 'fr' ? 'Le professeur a désactivé votre caméra.' : 'Your camera was disabled by the teacher.');
         } else if (payload?.userId === currentUserId && (payload?.action === 'remove' || payload?.action === 'ban')) {
           setAdmissionStatus(payload.action === 'ban' ? 'banned' : 'removed');
-          showToast(lang === 'fr' ? 'Vous avez été retiré de la classe.' : 'You were removed from the classroom.');
+          toastFn(curLang === 'fr' ? 'Vous avez été retiré de la classe.' : 'You were removed from the classroom.');
         } else if (payload?.userId === currentUserId && payload?.admissionStatus === 'admitted') {
           setAdmissionStatus('admitted');
+          admissionStatusRef.current = 'admitted';
           apiClient.post(`/vc/sessions/${sessionId}/token`, {}).then((tok) => setMediaBundle(tok)).catch(() => {});
-          showToast(lang === 'fr' ? 'Vous êtes admis en classe.' : 'You have been admitted to the classroom.');
+          toastFn(curLang === 'fr' ? 'Vous êtes admis en classe.' : 'You have been admitted to the classroom.');
+          window.setTimeout(() => announceReadyRef.current(), 600);
+        } else if (
+          payload?.userId !== currentUserId &&
+          payload?.admissionStatus === 'admitted' &&
+          curMode !== 'livekit' &&
+          admissionStatusRef.current === 'admitted' &&
+          currentUserId < payload.userId
+        ) {
+          // A waiting student was just admitted — initiate WebRTC connection right away!
+          createPeerRef.current(payload.userId, payload.displayName || 'Student', true);
         }
       } else if (evtType === 'control:updated' && payload?.session) {
         setSession(payload.session);
         if (payload.session.status === 'ended' || payload.session.status === 'canceled') {
           if (lkRoomRef.current) lkRoomRef.current.disconnect().catch(() => {});
-          closeAllPeers();
+          closeAllPeersRef.current();
           localStreamRef.current?.getTracks().forEach((tr) => tr.stop());
           localScreenRef.current?.getTracks().forEach((tr) => tr.stop());
           setAdmissionStatus('ended');
@@ -534,7 +734,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
           setTimerRemainingSec(diff > 0 ? diff : null);
           setTimerBannerLabel(payload.timerLabel || 'Lesson Timer');
           setTimerIsBreak(Boolean(payload.isBreak));
-          showToast(
+          toastFn(
             payload.isBreak
               ? `☕ ${payload.timerLabel || 'Short Break'}`
               : `⏱ ${payload.timerLabel || 'Timer started'}`
@@ -544,12 +744,51 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
           setTimerBannerLabel('');
           setTimerIsBreak(false);
         }
-      } else if (evtType === 'control:mute_all' && !isHost) {
+      } else if (evtType === 'control:mute_all' && !curIsHost) {
         setMicOn(false);
         localStreamRef.current?.getAudioTracks().forEach((tr) => (tr.enabled = false));
         lkRoomRef.current?.localParticipant.setMicrophoneEnabled(false).catch(() => {});
-        showToast(lang === 'fr' ? 'Tous les micros ont été coupés par le professeur.' : 'Teacher muted all microphones.');
+        toastFn(curLang === 'fr' ? 'Tous les micros ont été coupés par le professeur.' : 'Teacher muted all microphones.');
+      } else if (evtType === 'wb:stroke_preview' && payload?.userId && payload.userId !== currentUserId) {
+        const uid = String(payload.userId);
+        const existingTimer = strokeClearTimersRef.current.get(uid);
+        if (existingTimer) window.clearTimeout(existingTimer);
+        if (payload.done || !payload.object) {
+          setRemoteLiveStrokes((prev) => {
+            if (!prev[uid]) return prev;
+            const copy = { ...prev };
+            delete copy[uid];
+            return copy;
+          });
+        } else {
+          setRemoteLiveStrokes((prev) => ({
+            ...prev,
+            [uid]: {
+              displayName: payload.displayName || 'Teacher',
+              pageId: String(payload.pageId || ''),
+              object: payload.object,
+            },
+          }));
+          // Auto-clear stale preview after 4s in case pointerUp packet was lost
+          const tId = window.setTimeout(() => {
+            setRemoteLiveStrokes((prev) => {
+              if (!prev[uid]) return prev;
+              const copy = { ...prev };
+              delete copy[uid];
+              return copy;
+            });
+          }, 4000);
+          strokeClearTimersRef.current.set(uid, tId);
+        }
       } else if (evtType === 'wb:op' && payload?.pageId) {
+        if (payload.byUserId) {
+          setRemoteLiveStrokes((prev) => {
+            if (!prev[payload.byUserId]) return prev;
+            const copy = { ...prev };
+            delete copy[payload.byUserId];
+            return copy;
+          });
+        }
         setPages((prev) =>
           prev.map((pg) => {
             if (pg.id !== payload.pageId) return pg;
@@ -587,6 +826,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
         );
       } else if (evtType === 'wb:page_added' && payload?.page) {
         setPages((prev) => (prev.some((p) => p.id === payload.page.id) ? prev : [...prev, payload.page]));
+        if (payload.activeBoardPageId) setActivePageId(payload.activeBoardPageId);
       } else if (evtType === 'wb:page_updated' && payload?.page) {
         setPages((prev) => prev.map((p) => (p.id === payload.page.id ? payload.page : p)));
       } else if (evtType === 'wb:pages_reordered' && Array.isArray(payload?.pages)) {
@@ -597,25 +837,25 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
       } else if (evtType === 'wb:restored' && Array.isArray(payload?.pages)) {
         setPages(payload.pages);
         if (payload.activeBoardPageId) setActivePageId(payload.activeBoardPageId);
-        showToast(lang === 'fr' ? 'Tableau restauré par le professeur.' : `Teacher loaded saved board: ${payload.title || ''}`);
+        toastFn(curLang === 'fr' ? 'Tableau restauré par le professeur.' : `Teacher loaded saved board: ${payload.title || ''}`);
       } else if (evtType === 'wb:permission_bulk') {
         setParticipants((prev) =>
           prev.map((p) => (p.role_in_room === 'student' ? { ...p, canDraw: Boolean(payload.canDraw) } : p))
         );
-        showToast(
+        toastFn(
           payload.canDraw
-            ? lang === 'fr' ? 'Tableau ouvert à toute la classe.' : 'Collaborative whiteboard enabled for all students.'
-            : lang === 'fr' ? 'Tableau verrouillé (professeur seul).' : 'Whiteboard locked to teacher only.'
+            ? curLang === 'fr' ? 'Tableau ouvert à toute la classe.' : 'Collaborative whiteboard enabled for all students.'
+            : curLang === 'fr' ? 'Tableau verrouillé (professeur seul).' : 'Whiteboard locked to teacher only.'
         );
       } else if (evtType === 'wb:permission' && payload?.userId) {
         setParticipants((prev) =>
           prev.map((p) => (p.user_id === payload.userId ? { ...p, canDraw: Boolean(payload.canDraw) } : p))
         );
         if (payload.userId === currentUserId) {
-          showToast(
+          toastFn(
             payload.canDraw
-              ? lang === 'fr' ? 'Vous pouvez maintenant écrire au tableau.' : 'Teacher allowed you to draw on the whiteboard.'
-              : lang === 'fr' ? 'Accès au tableau retiré.' : 'Whiteboard drawing permission revoked.'
+              ? curLang === 'fr' ? 'Vous pouvez maintenant écrire au tableau.' : 'Teacher allowed you to draw on the whiteboard.'
+              : curLang === 'fr' ? 'Accès au tableau retiré.' : 'Whiteboard drawing permission revoked.'
           );
         }
       } else if (evtType === 'wb:cursor' && payload?.userId && payload.userId !== currentUserId) {
@@ -629,11 +869,11 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
       } else if (evtType === 'chat:delete' && payload?.msgId) {
         setChat((prev) => prev.filter((m) => m.id !== payload.msgId));
       } else if (evtType === 'hand:updated') {
-        loadSnapshot();
+        reloadFn();
       } else if (evtType === 'poll:opened' && payload?.poll) {
         setPolls((prev) => (prev.some((p) => p.id === payload.poll.id) ? prev : [payload.poll, ...prev]));
         setSideTab('polls');
-        showToast(lang === 'fr' ? 'Nouveau sondage lancé !' : 'New live poll/quiz opened!');
+        toastFn(curLang === 'fr' ? 'Nouveau sondage lancé !' : 'New live poll/quiz opened!');
       } else if (evtType === 'poll:response_count' && payload?.pollId) {
         setPolls((prev) =>
           prev.map((p) =>
@@ -648,40 +888,57 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
         setBreakouts(payload.breakoutRooms);
         setSideTab('breakouts');
       } else if (evtType === 'breakout:broadcast' && payload?.message) {
-        showToast(`📢 ${payload.from || 'Teacher'}: ${payload.message}`);
+        toastFn(`📢 ${payload.from || 'Teacher'}: ${payload.message}`);
       } else if (evtType === 'breakout:recall') {
         setBreakouts([]);
         setActiveBreakoutId('');
-        showToast(lang === 'fr' ? 'Retour dans la salle principale.' : 'Teacher recalled everyone to the main room.');
+        toastFn(curLang === 'fr' ? 'Retour dans la salle principale.' : 'Teacher recalled everyone to the main room.');
       } else if (evtType === 'recording:status') {
         setIsRecordingActive(payload?.status === 'recording' || payload?.status === 'starting');
-        loadSnapshot();
+        reloadFn();
       } else if (evtType === 'material:added' && payload?.material) {
         setMaterials((prev) => (prev.some((m) => m.id === payload.material.id) ? prev : [payload.material, ...prev]));
-        showToast(lang === 'fr' ? 'Nouveau support ajouté.' : 'New lesson material shared.');
+        toastFn(curLang === 'fr' ? 'Nouveau support ajouté.' : 'New lesson material shared.');
       } else if (evtType === 'webrtc:signal' && payload?.fromUserId && payload?.signal) {
-        const fromId = payload.fromUserId;
+        const fromId = String(payload.fromUserId);
         const sig = payload.signal;
-        const pc = createPeerConnection(fromId, payload.fromName || 'Participant', false);
-        if (sig.type === 'offer' && sig.sdp) {
-          pc.setRemoteDescription({ type: 'offer', sdp: sig.sdp })
-            .then(() => pc.createAnswer())
-            .then((ans) => pc.setLocalDescription(ans).then(() => ans))
-            .then((ans) => {
-              sendWs({
-                event: 'webrtc:signal',
-                payload: {
-                  targetUserId: fromId,
-                  signal: { type: 'answer', sdp: ans.sdp },
-                },
-              });
-            })
-            .catch(() => {});
-        } else if (sig.type === 'answer' && sig.sdp) {
-          pc.setRemoteDescription({ type: 'answer', sdp: sig.sdp }).catch(() => {});
-        } else if (sig.type === 'candidate' && sig.candidate) {
-          pc.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(() => {});
-        }
+        const polite = currentUserId < fromId;
+        const pc = createPeerRef.current(fromId, payload.fromName || payload.fromDisplayName || 'Participant', false);
+        (async () => {
+          try {
+            if (sig.type === 'offer' && sig.sdp) {
+              const offerCollision = Boolean(makingOfferRef.current.get(fromId)) || pc.signalingState !== 'stable';
+              const ignoring = !polite && offerCollision;
+              ignoreOfferRef.current.set(fromId, ignoring);
+              if (ignoring) return;
+              await pc.setRemoteDescription({ type: 'offer', sdp: sig.sdp });
+              await pc.setLocalDescription();
+              if (pc.localDescription) {
+                sendWsRef.current({
+                  event: 'webrtc:signal',
+                  payload: {
+                    targetUserId: fromId,
+                    signal: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
+                  },
+                });
+              }
+            } else if (sig.type === 'answer' && sig.sdp) {
+              if (pc.signalingState === 'have-local-offer') {
+                await pc.setRemoteDescription({ type: 'answer', sdp: sig.sdp });
+              }
+            } else if (sig.type === 'candidate' && sig.candidate) {
+              try {
+                await pc.addIceCandidate(new RTCIceCandidate(sig.candidate));
+              } catch {
+                if (!ignoreOfferRef.current.get(fromId)) {
+                  // ignore benign ICE race
+                }
+              }
+            }
+          } catch {
+            // ignore transient signaling race
+          }
+        })();
       }
     };
 
@@ -711,10 +968,15 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
         wsRef.current = ws;
         ws.onopen = () => {
           if (closed) return;
+          attempt = 0;
           setWsState('ws');
           if (sseRef.current) {
             sseRef.current.close();
             sseRef.current = null;
+          }
+          // Re-announce media readiness on every open/reconnect so peers always see each other
+          if (admissionStatusRef.current === 'admitted' && connectionModeRef.current !== 'livekit') {
+            window.setTimeout(() => announceReadyRef.current(), 400);
           }
         };
         ws.onmessage = (e) => {
@@ -731,8 +993,10 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
         ws.onclose = () => {
           wsRef.current = null;
           if (!closed) {
+            setWsState('reconnecting');
             startSseFallback();
-            reconnectTimer = window.setTimeout(connectWs, 5000);
+            const delay = Math.min(8000, 1200 * Math.pow(1.5, attempt++));
+            reconnectTimer = window.setTimeout(connectWs, delay);
           }
         };
       } catch {
@@ -745,12 +1009,14 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
     return () => {
       closed = true;
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      strokeClearTimersRef.current.forEach((tId) => window.clearTimeout(tId));
+      strokeClearTimersRef.current.clear();
       if (wsRef.current) wsRef.current.close();
       if (sseRef.current) sseRef.current.close();
       wsRef.current = null;
       sseRef.current = null;
     };
-  }, [sessionId, currentUserId, isHost, lang, loadSnapshot, showToast, connectionMode, createPeerConnection, removeRemoteStream, sendWs]);
+  }, [sessionId, currentUserId]);
 
   // Connect media engine (LiveKit SFU when configured, else direct WebRTC mesh fallback)
   useEffect(() => {
@@ -861,38 +1127,62 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
     };
 
     const startDirectWebRtc = async () => {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setConnectionMode('signaling_only');
+      // Always enter direct_webrtc mode even if user has no webcam or denies permissions,
+      // so students can STILL see and hear the teacher via receive-only PeerConnection!
+      let stream: MediaStream | null = null;
+      if (navigator.mediaDevices?.getUserMedia) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              deviceId: preJoin.audioDeviceId ? { exact: preJoin.audioDeviceId } : undefined,
+              noiseSuppression: preJoin.noiseSuppression,
+              echoCancellation: true,
+            },
+            video:
+              preJoin.videoEnabled && bandwidthMode !== 'audio_only'
+                ? {
+                    deviceId: preJoin.videoDeviceId ? { exact: preJoin.videoDeviceId } : undefined,
+                    width: { ideal: bandwidthMode === 'low' ? 426 : 640 },
+                    height: { ideal: bandwidthMode === 'low' ? 240 : 360 },
+                    frameRate: { max: bandwidthMode === 'low' ? 15 : 24 },
+                  }
+                : false,
+          });
+        } catch {
+          // Audio-only fallback when camera is busy/missing/denied
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: {
+                noiseSuppression: preJoin.noiseSuppression,
+                echoCancellation: true,
+              },
+              video: false,
+            });
+            setCamOn(false);
+          } catch {
+            // Receive-only viewer fallback (still receives teacher's live video/audio!)
+            stream = new MediaStream();
+            setMicOn(false);
+            setCamOn(false);
+          }
+        }
+      } else {
+        stream = new MediaStream();
+        setMicOn(false);
+        setCamOn(false);
+      }
+
+      if (!active) {
+        stream.getTracks().forEach((tr) => tr.stop());
         return;
       }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            deviceId: preJoin.audioDeviceId ? { exact: preJoin.audioDeviceId } : undefined,
-            noiseSuppression: preJoin.noiseSuppression,
-            echoCancellation: true,
-          },
-          video:
-            preJoin.videoEnabled && bandwidthMode !== 'audio_only'
-              ? {
-                  deviceId: preJoin.videoDeviceId ? { exact: preJoin.videoDeviceId } : undefined,
-                  width: { ideal: bandwidthMode === 'low' ? 426 : 640 },
-                  height: { ideal: bandwidthMode === 'low' ? 240 : 360 },
-                  frameRate: { max: bandwidthMode === 'low' ? 15 : 24 },
-                }
-              : false,
-        });
-        if (!active) {
-          stream.getTracks().forEach((tr) => tr.stop());
-          return;
-        }
-        stream.getAudioTracks().forEach((tr) => (tr.enabled = preJoin.audioEnabled));
-        localStreamRef.current = stream;
-        setLocalStream(stream);
-        setConnectionMode('direct_webrtc');
-      } catch {
-        setConnectionMode('signaling_only');
-      }
+      stream.getAudioTracks().forEach((tr) => (tr.enabled = preJoin.audioEnabled));
+      localStreamRef.current = stream;
+      setLocalStream(stream);
+      setConnectionMode('direct_webrtc');
+      connectionModeRef.current = 'direct_webrtc';
+      // Immediately announce readiness & connect to all already-admitted peers!
+      window.setTimeout(() => announceReadyRef.current(), 250);
     };
 
     (async () => {
@@ -1102,6 +1392,9 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
         peersRef.current.forEach((pc) => {
           scr.getTracks().forEach((tr) => pc.addTrack(tr, scr));
         });
+        if (isHost) {
+          apiClient.patch(`/vc/sessions/${sessionId}/controls`, { activeStage: 'screen' }).catch(() => {});
+        }
         showToast(
           lang === 'fr'
             ? "Partage d'écran démarré (l'audio d'onglet dépend du navigateur)."
@@ -1161,6 +1454,21 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
       loadSnapshot();
     } catch (err: any) {
       showToast(err?.message || 'Action failed.');
+    }
+  };
+
+  const handleAdmitAll = async () => {
+    try {
+      const res = await apiClient.post(`/vc/sessions/${sessionId}/admit-all`, {});
+      const count = Number(res?.admittedCount || 0);
+      showToast(
+        lang === 'fr'
+          ? `${count} élève(s) admis en classe.`
+          : `Admitted ${count} waiting student(s).`
+      );
+      loadSnapshot();
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to admit waiting students.');
     }
   };
 
@@ -1474,12 +1782,10 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
       <div className="fixed inset-0 z-50 bg-slate-950 text-white flex items-center justify-center p-4">
         <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 text-center space-y-4">
           <Check className="w-10 h-10 text-emerald-400 mx-auto" />
-          <h2 className="text-xl font-bold">This Class Has Ended</h2>
-          <p className="text-sm text-slate-300">
-            The teacher has ended this virtual lesson. Attendance has been recorded and you can return to your portal.
-          </p>
+          <h2 className="text-xl font-bold">{t.classEndedTitle}</h2>
+          <p className="text-sm text-slate-300">{t.classEndedDesc}</p>
           <button type="button" onClick={onExit} className="min-h-[42px] px-6 rounded-xl bg-white text-slate-900 font-bold cursor-pointer">
-            Back to Portal
+            {t.backToPortal}
           </button>
         </div>
       </div>
@@ -1491,10 +1797,10 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
       <div className="fixed inset-0 z-50 bg-slate-950 text-white flex items-center justify-center p-4">
         <div className="bg-slate-900 border border-rose-700 rounded-2xl max-w-md w-full p-6 text-center space-y-4">
           <ShieldAlert className="w-10 h-10 text-rose-400 mx-auto" />
-          <h2 className="text-xl font-bold">Removed from Classroom</h2>
-          <p className="text-sm text-slate-300">Your teacher has ended your access to this session.</p>
+          <h2 className="text-xl font-bold">{t.removedTitle}</h2>
+          <p className="text-sm text-slate-300">{t.removedDesc}</p>
           <button type="button" onClick={onExit} className="min-h-[42px] px-6 rounded-xl bg-white text-slate-900 font-bold cursor-pointer">
-            Back to Dashboard
+            {t.backToPortal}
           </button>
         </div>
       </div>
@@ -1607,9 +1913,9 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
             type="button"
             onClick={handleReconnect}
             className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 hover:bg-slate-700 cursor-pointer"
-            title="Reconnect audio/sync"
+            title={t.refreshSync}
           >
-            <RefreshCw className="w-3.5 h-3.5 text-slate-300" />
+            <RefreshCw className={`w-3.5 h-3.5 text-slate-300 ${wsState === 'reconnecting' ? 'animate-spin text-amber-300' : ''}`} />
           </button>
 
           <button
@@ -1623,22 +1929,32 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
 
           <span
             title={
-              connectionMode === 'livekit'
-                ? 'LiveKit SFU Encrypted Video'
+              wsState === 'reconnecting'
+                ? t.reconnecting
+                : connectionMode === 'livekit'
+                ? t.livekitHdMode
                 : connectionMode === 'direct_webrtc'
-                ? 'Direct WebRTC P2P mode — configure LiveKit in Super Admin for large classes & cloud recording'
-                : 'Signaling-only mode'
+                ? t.directVideoMode
+                : t.boardChatMode
             }
             className={`hidden sm:inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-lg border ${
-              connectionMode === 'livekit'
+              wsState === 'reconnecting'
+                ? 'border-amber-500 text-amber-200 bg-amber-950/60'
+                : connectionMode === 'livekit'
                 ? 'border-emerald-600 text-emerald-300 bg-emerald-950/50'
                 : connectionMode === 'direct_webrtc'
-                ? 'border-amber-500 text-amber-200 bg-amber-950/40'
+                ? 'border-emerald-500/70 text-emerald-200 bg-emerald-950/40'
                 : 'border-slate-600 text-slate-300 bg-slate-800'
             }`}
           >
             <Wifi className="w-3 h-3" />
-            {connectionMode === 'livekit' ? 'SFU' : connectionMode === 'direct_webrtc' ? 'WebRTC' : 'Chat/Board'}
+            {wsState === 'reconnecting'
+              ? t.reconnecting
+              : connectionMode === 'livekit'
+              ? t.livekitHdMode
+              : connectionMode === 'direct_webrtc'
+              ? t.directVideoMode
+              : t.boardChatMode}
             {wsState === 'sse' ? ' (SSE)' : ''}
           </span>
           <button
@@ -1656,10 +1972,46 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
             onClick={() => setSideOpen((v) => !v)}
             className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold cursor-pointer"
           >
-            {sideOpen ? 'Hide Panel' : 'Panel'}
+            {sideOpen ? t.hidePanel : t.showPanel}
           </button>
         </div>
       </header>
+
+      {/* Unmissable Waiting Room Alert Banner for Hosts */}
+      {isHost && participants.some((p) => p.admission_status === 'waiting') && (
+        <div className="bg-amber-500 text-slate-950 px-4 py-2 text-xs font-bold flex flex-wrap items-center justify-between gap-2 shrink-0 shadow">
+          <div className="flex items-center gap-2">
+            <UserCheck className="w-4 h-4 shrink-0" />
+            <span>
+              {participants.filter((p) => p.admission_status === 'waiting').length} {t.waitingNoticeHost}:{' '}
+              {participants
+                .filter((p) => p.admission_status === 'waiting')
+                .slice(0, 3)
+                .map((p) => p.display_name)
+                .join(', ')}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSideTab('people');
+                setSideOpen(true);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-slate-950/15 hover:bg-slate-950/25 cursor-pointer"
+            >
+              {t.waitingRoom}
+            </button>
+            <button
+              type="button"
+              onClick={handleAdmitAll}
+              className="px-3 py-1 rounded-lg bg-slate-950 text-white hover:bg-slate-800 cursor-pointer"
+            >
+              {t.admitAll}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Synced Shared Timer / Break Banner */}
       {timerRemainingSec !== null && (
@@ -1767,7 +2119,11 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                 }}
                 onBoardModeChange={handleBoardModeChange}
                 remoteCursor={remoteCursor}
+                remoteLiveStrokes={remoteLiveStrokes}
                 onSendCursor={(x, y, pageId) => sendWs({ event: 'wb:cursor', payload: { x, y, pageId } })}
+                onSendStrokePreview={(pageId, object, done) =>
+                  sendWs({ event: 'wb:stroke_preview', payload: { pageId, object, done: Boolean(done) } })
+                }
               />
             </div>
           ) : activeStage === 'screen' ? (
@@ -1778,7 +2134,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                   onClick={() => setHideVideoStrip((v) => !v)}
                   className="absolute top-2 right-2 z-10 px-2.5 py-1 rounded bg-slate-900/80 border border-slate-700 text-[10px] font-semibold cursor-pointer"
                 >
-                  {hideVideoStrip ? 'Show Cameras' : 'Hide Cameras'}
+                  {hideVideoStrip ? t.showCameras : t.hideCameras}
                 </button>
                 {localScreenStream ? (
                   <VideoTile stream={localScreenStream} name="Your Screen" muted isScreen badge="Sharing" />
@@ -1787,8 +2143,8 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                 ) : (
                   <div className="text-center text-slate-400 space-y-2 p-6">
                     <Monitor className="w-12 h-12 mx-auto text-slate-600" />
-                    <p className="text-sm font-semibold">No screen is currently being shared.</p>
-                    <p className="text-xs text-slate-500">Click Share Screen below to present slides, PDFs, or exercises. Tab audio depends on browser support.</p>
+                    <p className="text-sm font-semibold">{t.noScreenShared}</p>
+                    <p className="text-xs text-slate-500">{t.screenShareHint}</p>
                   </div>
                 )}
               </div>
@@ -1885,8 +2241,8 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                   <Users className="w-8 h-8 mb-2 text-slate-600" />
                   <p className="text-xs font-semibold">
                     {onlineUserIds.size > 1
-                      ? `${onlineUserIds.size} participants connected via chat/board.`
-                      : 'Waiting for other participants to join...'}
+                      ? `${onlineUserIds.size} ${t.connected.toLowerCase()} (${t.boardChatMode}).`
+                      : t.waitingForOthers}
                   </p>
                 </div>
               )}
@@ -1899,7 +2255,13 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
           <aside className="w-full sm:w-80 lg:w-96 bg-slate-900 border-l border-slate-800 flex flex-col shrink-0 absolute sm:relative inset-y-14 sm:inset-auto right-0 z-30">
             <div className="flex border-b border-slate-800 overflow-x-auto">
               {([
-                ['people', Users, t.people, raisedHandParticipants.length || undefined],
+                [
+                  'people',
+                  Users,
+                  t.people,
+                  (isHost ? participants.filter((p) => p.admission_status === 'waiting').length : 0) +
+                    raisedHandParticipants.length || undefined,
+                ],
                 ['chat', MessageSquare, t.chat, undefined],
                 ['polls', BarChart3, t.polls, undefined],
                 ['breakouts', Layers, t.breakouts, undefined],
@@ -1933,7 +2295,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                 <>
                   {isHost && (
                     <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-2.5 space-y-2">
-                      <div className="font-bold text-slate-200">Host Permissions</div>
+                      <div className="font-bold text-slate-200">{t.hostPermissions}</div>
                       <div className="grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
@@ -2002,7 +2364,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                     <div className="bg-amber-950/50 border border-amber-700/70 rounded-xl p-2.5 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="font-bold text-amber-300 flex items-center gap-1.5">
-                          <Hand className="w-3.5 h-3.5" /> Hand Queue ({raisedHandParticipants.length})
+                          <Hand className="w-3.5 h-3.5" /> {t.handQueue} ({raisedHandParticipants.length})
                         </div>
                         {isHost && (
                           <button
@@ -2023,7 +2385,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                               onClick={() => handleModerate(p.user_id, 'unmute')}
                               className="px-2 py-0.5 rounded bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
                             >
-                              Allow Speak
+                              {t.allowSpeak}
                             </button>
                           )}
                         </div>
@@ -2033,7 +2395,18 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
 
                   {isHost && participants.some((p) => p.admission_status === 'waiting') && (
                     <div className="bg-blue-950/50 border border-blue-700 rounded-xl p-2.5 space-y-1.5">
-                      <div className="font-bold text-blue-300">{t.waitingRoom}</div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-bold text-blue-300">
+                          {t.waitingRoom} ({participants.filter((p) => p.admission_status === 'waiting').length})
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleAdmitAll}
+                          className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer"
+                        >
+                          {t.admitAll}
+                        </button>
+                      </div>
                       {participants
                         .filter((p) => p.admission_status === 'waiting')
                         .map((p) => (
@@ -2044,7 +2417,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                                 {t.admit}
                               </button>
                               <button type="button" onClick={() => handleModerate(p.user_id, 'remove')} className="px-2 py-0.5 rounded bg-rose-700 text-white font-bold cursor-pointer">
-                                Deny
+                                {t.deny}
                               </button>
                             </div>
                           </div>
@@ -2145,7 +2518,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
               {sideTab === 'chat' && (
                 <div className="flex flex-col h-full gap-2">
                   <div className="flex-1 space-y-2 overflow-y-auto pr-1">
-                    {chat.length === 0 && <p className="text-slate-500 text-center py-6">No messages yet.</p>}
+                    {chat.length === 0 && <p className="text-slate-500 text-center py-6">{t.noMessagesYet}</p>}
                     {chat.map((m) => (
                       <div key={m.id} className={`rounded-xl p-2 border ${m.recipient_user_id ? 'bg-purple-950/40 border-purple-700' : m.isQuestion ? 'bg-amber-950/30 border-amber-700/70' : 'bg-slate-800/80 border-slate-700'}`}>
                         <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
@@ -2195,7 +2568,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                         onChange={(e) => setChatRecipient(e.target.value)}
                         className="bg-slate-800 border border-slate-700 rounded px-1.5 py-1 text-slate-200 flex-1"
                       >
-                        <option value="">Everyone</option>
+                        <option value="">{t.everyone}</option>
                         {participants
                           .filter((p) => p.user_id !== currentUserId)
                           .map((p) => (
@@ -2216,7 +2589,7 @@ export const LiveClassroomRoom: React.FC<LiveClassroomRoomProps> = ({
                         onChange={(e) => setChatInput(e.target.value)}
                         onKeyDown={(e) => e.key === 'Enter' && handleSendChat()}
                         disabled={!isHost && !session?.chatEnabled}
-                        placeholder={!isHost && !session?.chatEnabled ? 'Chat paused by teacher' : 'Type a message...'}
+                        placeholder={!isHost && !session?.chatEnabled ? t.chatPaused : t.typeMessage}
                         className="flex-1 bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white"
                       />
                       <button type="button" onClick={handleSendChat} className="px-3 rounded-lg bg-blue-600 text-white cursor-pointer">

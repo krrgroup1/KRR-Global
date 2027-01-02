@@ -32,6 +32,8 @@ import {
 import {
   broadcastToSession,
   getOnlineUsersInSession,
+  markUserRemovedInSession,
+  markUsersAdmittedInSession,
   registerSseClient,
 } from './services/vcRealtimeHub.ts';
 
@@ -71,6 +73,128 @@ function resolveSchoolId(req: Request): string {
 function csvCell(v: unknown): string {
   const s = String(v ?? '');
   return `"${s.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Resolves all invited student IDs (both students.id and students.user_id) plus
+ * active students enrolled in the target class/section, and writes targeted
+ * in-app notifications using the real `notifications` table columns.
+ */
+async function notifyInvitedStudents(
+  sess: any,
+  actorName: string,
+  kind: 'scheduled' | 'started' | 'resumed'
+): Promise<number> {
+  if (!sess?.school_id) return 0;
+  try {
+    const invitedIds = safeJson<string[]>(sess.invited_student_ids_json, []).filter(Boolean);
+    const targetUserIds = new Set<string>();
+    const studentRowIds = new Set<string>();
+
+    // 1. Resolve explicitly selected/invited student IDs (could be students.id OR users.id)
+    if (invitedIds.length > 0) {
+      const slice = invitedIds.slice(0, 400);
+      const ph = slice.map(() => '?').join(', ');
+      const matchedStudents = await dbQueryAll<{ id: string; user_id: string }>(
+        `SELECT id, user_id FROM students WHERE school_id = ? AND (id IN (${ph}) OR user_id IN (${ph}))`,
+        [sess.school_id, ...slice, ...slice]
+      ).catch(() => []);
+      for (const s of matchedStudents) {
+        if (s.id) studentRowIds.add(s.id);
+        if (s.user_id) targetUserIds.add(s.user_id);
+      }
+      const matchedUsers = await dbQueryAll<{ id: string }>(
+        `SELECT id FROM users WHERE school_id = ? AND status = 'active' AND id IN (${ph})`,
+        [sess.school_id, ...slice]
+      ).catch(() => []);
+      for (const u of matchedUsers) {
+        if (u.id) targetUserIds.add(u.id);
+      }
+    }
+
+    // 2. Also include active students enrolled in the selected class/section (for official classes)
+    if (sess.room_type !== 'student_study' && (sess.class_section_id || sess.class_level_id)) {
+      const enrolled = await dbQueryAll<{ id: string; user_id: string }>(
+        `SELECT id, user_id FROM students
+         WHERE school_id = ? AND status = 'active'
+           AND ((? != '' AND class_section_id = ?) OR (? = '' AND ? != '' AND class_level_id = ?))
+         LIMIT 500`,
+        [
+          sess.school_id,
+          sess.class_section_id || '',
+          sess.class_section_id || '',
+          sess.class_section_id || '',
+          sess.class_level_id || '',
+          sess.class_level_id || '',
+        ]
+      ).catch(() => []);
+      for (const s of enrolled) {
+        if (s.id) studentRowIds.add(s.id);
+        if (s.user_id) targetUserIds.add(s.user_id);
+      }
+    }
+
+    // Don't notify the teacher who triggered it
+    if (sess.teacher_user_id) targetUserIds.delete(sess.teacher_user_id);
+
+    const nowIso = new Date().toISOString();
+    const classLabel = [sess.subject_name, sess.class_level_name, sess.class_section_name]
+      .filter(Boolean)
+      .join(' · ');
+    const isLive = kind === 'started' || kind === 'resumed';
+    const title = isLive
+      ? `LIVE NOW: ${sess.title} / EN DIRECT : ${sess.title}`
+      : `Class Scheduled: ${sess.title} / Cours planifié : ${sess.title}`;
+    const message = isLive
+      ? `${actorName} has started "${sess.title}"${classLabel ? ` (${classLabel})` : ''}. Open Virtual Classroom now to join! / ${actorName} a démarré le cours. Ouvrez la Classe Virtuelle pour rejoindre.`
+      : `${actorName} scheduled "${sess.title}"${classLabel ? ` (${classLabel})` : ''}. Join code: ${sess.join_code || ''}`;
+
+    let sentCount = 0;
+    const targetList = Array.from(targetUserIds).slice(0, 500);
+    for (const uid of targetList) {
+      const notifId = `ntf_vc_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      await dbExecute(
+        `INSERT INTO notifications (id, school_id, target_user_id, target_role, title, message, category, is_read, created_at)
+         VALUES (?, ?, ?, 'student', ?, ?, 'virtual_classroom', 0, ?)`,
+        [notifId, sess.school_id, uid, title, message, nowIso]
+      ).catch(() => {});
+      sentCount++;
+    }
+
+    // Also notify a broad student role fallback when a school-wide room has no explicit students
+    if (sentCount === 0 && sess.room_type !== 'student_study') {
+      const notifId = `ntf_vc_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      await dbExecute(
+        `INSERT INTO notifications (id, school_id, target_user_id, target_role, title, message, category, is_read, created_at)
+         VALUES (?, ?, NULL, 'student', ?, ?, 'virtual_classroom', 0, ?)`,
+        [notifId, sess.school_id, title, message, nowIso]
+      ).catch(() => {});
+      sentCount++;
+    }
+
+    // When a class starts live, also insert a lightweight alert for parents/guardians of invited students
+    if (isLive && studentRowIds.size > 0) {
+      const sIds = Array.from(studentRowIds).slice(0, 300);
+      const ph = sIds.map(() => '?').join(', ');
+      const guardianLinks = await dbQueryAll<{ guardian_user_id: string }>(
+        `SELECT DISTINCT guardian_user_id FROM student_guardians WHERE school_id = ? AND student_id IN (${ph}) AND guardian_user_id IS NOT NULL`,
+        [sess.school_id, ...sIds]
+      ).catch(() => []);
+      for (const g of guardianLinks) {
+        if (!g.guardian_user_id) continue;
+        const notifId = `ntf_vcg_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        await dbExecute(
+          `INSERT INTO notifications (id, school_id, target_user_id, target_role, title, message, category, is_read, created_at)
+           VALUES (?, ?, ?, 'guardian', ?, ?, 'virtual_classroom', 0, ?)`,
+          [notifId, sess.school_id, g.guardian_user_id, title, message, nowIso]
+        ).catch(() => {});
+      }
+    }
+
+    return sentCount;
+  } catch {
+    return 0;
+  }
 }
 
 function mapSessionRow(row: any) {
@@ -809,20 +933,17 @@ export function buildVirtualClassroomRouter(): Router {
       if (savedRow) createdSessions.push(mapSessionRow(savedRow));
     }
 
-    // Create in-app notification for school community
-    const notifId = `ntf_vc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-    await dbExecute(
-      `INSERT INTO notifications (id, school_id, user_id, title, message, type, is_read, created_at)
-       VALUES (?, ?, ?, ?, ?, 'virtual_classroom', 0, ?)`,
-      [
-        notifId,
-        schoolId,
-        null,
-        startNow ? `Live Class Started: ${title}` : `Online Class Scheduled: ${title}`,
-        `${req.auth!.user.display_name || 'Teacher'} ${startNow ? 'started' : 'scheduled'} "${title}" (${subjectName || levelCode}${classLevelName ? ` · ${classLevelName}` : ''}).`,
-        new Date().toISOString(),
-      ]
-    ).catch(() => {});
+    // Create targeted in-app notifications for all selected/enrolled students (using real schema columns!)
+    if (createdSessions[0]) {
+      const firstRow = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [createdSessions[0].id]);
+      if (firstRow) {
+        await notifyInvitedStudents(
+          firstRow,
+          req.auth!.user.display_name || req.auth!.user.email || 'Teacher',
+          startNow ? 'started' : 'scheduled'
+        );
+      }
+    }
 
     // Optional email notice if SMTP is configured and requested
     if (body.sendEmailReminder && invitedStudentIds.length > 0) {
@@ -1059,6 +1180,18 @@ export function buildVirtualClassroomRouter(): Router {
       }
 
       const updated = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [sess.id]);
+      if (updated && (action === 'start' || action === 'resume')) {
+        const notifiedCount = await notifyInvitedStudents(
+          updated,
+          req.auth!.user.display_name || req.auth!.user.email || 'Teacher',
+          action === 'start' ? 'started' : 'resumed'
+        );
+        broadcastToSession(sess.id, 'session:started', {
+          action,
+          notifiedCount,
+          session: mapSessionRow(updated),
+        });
+      }
       broadcastToSession(sess.id, 'control:updated', {
         action,
         status: nextStatus,
@@ -1354,6 +1487,15 @@ export function buildVirtualClassroomRouter(): Router {
     res.flushHeaders?.();
     res.write(`event: vc\ndata: ${JSON.stringify({ event: 'presence:sync', payload: { onlineUsers: getOnlineUsersInSession(sess.id) } })}\n\n`);
 
+    const pRow = await dbQueryOne<any>(
+      `SELECT admission_status, current_breakout_id FROM vc_participants WHERE session_id = ? AND user_id = ?`,
+      [sess.id, req.auth!.user.id]
+    ).catch(() => null);
+    const sseAdmissionStatus: 'waiting' | 'admitted' =
+      isHostRole(myRole) || pRow?.admission_status === 'admitted' || !sess.waiting_room_enabled
+        ? 'admitted'
+        : 'waiting';
+
     const detach = registerSseClient({
       res,
       sessionId: sess.id,
@@ -1361,6 +1503,8 @@ export function buildVirtualClassroomRouter(): Router {
       userId: req.auth!.user.id,
       displayName: req.auth!.user.display_name || req.auth!.user.email,
       roleInRoom: myRole,
+      admissionStatus: sseAdmissionStatus,
+      breakoutId: String(pRow?.current_breakout_id || ''),
     });
     req.on('close', detach);
   });
@@ -1546,13 +1690,16 @@ export function buildVirtualClassroomRouter(): Router {
       ]);
     } else if (action === 'admit') {
       await dbExecute(`UPDATE vc_participants SET admission_status = 'admitted', is_online = 1, updated_at = ? WHERE session_id = ? AND user_id = ?`, [nowIso, sess.id, targetId]);
+      markUsersAdmittedInSession(sess.id, [targetId]);
     } else if (action === 'remove' || action === 'ban') {
+      const nextAdm: 'banned' | 'removed' = action === 'ban' ? 'banned' : 'removed';
       await dbExecute(`UPDATE vc_participants SET admission_status = ?, is_online = 0, can_draw = 0, updated_at = ? WHERE session_id = ? AND user_id = ?`, [
-        action === 'ban' ? 'banned' : 'removed',
+        nextAdm,
         nowIso,
         sess.id,
         targetId,
       ]);
+      markUserRemovedInSession(sess.id, targetId, nextAdm);
       await livekitRemoveParticipant(sess.room_name, targetId);
     } else if (action === 'promote_co_teacher') {
       const co = new Set(safeJson<string[]>(sess.co_teacher_user_ids_json, []));
@@ -1571,8 +1718,53 @@ export function buildVirtualClassroomRouter(): Router {
       action: `vc_moderate_${action}`,
       targetUserId: targetId,
     });
-    broadcastToSession(sess.id, 'user:updated', { userId: targetId, action });
+    broadcastToSession(sess.id, 'user:updated', {
+      userId: targetId,
+      action,
+      admissionStatus: action === 'admit' ? 'admitted' : action === 'remove' ? 'removed' : action === 'ban' ? 'banned' : undefined,
+      onlineUsers: getOnlineUsersInSession(sess.id),
+    });
     res.json({ ok: true, action, userId: targetId });
+  });
+
+  // One-click Admit All waiting students
+  router.post('/vc/sessions/:id/admit-all', async (req: Request, res: Response) => {
+    const sess = await dbQueryOne<any>(`SELECT * FROM vc_sessions WHERE id = ?`, [req.params.id]);
+    if (!sess) return res.status(404).json({ error: 'Session not found.' });
+    const myRole = await getSessionAuthorizedRole(sess, req.auth!.user, req.auth!.schoolId, Boolean(req.auth?.isPlatformSuperAdmin));
+    if (!isHostRole(myRole)) return res.status(403).json({ error: 'Moderator permissions required.' });
+
+    const waitingRows = await dbQueryAll<{ user_id: string }>(
+      `SELECT user_id FROM vc_participants WHERE session_id = ? AND admission_status = 'waiting'`,
+      [sess.id]
+    ).catch(() => []);
+    const waitingIds = waitingRows.map((r) => r.user_id).filter(Boolean);
+    if (waitingIds.length === 0) {
+      return res.json({ ok: true, admittedCount: 0, userIds: [] });
+    }
+    const nowIso = new Date().toISOString();
+    await dbExecute(
+      `UPDATE vc_participants SET admission_status = 'admitted', is_online = 1, updated_at = ? WHERE session_id = ? AND admission_status = 'waiting'`,
+      [nowIso, sess.id]
+    );
+    markUsersAdmittedInSession(sess.id, waitingIds);
+    for (const uid of waitingIds) {
+      broadcastToSession(sess.id, 'user:updated', {
+        userId: uid,
+        action: 'admit',
+        admissionStatus: 'admitted',
+        onlineUsers: getOnlineUsersInSession(sess.id),
+      });
+    }
+    await logVcAudit({
+      schoolId: sess.school_id,
+      sessionId: sess.id,
+      actorUserId: req.auth!.user.id,
+      actorName: req.auth!.user.display_name || req.auth!.user.email,
+      action: 'vc_admit_all',
+      details: { admittedCount: waitingIds.length },
+    });
+    res.json({ ok: true, admittedCount: waitingIds.length, userIds: waitingIds });
   });
 
   router.post('/vc/sessions/:id/report-abuse', async (req: Request, res: Response) => {

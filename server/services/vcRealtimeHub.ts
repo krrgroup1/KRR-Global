@@ -17,6 +17,7 @@ interface ConnectedClient {
   userId: string;
   displayName: string;
   roleInRoom: 'host' | 'co_teacher' | 'student' | 'observer';
+  admissionStatus: 'waiting' | 'admitted' | 'removed' | 'banned';
   breakoutId: string;
   connectedAt: number;
 }
@@ -40,25 +41,54 @@ function removeClient(client: ConnectedClient) {
   if (set.size === 0) roomClients.delete(client.sessionId);
 }
 
+export function markUsersAdmittedInSession(sessionId: string, userIds: string[]): void {
+  const set = roomClients.get(sessionId);
+  if (!set || userIds.length === 0) return;
+  const targets = new Set(userIds);
+  for (const c of set) {
+    if (targets.has(c.userId)) {
+      c.admissionStatus = 'admitted';
+    }
+  }
+}
+
+export function markUserRemovedInSession(sessionId: string, userId: string, status: 'removed' | 'banned'): void {
+  const set = roomClients.get(sessionId);
+  if (!set) return;
+  for (const c of set) {
+    if (c.userId === userId) {
+      c.admissionStatus = status;
+    }
+  }
+}
+
 export function getOnlineUsersInSession(sessionId: string): Array<{
   userId: string;
   displayName: string;
   roleInRoom: string;
+  admissionStatus: string;
   breakoutId: string;
 }> {
   const set = roomClients.get(sessionId);
   if (!set) return [];
-  const seen = new Map<string, { userId: string; displayName: string; roleInRoom: string; breakoutId: string }>();
+  const seen = new Map<string, { userId: string; displayName: string; roleInRoom: string; admissionStatus: string; breakoutId: string }>();
   for (const c of set) {
     seen.set(c.userId, {
       userId: c.userId,
       displayName: c.displayName,
       roleInRoom: c.roleInRoom,
+      admissionStatus: c.admissionStatus,
       breakoutId: c.breakoutId,
     });
   }
   return Array.from(seen.values());
 }
+
+const WAITING_ROOM_ALLOWED_EVENTS = new Set([
+  'user:updated',
+  'control:updated',
+  'presence:sync',
+]);
 
 export function broadcastToSession(
   sessionId: string,
@@ -69,6 +99,8 @@ export function broadcastToSession(
     onlyUserId?: string;
     onlyBreakoutId?: string;
     hostsAndUserId?: string;
+    hostsOnly?: boolean;
+    includeWaiting?: boolean;
   }
 ) {
   const set = roomClients.get(sessionId);
@@ -82,12 +114,22 @@ export function broadcastToSession(
   const sseChunk = `event: vc\ndata: ${message}\n\n`;
 
   for (const client of set) {
+    const isHost = client.roleInRoom === 'host' || client.roleInRoom === 'co_teacher';
     if (opts?.excludeUserId && client.userId === opts.excludeUserId) continue;
     if (opts?.onlyUserId && client.userId !== opts.onlyUserId) continue;
     if (opts?.onlyBreakoutId !== undefined && client.breakoutId !== opts.onlyBreakoutId) continue;
-    if (opts?.hostsAndUserId) {
-      const isHost = client.roleInRoom === 'host' || client.roleInRoom === 'co_teacher';
-      if (!isHost && client.userId !== opts.hostsAndUserId) continue;
+    if (opts?.hostsOnly && !isHost) continue;
+    if (opts?.hostsAndUserId && !isHost && client.userId !== opts.hostsAndUserId) continue;
+
+    // Waiting-room isolation: non-admitted students cannot receive classroom video signaling, chat, or whiteboard ops
+    if (
+      !isHost &&
+      client.admissionStatus !== 'admitted' &&
+      !opts?.includeWaiting &&
+      !(opts?.onlyUserId === client.userId && WAITING_ROOM_ALLOWED_EVENTS.has(event)) &&
+      !WAITING_ROOM_ALLOWED_EVENTS.has(event)
+    ) {
+      continue;
     }
 
     if (client.ws && client.ws.readyState === WebSocket.OPEN) {
@@ -113,6 +155,7 @@ export function registerSseClient(opts: {
   userId: string;
   displayName: string;
   roleInRoom: 'host' | 'co_teacher' | 'student' | 'observer';
+  admissionStatus?: 'waiting' | 'admitted' | 'removed' | 'banned';
   breakoutId?: string;
 }): () => void {
   const client: ConnectedClient = {
@@ -122,6 +165,7 @@ export function registerSseClient(opts: {
     userId: opts.userId,
     displayName: opts.displayName,
     roleInRoom: opts.roleInRoom,
+    admissionStatus: opts.admissionStatus || (opts.roleInRoom === 'host' || opts.roleInRoom === 'co_teacher' ? 'admitted' : 'waiting'),
     breakoutId: opts.breakoutId || '',
     connectedAt: Date.now(),
   };
@@ -154,6 +198,7 @@ async function authenticateWsUpgrade(req: IncomingMessage): Promise<{
   userId: string;
   displayName: string;
   roleInRoom: 'host' | 'co_teacher' | 'student' | 'observer';
+  admissionStatus: 'waiting' | 'admitted';
   breakoutId: string;
 } | null> {
   try {
@@ -193,12 +238,19 @@ async function authenticateWsUpgrade(req: IncomingMessage): Promise<{
       return null;
     }
 
+    const isHost = roleInRoom === 'host' || roleInRoom === 'co_teacher';
+    const admissionStatus: 'waiting' | 'admitted' =
+      isHost || pRow?.admission_status === 'admitted' || !vcSession.waiting_room_enabled
+        ? 'admitted'
+        : 'waiting';
+
     return {
       sessionId,
       schoolId: vcSession.school_id,
       userId: userRow.id,
       displayName: userRow.display_name || userRow.email || 'Participant',
       roleInRoom,
+      admissionStatus,
       breakoutId: String(pRow?.current_breakout_id || ''),
     };
   } catch {
@@ -216,8 +268,10 @@ async function handleSocketMessage(client: ConnectedClient, rawData: string) {
   const event = String(parsed?.event || '');
   const payload = parsed?.payload || {};
 
-  // Scoped peer-to-peer WebRTC signaling (strictly within the same room & breakout!)
+  // Scoped peer-to-peer WebRTC signaling (strictly within the same room, admitted peers only!)
   if (event === 'webrtc:signal') {
+    const isHost = client.roleInRoom === 'host' || client.roleInRoom === 'co_teacher';
+    if (!isHost && client.admissionStatus !== 'admitted') return;
     const targetUserId = String(payload.targetUserId || '').trim();
     if (!targetUserId || !payload.signal) return;
     broadcastToSession(
@@ -225,6 +279,7 @@ async function handleSocketMessage(client: ConnectedClient, rawData: string) {
       'webrtc:signal',
       {
         fromUserId: client.userId,
+        fromName: client.displayName,
         fromDisplayName: client.displayName,
         fromRole: client.roleInRoom,
         signal: payload.signal,
@@ -232,6 +287,25 @@ async function handleSocketMessage(client: ConnectedClient, rawData: string) {
       {
         onlyUserId: targetUserId,
       }
+    );
+    return;
+  }
+
+  // Admitted peer announces its WebRTC stack is ready (triggers reliable peer negotiation after admission or device init)
+  if (event === 'webrtc:ready') {
+    const isHost = client.roleInRoom === 'host' || client.roleInRoom === 'co_teacher';
+    if (!isHost && client.admissionStatus !== 'admitted') return;
+    broadcastToSession(
+      client.sessionId,
+      'webrtc:ready',
+      {
+        userId: client.userId,
+        displayName: client.displayName,
+        roleInRoom: client.roleInRoom,
+        hasVideo: Boolean(payload.hasVideo),
+        hasAudio: Boolean(payload.hasAudio),
+      },
+      { excludeUserId: client.userId }
     );
     return;
   }
@@ -249,9 +323,10 @@ async function handleSocketMessage(client: ConnectedClient, rawData: string) {
     return;
   }
 
-  // Lightweight live pointer/cursor preview on whiteboard (ephemeral, strictly respects board_mode)
-  if (event === 'wb:cursor') {
+  // Lightweight live pointer/cursor OR live stroke preview on whiteboard (ephemeral, strictly respects board_mode)
+  if (event === 'wb:cursor' || event === 'wb:stroke_preview') {
     const isHost = client.roleInRoom === 'host' || client.roleInRoom === 'co_teacher';
+    if (!isHost && client.admissionStatus !== 'admitted') return;
     let allowed = isHost;
     if (!allowed) {
       const sessRow = await dbQueryOne<any>(
@@ -272,18 +347,51 @@ async function handleSocketMessage(client: ConnectedClient, rawData: string) {
       }
     }
     if (!allowed) return;
-    broadcastToSession(
-      client.sessionId,
-      'wb:cursor',
-      {
-        userId: client.userId,
-        displayName: client.displayName,
-        x: Number(payload.x) || 0,
-        y: Number(payload.y) || 0,
-        pageId: String(payload.pageId || ''),
-      },
-      { excludeUserId: client.userId }
-    );
+    if (event === 'wb:cursor') {
+      broadcastToSession(
+        client.sessionId,
+        'wb:cursor',
+        {
+          userId: client.userId,
+          displayName: client.displayName,
+          x: Number(payload.x) || 0,
+          y: Number(payload.y) || 0,
+          pageId: String(payload.pageId || ''),
+        },
+        { excludeUserId: client.userId }
+      );
+    } else {
+      // Ephemeral live stroke preview so students see the teacher's pen/shape move in real time!
+      const rawObj = payload.object;
+      if (rawObj && typeof rawObj === 'object' && rawObj.id && rawObj.type) {
+        broadcastToSession(
+          client.sessionId,
+          'wb:stroke_preview',
+          {
+            userId: client.userId,
+            displayName: client.displayName,
+            pageId: String(payload.pageId || ''),
+            object: {
+              ...rawObj,
+              points: Array.isArray(rawObj.points) ? rawObj.points.slice(-600) : undefined,
+            },
+            done: Boolean(payload.done),
+          },
+          { excludeUserId: client.userId }
+        );
+      } else if (payload.done) {
+        broadcastToSession(
+          client.sessionId,
+          'wb:stroke_preview',
+          {
+            userId: client.userId,
+            pageId: String(payload.pageId || ''),
+            done: true,
+          },
+          { excludeUserId: client.userId }
+        );
+      }
+    }
     return;
   }
 
@@ -342,25 +450,43 @@ export function attachVcWebSocketServer(server: HttpServer): void {
         userId: auth.userId,
         displayName: auth.displayName,
         roleInRoom: auth.roleInRoom,
+        admissionStatus: auth.admissionStatus,
         breakoutId: auth.breakoutId,
         connectedAt: Date.now(),
       };
       addClient(client);
 
       const nowIso = new Date().toISOString();
-      dbExecute(
-        `UPDATE vc_participants
-         SET is_online = 1, last_joined_at = COALESCE(last_joined_at, ?), updated_at = ?
-         WHERE session_id = ? AND user_id = ?`,
-        [nowIso, nowIso, auth.sessionId, auth.userId]
-      ).catch(() => {});
+      if (auth.admissionStatus === 'admitted') {
+        dbExecute(
+          `UPDATE vc_participants
+           SET is_online = 1, last_joined_at = COALESCE(last_joined_at, ?), updated_at = ?
+           WHERE session_id = ? AND user_id = ?`,
+          [nowIso, nowIso, auth.sessionId, auth.userId]
+        ).catch(() => {});
 
-      broadcastToSession(auth.sessionId, 'user:joined', {
-        userId: auth.userId,
-        displayName: auth.displayName,
-        roleInRoom: auth.roleInRoom,
-        onlineUsers: getOnlineUsersInSession(auth.sessionId),
-      });
+        broadcastToSession(auth.sessionId, 'user:joined', {
+          userId: auth.userId,
+          displayName: auth.displayName,
+          roleInRoom: auth.roleInRoom,
+          admissionStatus: 'admitted',
+          onlineUsers: getOnlineUsersInSession(auth.sessionId),
+        });
+      } else {
+        // Student entered waiting room: alert host immediately with Admit button
+        broadcastToSession(
+          auth.sessionId,
+          'waiting:joined',
+          {
+            userId: auth.userId,
+            displayName: auth.displayName,
+            roleInRoom: auth.roleInRoom,
+            admissionStatus: 'waiting',
+            onlineUsers: getOnlineUsersInSession(auth.sessionId),
+          },
+          { hostsOnly: true }
+        );
+      }
 
       // Notify existing peers immediately with full active list
       try {

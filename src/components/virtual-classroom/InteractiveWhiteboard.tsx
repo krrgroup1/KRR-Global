@@ -153,7 +153,9 @@ interface InteractiveWhiteboardProps {
   onActivePageChange: (pageId: string) => void;
   onBoardModeChange?: (mode: 'teacher_only' | 'collaborative' | 'read_only') => void;
   remoteCursor?: { userId: string; displayName: string; x: number; y: number; pageId: string } | null;
+  remoteLiveStrokes?: Record<string, { displayName: string; pageId: string; object: VcWhiteboardObject }>;
   onSendCursor?: (x: number, y: number, pageId: string) => void;
+  onSendStrokePreview?: (pageId: string, object: VcWhiteboardObject | null, done?: boolean) => void;
 }
 
 export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
@@ -169,7 +171,9 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
   onActivePageChange,
   onBoardModeChange,
   remoteCursor,
+  remoteLiveStrokes,
   onSendCursor,
+  onSendStrokePreview,
 }) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -253,6 +257,7 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
 
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const lastCursorSentRef = useRef<number>(0);
+  const lastPreviewSentRef = useRef<number>(0);
 
   const activePage = pages.find((p) => p.id === activePageId) || pages[0];
   const objects = activePage?.objects || [];
@@ -1115,6 +1120,13 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     }
 
     for (const o of objects) renderObject(ctx, o);
+    if (remoteLiveStrokes && activePage) {
+      Object.values(remoteLiveStrokes).forEach((entry) => {
+        if (entry.pageId === activePage.id && entry.object) {
+          renderObject(ctx, entry.object);
+        }
+      });
+    }
     if (draftObj) renderObject(ctx, draftObj);
 
     // Multi-click polygon / angle preview
@@ -1175,7 +1187,7 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     }
 
     ctx.restore();
-  }, [activePage, objects, draftObj, polyPoints, anglePoints, selectedId, tool, color, isHost, renderObject]);
+  }, [activePage, objects, draftObj, remoteLiveStrokes, polyPoints, anglePoints, selectedId, tool, color, isHost, renderObject]);
 
   const getLogicalCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -1341,16 +1353,27 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     }
 
     if (!draftObj) return;
+    const now = Date.now();
     if (['pen', 'pencil', 'highlighter', 'marker', 'calligraphy'].includes(draftObj.type)) {
-      setDraftObj((prev) =>
-        prev ? { ...prev, points: [...(prev.points || []), { x, y, p }] } : null
-      );
+      const next: VcWhiteboardObject = {
+        ...draftObj,
+        points: [...(draftObj.points || []), { x, y, p }],
+      };
+      setDraftObj(next);
+      if (activePage && onSendStrokePreview && now - lastPreviewSentRef.current >= 55) {
+        lastPreviewSentRef.current = now;
+        onSendStrokePreview(activePage.id, next, false);
+      }
     } else {
       const next: VcWhiteboardObject = { ...draftObj, x2: x, y2: y };
       if (next.type === 'dimension' && next.x1 !== undefined && next.y1 !== undefined) {
         next.dimLabel = computeDimensionLabel(next.x1, next.y1, x, y);
       }
       setDraftObj(next);
+      if (activePage && onSendStrokePreview && now - lastPreviewSentRef.current >= 55) {
+        lastPreviewSentRef.current = now;
+        onSendStrokePreview(activePage.id, next, false);
+      }
     }
   };
 
@@ -1370,6 +1393,9 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     if (!drawing) return;
     setDrawing(false);
     if (draftObj) {
+      if (activePage && onSendStrokePreview) {
+        onSendStrokePreview(activePage.id, null, true);
+      }
       commitObject(draftObj);
       setDraftObj(null);
     }
